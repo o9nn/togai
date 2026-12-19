@@ -119,9 +119,9 @@ See [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) for complete troubleshooting 
 ## 📚 Documentation
 
 - [BUILD_INSTRUCTIONS.md](BUILD_INSTRUCTIONS.md) - Complete build guide
-- [IMPLEMENTATION_REPORT.md](IMPLEMENTATION_REPORT.md) - Implementation details
-- [DEPLOYMENT_SUMMARY.md](DEPLOYMENT_SUMMARY.md) - Deployment checklist
-- [COMPREHENSIVE_UPDATE_REPORT.md](COMPREHENSIVE_UPDATE_REPORT.md) - Technical report
+- [IMPLEMENTATION_REPORT.md](../reports/IMPLEMENTATION_REPORT.md) - Implementation details
+- [DEPLOYMENT_SUMMARY.md](../reports/DEPLOYMENT_SUMMARY.md) - Deployment checklist
+- [COMPREHENSIVE_UPDATE_REPORT.md](../reports/COMPREHENSIVE_UPDATE_REPORT.md) - Technical report
 
 ---
 

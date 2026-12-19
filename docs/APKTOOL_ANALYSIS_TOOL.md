@@ -41,7 +41,7 @@ For the Layla v5.6.6-direct APK configuration:
 
 ## Generated Documentation
 
-The analysis tool complements the comprehensive [APKTool Analysis Documentation](./docs/APKTOOL_ANALYSIS.md) which provides detailed insights about the Layla application configuration.
+The analysis tool complements the comprehensive [APKTool Analysis Documentation](./APKTOOL_ANALYSIS.md) which provides detailed insights about the Layla application configuration.
 
 ## Integration with Project Documentation
 

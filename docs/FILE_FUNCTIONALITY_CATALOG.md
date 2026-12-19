@@ -98,7 +98,7 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 | File | Purpose | Features |
 |------|---------|----------|
-| `OfflineFirstSyncManager.kt` | Offline sync | Conflict resolution, queue management |
+| `OfflineFirstSync.kt` | Offline sync | Conflict resolution, queue management |
 
 ---
 
@@ -243,8 +243,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `inference/` | `LaylaInferenceService.kt` | LLaMA.cpp language model |
 | `chat/` | `ChatService.kt` | Multi-turn conversations |
 | `text/` | `TextProcessingService.kt` | Remember/Chat with text |
-| `text/` | `RememberActivity.kt` | Text memory activity |
-| `text/` | `ChatActivity.kt` | Chat with text activity |
 | `file/` | `FileAccessService.kt` | File system access |
 | `auth/` | `AuthenticationService.kt` | OAuth 2.0/OIDC |
 | `notification/` | `NotificationService.kt` | Advanced notifications |
@@ -443,7 +441,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `test_toga_logging.py` | Logging tests | Log formatting, levels |
 | `test_toga_performance.py` | Performance tests | Metrics, benchmarks |
 | `test_toga_personality.py` | Personality tests | Trait evolution, framing |
-| `test_toga_evolution.py` | Evolution tests | Trait inheritance |
 
 ---
 
@@ -515,8 +512,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `toga.md` | Himiko Toga | Main character personality |
 | `layla.md` | Layla | AI Assistant persona |
 | `neuro-sama.md` | Neuro-Sama | VTuber AI integration |
-| `aria.md` | Aria | Creative companion |
-| `marcus.md` | Marcus | Analyst persona |
 | (30+ more) | Various | Additional AI personas |
 
 ### 13.2 Issue Templates (`.github/ISSUE_TEMPLATE/`)
@@ -525,7 +520,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 |------|------|
 | `bug_report.md` | Bug reports |
 | `feature_request.md` | Feature requests |
-| `question.md` | Questions |
 
 ---
 

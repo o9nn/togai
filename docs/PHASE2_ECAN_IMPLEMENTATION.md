@@ -560,7 +560,7 @@ scripts/
 
 ## Related Documentation
 
-- [Phase 1: Cognitive Primitives](./PHASE1_IMPLEMENTATION.md)
+- [Phase 1: Cognitive Primitives](../archive/PHASE1_IMPLEMENTATION_SUMMARY.md)
 - [Phase 4: Distributed Cognitive Mesh](./PHASE4_DISTRIBUTED_COGNITIVE_MESH.md)
 - [Phase 5: Recursive Meta-Cognition](./PHASE5_RECURSIVE_META_COGNITION.md)
 - [Cognitive Computing Architecture](./COGNITIVE_COMPUTING.md)

@@ -150,10 +150,10 @@ These constraints cannot be modified and are verified through dedicated tests.
 
 ## Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) - Version history and changes
+- [CHANGELOG.md](../summaries/CHANGELOG.md) - Version history and changes
 - [CONTRIBUTING.md](CONTRIBUTING.md) - Contribution guidelines
 - [CI_CD_GUIDE.md](CI_CD_GUIDE.md) - CI/CD pipeline documentation
-- [UPGRADE_SUMMARY.md](UPGRADE_SUMMARY.md) - Upgrade details
+- [UPGRADE_SUMMARY.md](../reports/UPGRADE_SUMMARY.md) - Upgrade details
 
 ## Examples
 
@@ -176,7 +176,7 @@ animation = toga.get_animation_state()
 print(f"Animation: {animation}")
 ```
 
-See [python/examples/](python/examples/) for more examples.
+See [python/examples/](../../python/examples/) for more examples.
 
 ## Project Structure
 
@@ -230,7 +230,7 @@ Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for gu
 
 ## Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for version history.
+See [CHANGELOG.md](../summaries/CHANGELOG.md) for version history.
 
 ## Version
 

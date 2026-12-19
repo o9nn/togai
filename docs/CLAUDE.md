@@ -103,7 +103,8 @@ from python.helpers.toga_personality import initialize_toga_personality
 
 toga = initialize_toga_personality()
 response = toga.frame_input("This is so cute!")
-# Returns: "Ehehe~ This is so cute! (So cuuute! I just want to become one with it~)"
+# Returns Toga's reaction, written by the configured model (TOGAI_LLM_BASE_URL / TOGAI_LLM_MODEL);
+# with no model configured it raises instead of answering.
 ```
 
 **Ethical Constraints (Immutable)**:
@@ -219,14 +220,17 @@ Key dependencies (from build.gradle.kts):
 - Phase 3: Integration (Complete) - 5 services, 35 tests
 - Phase 4: Polish & Scale (Complete) - 4 services
 - Phase 5: Meta-Cognition (Complete) - 3 services, 2,265 lines
-- Phase 6: Testing & Unification (Complete) - 3 services, 1,336 lines
+- Phase 6: Testing & Unification - unified state monitor, consistency verifier, measured Phase 6
+  tensor, property-based invariant tests, unit-test coverage reports and documentation checked
+  against the code (see [PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md](./PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md))
 
-**Total**: 27 services, 207+ tests, 12,000+ lines of production code
+Current test counts and coverage come from running `./gradlew :app:createDebugUnitTestCoverageReport`,
+not from this file.
 
 ## Related Documentation
 
-- [Technical Architecture](./docs/TECHNICAL_ARCHITECTURE.md)
-- [System Components](./docs/SYSTEM_COMPONENTS.md)
-- [API Integration](./docs/API_INTEGRATION.md)
-- [Toga Character Agent](./.github/agents/toga.md)
-- [Cognitive Computing](./docs/COGNITIVE_COMPUTING.md)
+- [Technical Architecture](./TECHNICAL_ARCHITECTURE.md)
+- [System Components](./SYSTEM_COMPONENTS.md)
+- [API Integration](./API_INTEGRATION.md)
+- [Toga Character Agent](../.github/agents/toga.md)
+- [Cognitive Computing](./COGNITIVE_COMPUTING.md)

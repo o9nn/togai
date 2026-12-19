@@ -251,14 +251,25 @@ class UnifiedCognitiveStateMonitor(
     }
 
     private fun calculatePhase6TensorSignature(): CognitiveTensor {
-        // Phase 6 tensor signature: [functions, validation, verification success, synthesis]
-        val functions = calculateFunctionCompleteness()
         val testing = captureTestingState()
-        val verified = verificationSystem.getRecursiveVerificationStats().verificationSuccessRate
-        val synthesis = calculateCognitiveSynthesis().coerceIn(0f, 1f)
-        
-        return CognitiveTensor(functions, testing.testsPassed, verified.coerceIn(0f, 1f), synthesis, testing.validationHealth)
+        return measurePhase6Signature(testing).toCognitiveTensor(autonomy = testing.validationHealth)
     }
+
+    /**
+     * Phase 6 tensor signature [functions, tests, docs, synthesis], every component measured:
+     * - functions: share of the core cognitive functions that have actually run in this system
+     * - tests: share of active cognitive tensors that pass validation right now
+     * - docs: KDoc coverage of the cognitive engine's public API, measured from its source by
+     *   the build ([org.ninelym.cognitive.DocumentationMetrics])
+     * - synthesis: unification index of the latest captured unified state (0 before the first capture)
+     */
+    fun measurePhase6Signature(testing: TestingValidationState = captureTestingState()): Phase6TensorSignature =
+        Phase6TensorSignature(
+            functions = calculateFunctionCompleteness(),
+            tests = testing.testsPassed,
+            docs = org.ninelym.cognitive.DocumentationMetrics.COVERAGE.coerceIn(0f, 1f),
+            synthesis = calculateCognitiveSynthesis().coerceIn(0f, 1f)
+        )
     
     // Helper calculation methods
     private fun calculateAverageTruthValue(): Float {
@@ -351,7 +362,8 @@ class UnifiedCognitiveStateMonitor(
     private fun calculateCognitiveSynthesis(): Float {
         // Measure level of cognitive system unification and integration
         val currentState = stateHistory.lastOrNull()
-        return currentState?.unificationIndex ?: 0.8f
+        // Nothing has been unified until a state has been captured
+        return currentState?.unificationIndex ?: 0f
     }
     
     // Integration calculation methods

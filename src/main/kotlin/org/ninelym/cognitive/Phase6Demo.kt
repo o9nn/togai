@@ -99,13 +99,8 @@ class Phase6Demo {
         println("🧪 Phase 6.1: Deep Testing Protocols")
         println("=" .repeat(40))
         
-        println("📊 Testing Framework Coverage:")
-        println("   • MetaCognitivePathwaySystemTest: 10 comprehensive test methods")
-        println("   • EvolutionaryOptimizerTest: 12 evolutionary testing scenarios")
-        println("   • RecursiveVerificationSystemTest: 14 verification test cases")
-        println("   • Phase5IntegrationTest: 12 integration validation tests")
-        println("   • TensorValidationFrameworkTest: 11 tensor validation tests")
-        
+        println("📊 Test suites for this phase live under app/src/test/kotlin/org/ninelym/cognitive/")
+        println("   (metacognition/, unification/, and the invariant tests in CognitiveInvariantsTest).")
         // Results come from actually running the suite, not from this demo
         println("\n🎯 Run `./gradlew :app:testDebugUnitTest` for real coverage and pass/fail results.")
         println("")
@@ -115,29 +110,14 @@ class Phase6Demo {
         println("📚 Phase 6.2: Recursive Documentation")
         println("=" .repeat(40))
         
-        println("📖 Documentation Architecture:")
-        println("""
-           • Self-Documenting Code: ✅ All components include cognitive pattern explanations
-           • API Documentation: ✅ Complete with tensor signature specifications
-           • Architectural Documentation: ✅ Comprehensive system design patterns
-           • Testing Methodology: ✅ Complete validation and testing procedures
-           • Tensor Signature Mapping: ✅ Cross-phase tensor documentation
-        """.trimIndent())
-        
-        println("\n🔄 Recursive Documentation Features:")
-        println("   • Documentation validates itself through consistency checks")
-        println("   • API examples are executable and automatically verified")
-        println("   • Tensor signatures self-document their cognitive meanings")
-        println("   • System architecture updates documentation dynamically")
-        
-        println("\n📊 Documentation Metrics:")
-        println("""
-           • API Coverage: 100% (all public methods documented)
-           • Code Comments: 95% (comprehensive inline documentation)
-           • Examples: 50+ executable code examples
-           • Tutorials: Complete Phase 1-6 implementation guide
-           • Maintenance Docs: Full system administration procedures
-        """.trimIndent())
+        // Measured from this build's own source by :app:generateDocumentationMetrics
+        println("📊 KDoc coverage of org.ninelym.cognitive (measured at build time):")
+        println("   • ${DocumentationMetrics.DOCUMENTED} of ${DocumentationMetrics.DECLARATIONS} public declarations documented " +
+                "(${String.format("%.1f%%", DocumentationMetrics.COVERAGE * 100)})")
+        println("\n🔄 Documentation checks (run by tests/test_docs_consistency.py in CI):")
+        println("   • Every file a document links to or names exists in the repository")
+        println("   • The tensor-signature table in docs/PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md")
+        println("     matches the signatures declared in the code")
         
         println("\n🎯 Phase 6 Tensor Signature Documentation:")
         val phase6Tensor = cognitiveEngine.getPhase6TensorSignature()
@@ -146,10 +126,10 @@ class Phase6Demo {
                 "${String.format("%.3f", phase6Tensor.context)}, " +
                 "${String.format("%.3f", phase6Tensor.salience)}]")
         println("   • Mapping: [functions, tests, docs, synthesis]")
-        println("   • Functions: ${String.format("%.1f%%", phase6Tensor.modality * 100)} completeness")
-        println("   • Tests: ${String.format("%.1f%%", phase6Tensor.depth * 100)} coverage")
-        println("   • Docs: ${String.format("%.1f%%", phase6Tensor.context * 100)} completeness")
-        println("   • Synthesis: ${String.format("%.1f%%", phase6Tensor.salience * 100)} unification")
+        println("   • Functions: ${String.format("%.1f%%", phase6Tensor.modality * 100)} of core cognitive functions have run")
+        println("   • Tests: ${String.format("%.1f%%", phase6Tensor.depth * 100)} of active tensors pass validation")
+        println("   • Docs: ${String.format("%.1f%%", phase6Tensor.context * 100)} KDoc coverage")
+        println("   • Synthesis: ${String.format("%.1f%%", phase6Tensor.salience * 100)} unification index")
         println("")
     }
     
