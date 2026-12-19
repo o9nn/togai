@@ -35,8 +35,8 @@ Located in `docs/summaries/`:
 - [Evolution Roadmap](./summaries/EVOLUTION_ROADMAP.md) - Future development plans
 - [Optimization Roadmap](./summaries/OPTIMIZATION_ROADMAP.md) - Performance optimization plans
 - [Planetary Implementation Summary](./summaries/PLANETARY_IMPLEMENTATION_SUMMARY.md)
-- [Complete Implementation Summary](./summaries/COMPLETE_IMPLEMENTATION_SUMMARY.md)
-- [All Phases Complete Summary](./summaries/ALL_PHASES_COMPLETE_SUMMARY.md)
+- [Complete Implementation Summary](../archive/COMPLETE_IMPLEMENTATION_SUMMARY.md)
+- [All Phases Complete Summary](../archive/ALL_PHASES_COMPLETE_SUMMARY.md)
 - Phase Summaries (1-6) - Individual phase completion reports
 
 ### 🔍 Advanced Analysis
@@ -55,7 +55,7 @@ Located in `docs/summaries/`:
 
 ### 🎭 Character System
 - [Himiko Toga Character Agent](../.github/agents/toga.md) - Character personality system
-- [Toga Implementation Summary](./TOGA_IMPLEMENTATION_SUMMARY.md)
+- [Toga Implementation Summary](./summaries/TOGA_IMPLEMENTATION_SUMMARY.md)
 - [Toga Wonderful Design](./TOGA_WONDERFUL_DESIGN.md)
 
 ### 🛠️ Tools & Scripts

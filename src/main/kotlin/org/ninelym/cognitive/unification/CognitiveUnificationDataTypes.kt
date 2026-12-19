@@ -316,16 +316,19 @@ enum class IssueSeverity {
 }
 
 /**
- * Phase 6 tensor signature: [functions, tests, docs, synthesis]
+ * Phase 6 tensor signature: [functions, tests, docs, synthesis].
+ * Produced by [UnifiedCognitiveStateMonitor.measurePhase6Signature]; see there for how each
+ * component is measured.
  */
 data class Phase6TensorSignature(
-    val functions: Float,  // Completeness of cognitive function implementation
-    val tests: Float,      // Coverage and rigor of testing protocols
-    val docs: Float,       // Depth and recursiveness of documentation
-    val synthesis: Float   // Level of cognitive system unification
+    val functions: Float,  // Share of core cognitive functions that have run
+    val tests: Float,      // Share of active tensors passing validation
+    val docs: Float,       // KDoc coverage of the cognitive engine's public API
+    val synthesis: Float   // Unification index of the latest unified state
 ) {
-    fun toCognitiveTensor(): CognitiveTensor {
-        return CognitiveTensor(functions, tests, docs, synthesis, 0.95f)
+    /** As a cognitive tensor; [autonomy] fills the fifth (autonomy index) component. */
+    fun toCognitiveTensor(autonomy: Float): CognitiveTensor {
+        return CognitiveTensor(functions, tests, docs, synthesis, autonomy.coerceIn(0f, 1f))
     }
     
     fun isValid(): Boolean {

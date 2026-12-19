@@ -99,20 +99,20 @@ Comprehensive technical architecture documentation is available in the [`/docs`]
 - **[📚 Reference Context](./docs/REFERENCE_CONTEXT.md)** - AI capabilities and implementation context
 - **[🗺️ Layla Development Roadmap](./docs/LAYLA_DEVELOPMENT_ROADMAP.md)** - Comprehensive feature roadmap derived from AndroidManifest.xml
 - **[🎭 Himiko Toga Character Agent](./.github/agents/toga.md)** - Cheerful yet chaotic personality from My Hero Academia
-- **[✅ Phase 1 Foundation Summary](./LAYLA_PHASE1_SUMMARY.md)** - Phase 1 implementation complete (6 services, 21 tests)
+- **[✅ Phase 1 Foundation Summary](./archive/LAYLA_PHASE1_SUMMARY.md)** - Phase 1 implementation complete (6 services, 21 tests)
 - **[✅ Phase 2 ECAN Summary](./PHASE2_IMPLEMENTATION_SUMMARY.md)** - Phase 2 ECAN implementation complete (2,036 lines, 14 tests)
-- **[✅ Phase 2 Enhancement Summary](./LAYLA_PHASE2_SUMMARY.md)** - Phase 2 implementation complete (6 services, 62 tests)
-- **[✅ Phase 3 Integration Summary](./LAYLA_PHASE3_SUMMARY.md)** - Phase 3 implementation complete (5 services, 35 tests)
-- **[✅ Phase 4 Polish & Scale Summary](./LAYLA_PHASE4_SUMMARY.md)** - Phase 4 implementation complete (4 services)
-- **[✅ Phase 5 Meta-Cognition Summary](./LAYLA_PHASE5_SUMMARY.md)** - Phase 5 implementation complete (3 services, 2,265 lines)
-- **[✅ Phase 6 Testing & Unification Summary](./LAYLA_PHASE6_SUMMARY.md)** - Phase 6 implementation complete (3 services, 1,336 lines)
-- **[🎉 Complete Implementation Summary](./COMPLETE_IMPLEMENTATION_SUMMARY.md)** - All 6 phases complete (27 services, 12,000+ lines)
-- **[🎉 All Phases Complete Summary](./ALL_PHASES_COMPLETE_SUMMARY.md)** - Final comprehensive summary with all statistics
-- **[✅ Phase 5 & 6 Verification Report](./PHASE5_PHASE6_VERIFICATION_REPORT.md)** - Comprehensive verification of latest phases
+- **[✅ Phase 2 Enhancement Summary](./archive/LAYLA_PHASE2_SUMMARY.md)** - Phase 2 implementation complete (6 services, 62 tests)
+- **[✅ Phase 3 Integration Summary](./archive/LAYLA_PHASE3_SUMMARY.md)** - Phase 3 implementation complete (5 services, 35 tests)
+- **[✅ Phase 4 Polish & Scale Summary](./archive/LAYLA_PHASE4_SUMMARY.md)** - Phase 4 implementation complete (4 services)
+- **[✅ Phase 5 Meta-Cognition Summary](./archive/LAYLA_PHASE5_SUMMARY.md)** - Phase 5 implementation complete (3 services, 2,265 lines)
+- **[✅ Phase 6 Testing & Unification Summary](./archive/LAYLA_PHASE6_SUMMARY.md)** - Phase 6 implementation complete (3 services, 1,336 lines)
+- **[🎉 Complete Implementation Summary](./archive/COMPLETE_IMPLEMENTATION_SUMMARY.md)** - All 6 phases complete (27 services, 12,000+ lines)
+- **[🎉 All Phases Complete Summary](./archive/ALL_PHASES_COMPLETE_SUMMARY.md)** - Final comprehensive summary with all statistics
+- **[✅ Phase 5 & 6 Verification Report](./archive/PHASE5_PHASE6_VERIFICATION_REPORT.md)** - Comprehensive verification of latest phases
 - **[📚 Documentation Index](./docs/README.md)** - Complete documentation guide and navigation
 
 ### 🛠️ Analysis Tools
-- **[🔧 APKTool Analysis Script](./APKTOOL_ANALYSIS_TOOL.md)** - Automated APK configuration analysis
+- **[🔧 APKTool Analysis Script](./docs/APKTOOL_ANALYSIS_TOOL.md)** - Automated APK configuration analysis
 - **[⚙️ Smali Architecture Analyzer](./analyze_smali_architecture.py)** - Advanced smali code analysis tool
 
 ### 🎯 Demo Scripts

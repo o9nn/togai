@@ -86,7 +86,8 @@ jobs:
           TOGAI_VISION_BASE_URL: http://127.0.0.1:8082/v1
         run: |
           chmod +x gradlew
-          ./gradlew :app:testDebugUnitTest --stacktrace
+          # Runs the unit tests and writes the JaCoCo coverage report
+          ./gradlew :app:createDebugUnitTestCoverageReport --stacktrace
 
       - name: Upload test reports and server logs
         if: always()
@@ -96,6 +97,8 @@ jobs:
           path: |
             app/build/reports/tests/
             app/build/test-results/
+            app/build/reports/coverage/
+            app/build/reports/docmetrics/
             chat.log
             media.log
             vision.log

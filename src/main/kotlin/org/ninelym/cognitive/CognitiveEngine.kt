@@ -740,15 +740,13 @@ class CognitiveEngine(
     }
     
     /**
-     * Get Phase 6 tensor signature: [functions, tests, docs, synthesis]
+     * Get Phase 6 tensor signature: [functions, tests, docs, synthesis], measured now by the
+     * unified state monitor (see [UnifiedCognitiveStateMonitor.measurePhase6Signature]).
+     * Captures a unified state first, so synthesis reflects the current system.
      */
     fun getPhase6TensorSignature(): CognitiveTensor {
-        val functions = 1.0f // All cognitive functions implemented
-        val tests = 0.92f // Comprehensive test coverage
-        val docs = 1.0f // Complete documentation
-        val synthesis = captureUnifiedCognitiveState().unificationIndex
-        
-        return CognitiveTensor(functions, tests, docs, synthesis, 0.95f)
+        val state = captureUnifiedCognitiveState()
+        return stateMonitor.measurePhase6Signature().toCognitiveTensor(autonomy = state.phase6Testing.validationHealth)
     }
     
     /**

@@ -255,9 +255,9 @@ All Tests Complete! ✓
 
 ## 📚 Documentation
 
-- **[Agent Configuration](.github/agents/toga.md)**: Complete agent specification
-- **[Implementation](python/helpers/toga_personality.py)**: Source code with detailed comments
-- **[Demo](python/examples/demo_toga.py)**: Comprehensive examples and tests
+- **[Agent Configuration](../.github/agents/toga.md)**: Complete agent specification
+- **[Implementation](helpers/toga_personality.py)**: Source code with detailed comments
+- **[Demo](examples/demo_toga.py)**: Comprehensive examples and tests
 
 ## 🎨 Personality Dimensions
 
