@@ -787,6 +787,7 @@ data class PerformanceMetric(
     val threshold: Double,
     val direction: ThresholdDirection
 ) {
+    /** True when [value] is strictly beyond [threshold] on the side [direction] favours. */
     val isHealthy: Boolean
         get() = when (direction) {
             ThresholdDirection.HIGHER_IS_BETTER -> value > threshold

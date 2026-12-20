@@ -712,6 +712,7 @@ internal class BindingActivityTracker(private val bindingName: String) {
     private var lastError: String? = null
     private var lastFailed = false
 
+    /** Records one operation's outcome; [errorMessage] is kept only when it failed. */
     @Synchronized
     fun record(success: Boolean, errorMessage: String) {
         lastActivity = System.currentTimeMillis()
@@ -719,6 +720,7 @@ internal class BindingActivityTracker(private val bindingName: String) {
         if (success) succeeded++ else { failed++; lastError = errorMessage }
     }
 
+    /** The binding's status, given its current [registered] and [connected] agent counts. */
     @Synchronized
     fun snapshot(registered: Int, connected: Int) = EmbodimentBindingStatus(
         bindingName, registered, connected, succeeded, failed, lastActivity, lastError, lastFailed
@@ -727,6 +729,7 @@ internal class BindingActivityTracker(private val bindingName: String) {
 
 /** Deterministic readers for the loosely typed payload maps the embodiment bindings receive. */
 internal object Payload {
+    /** [v] as a finite Double, or null when it is not a finite number. */
     fun number(v: Any?): Double? = (v as? Number)?.toDouble()?.takeIf { it.isFinite() }
 
     /** Numbers in a list, keeping non-finite values so callers can count invalid readings. */
@@ -739,11 +742,13 @@ internal object Payload {
         else -> null
     }
 
+    /** Euclidean length of [v]. */
     fun norm(v: List<Double>): Double = sqrt(v.sumOf { it * it })
 
     /** A scalar's absolute value or a vector's length. */
     fun magnitude(v: Any?): Double? = number(v)?.let { abs(it) } ?: vector(v)?.let(::norm)
 
+    /** Scalar leaves in a nested map/collection payload; a ByteArray counts one per byte. */
     fun leafCount(v: Any?): Int = when (v) {
         null -> 0
         is Map<*, *> -> v.values.sumOf { leafCount(it) }
@@ -756,12 +761,16 @@ internal object Payload {
     fun volume(count: Int, fullAt: Int): Float =
         (log10(1.0 + count) / log10(1.0 + fullAt)).toFloat().coerceIn(0.1f, 1.0f)
 
+    /** [part] / [total] clamped to 0.1..1.0, or 0.1 when [total] is 0. */
     fun fraction(part: Int, total: Int): Float =
         if (total == 0) 0.1f else (part.toFloat() / total).coerceIn(0.1f, 1.0f)
 
+    /** [v] clamped to the 0.1..1.0 tensor range. */
     fun unit(v: Double): Float = v.toFloat().coerceIn(0.1f, 1.0f)
 
+    /** [v] with [decimals] decimal places, locale-independent. */
     fun fmt(v: Double, decimals: Int = 2): String = String.format(Locale.US, "%.${decimals}f", v)
 
+    /** [share] (0..1) as a rounded percentage string. */
     fun percent(share: Double): String = "${Math.round(share * 100)}%"
 }

@@ -1073,6 +1073,7 @@ class SelfHealingSystem(
         performanceBaselines.clear()
     }
 
+    /** Performance-drop detection settings. */
     companion object {
         /** Health checks kept as a component's performance baseline. */
         const val PERFORMANCE_BASELINE_WINDOW = 20
