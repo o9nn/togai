@@ -551,4 +551,84 @@ class AnalogicalReasoningSystemTest {
         assertEquals(100, result.retrievalTime)
         assertEquals(0.75f, result.analogies.first().overallScore, 0.01f)
     }
+
+    @Test
+    fun `partially mapped base relation yields structural completion`() {
+        val system = AnalogicalReasoningSystem(Hypergraph())
+        val e = { id: String, name: String -> AnalogicalReasoningSystem.Entity(id, name, "body") }
+
+        // Solar system: sun attracts planet, planet orbits sun, sun heats planet's moon
+        val base = AnalogicalReasoningSystem.StructuredDomain(
+            id = "solar", name = "Solar system",
+            entities = listOf(e("sun", "Sun"), e("planet", "Planet"), e("moon", "Moon")),
+            relations = listOf(
+                AnalogicalReasoningSystem.Relation("b1", "attracts", listOf("sun", "planet")),
+                AnalogicalReasoningSystem.Relation("b2", "heats", listOf("sun", "moon"))
+            ),
+            attributes = emptyList()
+        )
+        // Atom: nucleus attracts electron; there is no counterpart of the moon
+        val target = AnalogicalReasoningSystem.StructuredDomain(
+            id = "atom", name = "Atom",
+            entities = listOf(e("nucleus", "Nucleus"), e("electron", "Electron")),
+            relations = listOf(
+                AnalogicalReasoningSystem.Relation("t1", "attracts", listOf("nucleus", "electron"))
+            ),
+            attributes = emptyList()
+        )
+
+        val mapping = system.findAnalogy(base, target)
+
+        assertEquals("nucleus", mapping.entityMappings["sun"])
+        assertTrue("moon" !in mapping.entityMappings)
+        val completions = mapping.inferences.filter {
+            it.type == AnalogicalReasoningSystem.InferenceType.STRUCTURAL_COMPLETION
+        }
+        assertEquals(1, completions.size)
+        assertEquals("heats", completions.first().basePredicate)
+        assertEquals(listOf("nucleus", "?Moon"), completions.first().arguments)
+        assertEquals(0.35f, completions.first().confidence, 0.001f)
+    }
+
+    @Test
+    fun `missing higher order relation yields structural completion`() {
+        val system = AnalogicalReasoningSystem(Hypergraph())
+        val e = { id: String -> AnalogicalReasoningSystem.Entity(id, id, "t") }
+        val r = { id: String, pred: String, a: String, b: String ->
+            AnalogicalReasoningSystem.Relation(id, pred, listOf(a, b))
+        }
+
+        val base = AnalogicalReasoningSystem.StructuredDomain(
+            id = "base", name = "Base",
+            entities = listOf(e("a"), e("b")),
+            relations = listOf(r("r1", "attracts", "a", "b"), r("r2", "orbits", "b", "a")),
+            attributes = emptyList(),
+            higherOrderRelations = listOf(
+                AnalogicalReasoningSystem.HigherOrderRelation("h1", "causes", listOf("r1", "r2"), 0.8f)
+            )
+        )
+        val target = AnalogicalReasoningSystem.StructuredDomain(
+            id = "target", name = "Target",
+            entities = listOf(e("x"), e("y")),
+            relations = listOf(r("t1", "attracts", "x", "y"), r("t2", "orbits", "y", "x")),
+            attributes = emptyList()
+        )
+
+        val completions = system.findAnalogy(base, target).inferences.filter {
+            it.type == AnalogicalReasoningSystem.InferenceType.STRUCTURAL_COMPLETION
+        }
+        assertEquals(1, completions.size)
+        assertEquals("causes", completions.first().basePredicate)
+        assertEquals(setOf("t1", "t2"), completions.first().arguments.toSet())
+
+        // Once the target states the same higher-order relation there is nothing to complete
+        val completeTarget = target.copy(
+            higherOrderRelations = listOf(
+                AnalogicalReasoningSystem.HigherOrderRelation("th", "causes", listOf("t1", "t2"))
+            )
+        )
+        assertTrue(system.findAnalogy(base, completeTarget).inferences.none {
+            it.type == AnalogicalReasoningSystem.InferenceType.STRUCTURAL_COMPLETION
+        })
+    }
 }
