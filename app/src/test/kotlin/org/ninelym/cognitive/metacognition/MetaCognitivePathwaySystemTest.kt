@@ -200,4 +200,84 @@ class MetaCognitivePathwaySystemTest {
         assertTrue("Should complete introspection in reasonable time", endTime - startTime < 5000)
         assertTrue("Should maintain accuracy under stress", metaSystem.getMetaCognitiveInsights().systemSelfAwareness >= 0.0f)
     }
+
+    @Test
+    fun testAttentionCoherenceIsOneMinusVariance() {
+        assertEquals(0.75f, MetaCognitivePathwaySystem.attentionCoherence(listOf(0f, 1f, 0f, 1f)), 1e-6f)
+        assertEquals(1.0f, MetaCognitivePathwaySystem.attentionCoherence(listOf(0.4f, 0.4f)), 1e-6f)
+        assertEquals("Clamped at zero", 0.0f, MetaCognitivePathwaySystem.attentionCoherence(listOf(0f, 4f)), 0f)
+    }
+    
+    @Test
+    fun testRulePredicatesEvaluateTheMeasuredState() {
+        // Give some atoms attention above 0.7 so the high-attention rule is extracted
+        listOf("concept_1", "concept_2").forEach { id ->
+            hypergraph.updateAtomAttention(id, AttentionValue(0.9f, 0.8f))
+        }
+        metaSystem.performIntrospection()
+        val atoms = hypergraph.getAllAtoms()
+        
+        val rule = metaSystem.getCognitiveRules().single { it.id == "high_attention_priority" }
+        assertEquals(atoms.filter { it.attention > 0.7f }.map { it.id }.toSet(),
+                     rule.matchingAtoms(atoms).map { it.id }.toSet())
+        
+        // The predicate reads live state: lowering an atom's attention takes it out of the match
+        hypergraph.updateAtomAttention("concept_1", AttentionValue(0.1f, 0.8f))
+        assertFalse(rule.matchingAtoms(hypergraph.getAllAtoms()).any { it.id == "concept_1" })
+        
+        // Every atom-level rule carries a predicate; only OPTIMIZATION rules (about operations) do not
+        assertTrue(metaSystem.getCognitiveRules().all { (it.appliesTo == null) == (it.type == CognitiveRuleType.OPTIMIZATION) })
+    }
+    
+    @Test
+    fun testStableAttentionRuleNeedsHistory() {
+        metaSystem.performIntrospection()
+        assertTrue("One sample cannot show stability",
+                   metaSystem.getCognitiveRules().none { it.id == "preserve_stable_attention" })
+        
+        metaSystem.performIntrospection()
+        val rule = metaSystem.getCognitiveRules().single { it.id == "preserve_stable_attention" }
+        // Nothing changed between the two introspections, so the original atoms are stable
+        assertTrue(rule.matchingAtoms(hypergraph.getAllAtoms()).any { it.id == "concept_1" })
+        
+        // A large swing over the sampled history makes an atom unstable
+        val current = hypergraph.getAtom("concept_1")!!.attentionValue
+        hypergraph.updateAtomAttention("concept_1", current.copy(sti = current.sti + 3.0f))
+        metaSystem.performIntrospection()
+        assertFalse(rule.matchingAtoms(hypergraph.getAllAtoms()).any { it.id == "concept_1" })
+    }
+    
+    @Test
+    fun testOptimizationRuleFromFailingOperation() {
+        metaSystem.performIntrospection()
+        assertTrue("A healthy graph has no failing operation to repair",
+                   metaSystem.getCognitiveRules().none { it.id == "optimize_repair_tensor_validation" })
+        
+        // An atom with a non-finite attention value has an invalid tensor, so tensor validation fails
+        hypergraph.addAtom(Atom("broken", AtomType.CONCEPT, "broken", attentionValue = AttentionValue(Float.NaN, 0.5f)))
+        metaSystem.performIntrospection()
+        
+        val rule = metaSystem.getCognitiveRules().single { it.id == "optimize_repair_tensor_validation" }
+        assertEquals(CognitiveRuleType.OPTIMIZATION, rule.type)
+        assertEquals(1.0f, rule.confidence, 0f)
+    }
+    
+    @Test
+    fun testRuleRetentionThresholdPrunesAndRestores() {
+        metaSystem.performIntrospection()
+        val all = metaSystem.getCognitiveRules()
+        assertTrue(all.isNotEmpty())
+        
+        val removed = metaSystem.applyRuleRetentionThreshold(0.5f)
+        assertEquals(all.count { it.confidence < 0.5f }, removed.size)
+        assertTrue(metaSystem.getCognitiveRules().all { it.confidence >= 0.5f })
+        
+        // Later extractions keep honouring the threshold
+        metaSystem.performIntrospection()
+        assertTrue(metaSystem.getCognitiveRules().all { it.confidence >= 0.5f })
+        
+        metaSystem.restoreRuleRetention(0.0f, removed)
+        assertEquals(0.0f, metaSystem.ruleRetentionThreshold, 0f)
+        assertTrue(metaSystem.getCognitiveRules().map { it.id }.containsAll(removed.map { it.id }))
+    }
 }

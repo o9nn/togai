@@ -22,6 +22,15 @@ class MetaCognitivePathwaySystem(
     private val introspectionHistory = mutableListOf<IntrospectionResult>()
     private val cognitiveRules = mutableMapOf<String, CognitiveRule>()
     private val selfObservationPatterns = mutableListOf<SelfObservationPattern>()
+    /** Short-term importance of each atom as sampled at the last [ATTENTION_SAMPLES] introspections, oldest first. */
+    private val attentionSamples = mutableMapOf<String, ArrayDeque<Float>>()
+
+    /**
+     * Minimum confidence a [CognitiveRule] needs to be kept in the rule base. Extraction drops rules
+     * below it and [applyRuleRetentionThreshold] prunes stored rules below it. 0 keeps every rule.
+     */
+    var ruleRetentionThreshold: Float = 0.0f
+        private set
     
     /**
      * Perform meta-cognitive introspection on the current system state
@@ -29,17 +38,23 @@ class MetaCognitivePathwaySystem(
     fun performIntrospection(): IntrospectionResult {
         val startTime = System.currentTimeMillis()
         
+        // Sample each atom's attention so per-atom stability can be measured across introspections
+        recordAttentionSamples()
+        
         // Analyze current hypergraph structure
         val structureAnalysis = analyzeHypergraphStructure()
         
         // Examine ECAN attention patterns
         val attentionAnalysis = analyzeAttentionPatterns()
         
-        // Extract cognitive rules from recent processing
-        val ruleExtraction = extractCognitiveRules()
+        // Time the system's own operations once; efficiency analysis and optimization rules both use them
+        val recentOperations = getRecentProcessingOperations()
         
         // Analyze processing efficiency patterns
-        val efficiencyAnalysis = analyzeProcessingEfficiency()
+        val efficiencyAnalysis = analyzeProcessingEfficiency(recentOperations)
+        
+        // Extract cognitive rules from the measured state and operations
+        val ruleExtraction = extractCognitiveRules(recentOperations)
         
         // Create meta-cognitive atoms representing self-knowledge
         val metaAtoms = createMetaCognitiveAtoms(
@@ -132,9 +147,9 @@ class MetaCognitivePathwaySystem(
     }
     
     /**
-     * Extract cognitive rules from recent processing patterns
+     * Extract cognitive rules from recent processing patterns and the measured [operations]
      */
-    private fun extractCognitiveRules(): List<CognitiveRule> {
+    private fun extractCognitiveRules(operations: List<ProcessingOperation>): List<CognitiveRule> {
         val extractedRules = mutableListOf<CognitiveRule>()
         
         // Analyze frequent atom patterns
@@ -153,27 +168,58 @@ class MetaCognitivePathwaySystem(
                 condition = pattern.condition,
                 action = pattern.action,
                 confidence = pattern.frequency,
-                usage = pattern.usage
+                usage = pattern.usage,
+                appliesTo = pattern.appliesTo
             )
         })
         
         extractedRules.addAll(attentionRules)
         extractedRules.addAll(sequenceRules)
+        extractedRules.addAll(extractOptimizationRules(operations))
+        
+        // Rules below the retention threshold are not kept
+        val retained = extractedRules.filter { it.confidence >= ruleRetentionThreshold }
         
         // Update rule database
-        extractedRules.forEach { rule ->
+        retained.forEach { rule ->
             cognitiveRules[rule.id] = rule
         }
         
-        return extractedRules
+        return retained
+    }
+    
+    /**
+     * One [CognitiveRuleType.OPTIMIZATION] rule per optimisation opportunity found in [operations]
+     * (see [findOptimizationOpportunities]). A failed operation was observed directly, so its rule has
+     * confidence 1; a slow operation's confidence is 1 - median/time, i.e. how far it sits above the median.
+     */
+    private fun extractOptimizationRules(operations: List<ProcessingOperation>): List<CognitiveRule> {
+        return findOptimizationOpportunities(operations).map { opportunity ->
+            when (opportunity) {
+                is OptimizationOpportunity.Failed -> CognitiveRule(
+                    id = "optimize_repair_${opportunity.operation}",
+                    type = CognitiveRuleType.OPTIMIZATION,
+                    condition = "operation ${opportunity.operation} failed",
+                    action = "repair_${opportunity.operation}",
+                    confidence = 1.0f,
+                    usage = 1
+                )
+                is OptimizationOpportunity.Slow -> CognitiveRule(
+                    id = "optimize_cache_${opportunity.operation}",
+                    type = CognitiveRuleType.OPTIMIZATION,
+                    condition = "operation ${opportunity.operation} took ${opportunity.timeMs} ms > 2 x median ${opportunity.medianMs} ms",
+                    action = "cache_${opportunity.operation}",
+                    confidence = 1.0f - opportunity.medianMs.toFloat() / opportunity.timeMs,
+                    usage = 1
+                )
+            }
+        }
     }
     
     /**
      * Analyze processing efficiency patterns
      */
-    private fun analyzeProcessingEfficiency(): EfficiencyAnalysis {
-        val recentOperations = getRecentProcessingOperations()
-        
+    private fun analyzeProcessingEfficiency(recentOperations: List<ProcessingOperation>): EfficiencyAnalysis {
         val averageTime = recentOperations.map { it.processingTime }.average().toFloat()
         val successRate = recentOperations.count { it.successful }.toFloat() / recentOperations.size
         
@@ -450,14 +496,11 @@ class MetaCognitivePathwaySystem(
         return flowPatterns.sortedByDescending { it.strength }
     }
     
+    @Suppress("UNUSED_PARAMETER")
     private fun calculateAttentionCoherence(
         attentionValues: List<Float>,
         flowPatterns: List<AttentionFlowPattern>
-    ): Float {
-        // Simplified coherence calculation
-        val variance = calculateVariance(attentionValues, attentionValues.average().toFloat())
-        return Math.max(0.0f, 1.0f - variance)
-    }
+    ): Float = attentionCoherence(attentionValues)
     
     private fun identifyFrequentAtomPatterns(): List<AtomPattern> {
         val patterns = mutableListOf<AtomPattern>()
@@ -478,12 +521,14 @@ class MetaCognitivePathwaySystem(
                 val frequency = occurrences.size.toFloat() / recentAtoms.size
                 val avgAttention = occurrences.flatten().map { it.attention }.average().toFloat()
                 
+                val sequenceTypes = occurrences.first().map { it.type }.toSet()
                 patterns.add(AtomPattern(
                     id = "pattern_${patterns.size}",
                     condition = "type_sequence: $sequence",
                     action = "promote_attention",
                     frequency = frequency,
-                    usage = occurrences.size
+                    usage = occurrences.size,
+                    appliesTo = { atom -> atom.attention > 0.3f && atom.type in sequenceTypes }
                 ))
             }
         }
@@ -493,12 +538,15 @@ class MetaCognitivePathwaySystem(
         spatialClusters.forEach { cluster ->
             if (cluster.atoms.size >= 3) {
                 val avgCohesion = cluster.cohesion
+                val centroid = cluster.centroid
+                val radius = cluster.atoms.maxOf { calculateTensorDistance(it.tensor, centroid) }
                 patterns.add(AtomPattern(
                     id = "spatial_${cluster.id}",
-                    condition = "cluster_cohesion > $avgCohesion",
+                    condition = "tensor_distance_to_cluster_centroid <= $radius",
                     action = "reinforce_cluster",
                     frequency = avgCohesion,
-                    usage = cluster.atoms.size
+                    usage = cluster.atoms.size,
+                    appliesTo = { atom -> calculateTensorDistance(atom.tensor, centroid) <= radius }
                 ))
             }
         }
@@ -521,7 +569,8 @@ class MetaCognitivePathwaySystem(
                 condition = "attention > 0.7",
                 action = "increase_processing_priority",
                 confidence = averageProcessingBenefit,
-                usage = highAttentionAtoms.size
+                usage = highAttentionAtoms.size,
+                appliesTo = { atom -> atom.attention > 0.7f }
             ))
         }
         
@@ -535,16 +584,13 @@ class MetaCognitivePathwaySystem(
                 condition = "has_connected_atoms",
                 action = "spread_attention_proportionally",
                 confidence = avgFlowStrength,
-                usage = attentionFlowPatterns.size
+                usage = attentionFlowPatterns.size,
+                appliesTo = { atom -> hypergraph.getConnectedAtoms(atom.id).isNotEmpty() }
             ))
         }
         
         // Rule 3: Stable attention patterns should be preserved
-        val stableAtoms = atoms.filter { atom ->
-            // Check if attention has been stable (not changing much)
-            val variance = calculateAttentionVarianceForAtom(atom)
-            variance < 0.1f
-        }
+        val stableAtoms = atoms.filter { isAttentionStable(it) }
         
         if (stableAtoms.isNotEmpty()) {
             rules.add(CognitiveRule(
@@ -553,16 +599,37 @@ class MetaCognitivePathwaySystem(
                 condition = "attention_variance < 0.1",
                 action = "maintain_current_attention",
                 confidence = stableAtoms.size.toFloat() / atoms.size,
-                usage = stableAtoms.size
+                usage = stableAtoms.size,
+                appliesTo = { atom -> isAttentionStable(atom) }
             ))
         }
         
         return rules
     }
     
-    private fun calculateAttentionVarianceForAtom(atom: Atom): Float {
-        // Simplified - in practice would track attention history
-        return 0.05f // Assume low variance for stable atoms
+    /**
+     * Variance of [atom]'s short-term importance over the samples taken at recent introspections,
+     * or null when fewer than two samples exist (its stability is then unknown).
+     */
+    private fun calculateAttentionVarianceForAtom(atom: Atom): Float? {
+        val samples = attentionSamples[atom.id] ?: return null
+        if (samples.size < 2) return null
+        return calculateVariance(samples.toList(), samples.average().toFloat())
+    }
+    
+    /** True when [atom] has at least two attention samples and their variance is below 0.1. */
+    private fun isAttentionStable(atom: Atom): Boolean =
+        calculateAttentionVarianceForAtom(atom)?.let { it < 0.1f } ?: false
+    
+    private fun recordAttentionSamples() {
+        val atoms = hypergraph.getAllAtoms()
+        val present = atoms.mapTo(HashSet()) { it.id }
+        attentionSamples.keys.retainAll(present)
+        atoms.forEach { atom ->
+            val samples = attentionSamples.getOrPut(atom.id) { ArrayDeque() }
+            samples.addLast(atom.attention)
+            while (samples.size > ATTENTION_SAMPLES) samples.removeFirst()
+        }
     }
     
     private fun extractProcessingSequenceRules(): List<CognitiveRule> {
@@ -587,7 +654,8 @@ class MetaCognitivePathwaySystem(
                     condition = "process_${sequence[0]}_then_${sequence[1]}",
                     action = "expect_${sequence[2]}",
                     confidence = confidence,
-                    usage = count
+                    usage = count,
+                    appliesTo = { atom -> atom.type == sequence[0] }
                 ))
             }
         }
@@ -597,13 +665,16 @@ class MetaCognitivePathwaySystem(
             .filter { (_, atoms) -> atoms.size >= 3 }
         
         if (batchableTypes.isNotEmpty()) {
+            val batchable = batchableTypes.values.sumOf { it.size }
             rules.add(CognitiveRule(
                 id = "batch_processing",
                 type = CognitiveRuleType.PROCESSING_SEQUENCE,
-                condition = "multiple_atoms_same_type",
+                condition = "at_least_3_atoms_of_same_type",
                 action = "batch_process_together",
-                confidence = 0.8f,
-                usage = batchableTypes.values.sumOf { it.size }
+                // Share of all atoms that belong to a batchable type
+                confidence = batchable.toFloat() / atoms.size,
+                usage = batchable,
+                appliesTo = { atom -> hypergraph.getAtomsByType(atom.type).size >= 3 }
             ))
         }
         
@@ -640,12 +711,28 @@ class MetaCognitivePathwaySystem(
     }
     
     private fun identifyOptimizationOpportunities(operations: List<ProcessingOperation>): List<String> {
-        // Derived from the measured operations: failures to repair, and outliers worth caching
-        val failed = operations.filterNot { it.successful }.map { "Repair failing operation: ${it.operation}" }
+        return findOptimizationOpportunities(operations).map { opportunity ->
+            when (opportunity) {
+                is OptimizationOpportunity.Failed -> "Repair failing operation: ${opportunity.operation}"
+                is OptimizationOpportunity.Slow ->
+                    "Cache results of ${opportunity.operation} (${opportunity.timeMs} ms vs median ${opportunity.medianMs} ms)"
+            }
+        }
+    }
+    
+    /** Derived from the measured operations: failures to repair, and operations over twice the median time worth caching. */
+    private fun findOptimizationOpportunities(operations: List<ProcessingOperation>): List<OptimizationOpportunity> {
+        val failed = operations.filterNot { it.successful }.map { OptimizationOpportunity.Failed(it.operation) }
         val median = operations.map { it.processingTime }.sorted().let { if (it.isEmpty()) 0L else it[it.size / 2] }
         val slow = operations.filter { median > 0 && it.processingTime > median * 2 }
-            .map { "Cache results of ${it.operation} (${it.processingTime} ms vs median $median ms)" }
+            .map { OptimizationOpportunity.Slow(it.operation, it.processingTime, median) }
         return failed + slow
+    }
+    
+    private sealed class OptimizationOpportunity {
+        abstract val operation: String
+        data class Failed(override val operation: String) : OptimizationOpportunity()
+        data class Slow(override val operation: String, val timeMs: Long, val medianMs: Long) : OptimizationOpportunity()
     }
     
     private fun calculateOverallEfficiency(averageTime: Float, successRate: Float, bottleneckCount: Int): Float {
@@ -735,6 +822,27 @@ class MetaCognitivePathwaySystem(
     
     /** Returns the most recent [IntrospectionResult] recorded by [performIntrospection], or null if none has run yet. */
     fun getLatestIntrospection(): IntrospectionResult? = introspectionHistory.lastOrNull()
+    
+    /** Copy of the stored rule base (rules from every introspection so far, latest version of each id). */
+    fun getCognitiveRules(): List<CognitiveRule> = cognitiveRules.values.toList()
+    
+    /**
+     * Sets [ruleRetentionThreshold] to [threshold] (clamped to 0..1), removes every stored rule whose
+     * confidence is below it and returns the removed rules, so a caller can undo the change with
+     * [restoreRuleRetention].
+     */
+    fun applyRuleRetentionThreshold(threshold: Float): List<CognitiveRule> {
+        ruleRetentionThreshold = threshold.coerceIn(0.0f, 1.0f)
+        val removed = cognitiveRules.values.filter { it.confidence < ruleRetentionThreshold }
+        removed.forEach { cognitiveRules.remove(it.id) }
+        return removed
+    }
+    
+    /** Undoes [applyRuleRetentionThreshold]: restores [previousThreshold] and puts [removedRules] back. */
+    fun restoreRuleRetention(previousThreshold: Float, removedRules: List<CognitiveRule>) {
+        ruleRetentionThreshold = previousThreshold.coerceIn(0.0f, 1.0f)
+        removedRules.forEach { cognitiveRules[it.id] = it }
+    }
 
     private fun calculateSelfAwarenessLevel(): Float {
         val historyFactor = Math.min(introspectionHistory.size.toFloat() / 10.0f, 1.0f)
@@ -751,6 +859,24 @@ class MetaCognitivePathwaySystem(
              introspection.attentionCoherence +
              introspection.processingEfficiency) / 3.0f
         } ?: 0.5f
+    }
+    
+    /** Shared attention measures, also used by the optimizer and verification system to score attention states. */
+    companion object {
+        /** Number of per-atom attention samples kept for the stability check. */
+        const val ATTENTION_SAMPLES = 5
+        
+        /**
+         * Attention coherence of a set of short-term importance values: one minus their population
+         * variance, clamped at zero (1.0 for an empty set). Values spread evenly have coherence near 1;
+         * since ECAN STI can reach 2, widely spread values can push it to 0.
+         */
+        fun attentionCoherence(attentionValues: List<Float>): Float {
+            if (attentionValues.isEmpty()) return 1.0f
+            val mean = attentionValues.average().toFloat()
+            val variance = attentionValues.map { (it - mean) * (it - mean) }.average().toFloat()
+            return Math.max(0.0f, 1.0f - variance)
+        }
     }
 }
 
@@ -776,7 +902,7 @@ data class StructureAnalysis(
     val complexity: Float
 )
 
-/** Attention distribution figures computed during introspection; [coherence] is simply one minus the attention variance, clamped at zero. */
+/** Attention distribution figures computed during introspection; [coherence] is [MetaCognitivePathwaySystem.attentionCoherence] of the atoms' short-term importance (one minus its population variance, clamped at zero; flow patterns do not enter it). */
 data class AttentionAnalysis(
     val meanAttention: Float,
     val attentionVariance: Float,
@@ -794,17 +920,29 @@ data class EfficiencyAnalysis(
     val efficiency: Float
 )
 
-/** A heuristic rule extracted during introspection; [condition] and [action] are descriptive strings that nothing executes. */
+/**
+ * A heuristic rule extracted during introspection.
+ *
+ * [condition] and [action] are human-readable labels: nothing parses or executes those strings.
+ * The executable form of the condition is [appliesTo], a predicate over an atom's current state
+ * (attention, type, connections, tensor or attention history) that [matchingAtoms] evaluates; it is
+ * null for [CognitiveRuleType.OPTIMIZATION] rules, which describe measured operations rather than atoms.
+ * [action] names the suggested response and is not carried out by the rule.
+ */
 data class CognitiveRule(
     val id: String,
     val type: CognitiveRuleType,
     val condition: String,
     val action: String,
     val confidence: Float,
-    val usage: Int
-)
+    val usage: Int,
+    val appliesTo: ((Atom) -> Boolean)? = null
+) {
+    /** The atoms in [atoms] that currently satisfy [appliesTo]; empty when the rule has no atom predicate. */
+    fun matchingAtoms(atoms: List<Atom>): List<Atom> = appliesTo?.let { predicate -> atoms.filter(predicate) } ?: emptyList()
+}
 
-/** Category of a [CognitiveRule]; [OPTIMIZATION] is defined but not produced by the current rule extraction. */
+/** Category of a [CognitiveRule]; [OPTIMIZATION] rules are produced for each optimisation opportunity (failed or unusually slow operation) found by the efficiency analysis. */
 enum class CognitiveRuleType {
     PATTERN_RECOGNITION,
     ATTENTION_ALLOCATION,
@@ -853,13 +991,14 @@ data class AttentionFlowPattern(
     var frequency: Int
 )
 
-/** A recurring atom-type sequence or tensor cluster found among high-attention atoms, used to derive pattern-recognition [CognitiveRule]s. */
+/** A recurring atom-type sequence or tensor cluster found among high-attention atoms, used to derive pattern-recognition [CognitiveRule]s; [appliesTo] is the executable form of [condition]. */
 data class AtomPattern(
     val id: String,
     val condition: String,
     val action: String,
     val frequency: Float,
-    val usage: Int
+    val usage: Int,
+    val appliesTo: ((Atom) -> Boolean)? = null
 )
 
 /** One timed internal operation: its name, elapsed time in milliseconds, success flag and completion timestamp. */

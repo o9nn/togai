@@ -112,7 +112,7 @@ class SystemHealthMetrics {
         val phaseHealthBreakdown: Map<String, Float>
     )
     
-    /** An alert raised by [updateMetrics] when a state value falls below a fixed threshold; [recommendedAction] is fixed advisory text. */
+    /** An alert raised by [updateMetrics] when a state value falls below its alert threshold (or, with severity LOW, below its degraded threshold); [recommendedAction] names the metric, how far it fell and a remedy chosen from that metric and the current state. */
     data class HealthAlert(
         val timestamp: Long,
         val severity: AlertSeverity,
@@ -121,12 +121,12 @@ class SystemHealthMetrics {
         val recommendedAction: String
     )
     
-    /** Severity of a [HealthAlert]; [LOW] is defined but not raised by the current threshold checks. */
+    /** Severity of a [HealthAlert]; [LOW] is raised when a value is degraded but still at or above its alert threshold. */
     enum class AlertSeverity {
         LOW, MEDIUM, HIGH, CRITICAL
     }
     
-    /** Records a [HealthSnapshot] of [state] (keeping the last 200), sets the current health and trend (change since the previous update), and adds alerts for any values below their thresholds. */
+    /** Records a [HealthSnapshot] of [state] (keeping the last 200), sets the current health and trend (change since the previous update), and adds alerts for any values below their alert or degraded thresholds. */
     fun updateMetrics(state: UnifiedCognitiveState) {
         val snapshot = HealthSnapshot(
             timestamp = state.timestamp,
@@ -156,56 +156,96 @@ class SystemHealthMetrics {
         checkForHealthAlerts(state)
     }
     
+    /**
+     * One monitored value: an alert of [severity] is raised below [alertBelow], and a LOW alert when the
+     * value is below [degradedBelow] but at or above [alertBelow].
+     */
+    private class AlertRule(
+        val component: String,
+        val metric: String,
+        val alertBelow: Float,
+        val degradedBelow: Float,
+        val severity: AlertSeverity,
+        val read: (UnifiedCognitiveState) -> Float,
+        val remedy: (UnifiedCognitiveState) -> String
+    )
+    
+    private val alertRules = listOf(
+        AlertRule("system", "Overall system health", 0.3f, 0.5f, AlertSeverity.CRITICAL, { it.overallHealth }) { state ->
+            val (phase, health) = weakestPhase(state)
+            "run diagnostics and recovery starting with the $phase phase, the weakest at ${fmt(health)}"
+        },
+        AlertRule("unification", "Unification index", 0.4f, 0.6f, AlertSeverity.HIGH, { it.unificationIndex }) { state ->
+            val (phase, health) = weakestPhase(state)
+            "review integration with the $phase phase (health ${fmt(health)}), which pulls unification down most"
+        },
+        AlertRule("consistency", "Consistency score", 0.5f, 0.7f, AlertSeverity.HIGH, { it.consistencyScore }) { state ->
+            "verify the ${state.tensorSignatures.size} tensor signatures and cross-component data integrity"
+        },
+        AlertRule("metacognition", "Self-awareness", 0.3f, 0.5f, AlertSeverity.MEDIUM, { it.phase5MetaCognition.selfAwareness }) { state ->
+            "run introspection more often (${state.phase5MetaCognition.cognitiveRuleCount} rules so far) to build history, rules and observation patterns"
+        }
+    )
+    
     private fun checkForHealthAlerts(state: UnifiedCognitiveState) {
-        // Critical health threshold
-        if (state.overallHealth < 0.3f) {
+        alertRules.forEach { rule ->
+            val value = rule.read(state)
+            // A non-finite reading is treated as below every threshold
+            val (severity, threshold) = when {
+                !value.isFinite() || value < rule.alertBelow -> rule.severity to rule.alertBelow
+                value < rule.degradedBelow -> AlertSeverity.LOW to rule.degradedBelow
+                else -> return@forEach
+            }
+            val shortfall = if (value.isFinite()) threshold - value else threshold
             criticalAlerts.add(HealthAlert(
                 timestamp = state.timestamp,
-                severity = AlertSeverity.CRITICAL,
-                component = "system",
-                message = "Overall system health critically low: ${state.overallHealth}",
-                recommendedAction = "Immediate system diagnostic and recovery procedures"
+                severity = severity,
+                component = rule.component,
+                message = "${rule.metric} ${if (severity == AlertSeverity.LOW) "degraded" else "below alert threshold"}: " +
+                    "${fmt(value)} (threshold ${fmt(threshold)})",
+                recommendedAction = recommendAction(rule, severity, shortfall, threshold, value, state)
             ))
         }
         
-        // Unification issues
-        if (state.unificationIndex < 0.4f) {
-            criticalAlerts.add(HealthAlert(
-                timestamp = state.timestamp,
-                severity = AlertSeverity.HIGH,
-                component = "unification",
-                message = "System unification severely degraded: ${state.unificationIndex}",
-                recommendedAction = "Review inter-phase integration and communication protocols"
-            ))
-        }
-        
-        // Consistency problems
-        if (state.consistencyScore < 0.5f) {
-            criticalAlerts.add(HealthAlert(
-                timestamp = state.timestamp,
-                severity = AlertSeverity.HIGH,
-                component = "consistency",
-                message = "System consistency issues detected: ${state.consistencyScore}",
-                recommendedAction = "Verify tensor signatures and cross-component data integrity"
-            ))
-        }
-        
-        // Meta-cognitive degradation
-        if (state.phase5MetaCognition.selfAwareness < 0.3f) {
-            criticalAlerts.add(HealthAlert(
-                timestamp = state.timestamp,
-                severity = AlertSeverity.MEDIUM,
-                component = "metacognition",
-                message = "Self-awareness critically low: ${state.phase5MetaCognition.selfAwareness}",
-                recommendedAction = "Increase introspection frequency and meta-cognitive processing"
-            ))
-        }
-        
-        // Keep only recent alerts
-        if (criticalAlerts.size > 50) {
+        // Keep only the most recent alerts
+        while (criticalAlerts.size > MAX_ALERTS) {
             criticalAlerts.removeFirst()
         }
     }
+    
+    /**
+     * Urgency from how far the value fell (LOW: monitor; below the alert threshold by more than half of
+     * it: immediately; otherwise: soon), the metric and its shortfall, and the metric-specific remedy.
+     */
+    private fun recommendAction(
+        rule: AlertRule,
+        severity: AlertSeverity,
+        shortfall: Float,
+        threshold: Float,
+        value: Float,
+        state: UnifiedCognitiveState
+    ): String {
+        val urgency = when {
+            severity == AlertSeverity.LOW -> "Monitor"
+            shortfall > threshold * 0.5f -> "Immediately"
+            else -> "Soon"
+        }
+        return "$urgency: ${rule.metric.lowercase()} is ${fmt(value)}, ${fmt(shortfall)} below ${fmt(threshold)}; ${rule.remedy(state)}"
+    }
+    
+    /** Name and health of the lowest-health phase (the mesh counts only when connected). */
+    private fun weakestPhase(state: UnifiedCognitiveState): Pair<String, Float> {
+        val phases = buildList {
+            add("primitives" to state.phase1Primitives.primitiveHealth)
+            add("attention" to state.phase2Attention.attentionHealth)
+            if (state.phase4Mesh.connected) add("mesh" to state.phase4Mesh.distributedHealth)
+            add("metaCognition" to state.phase5MetaCognition.metaCognitiveHealth)
+            add("testing" to state.phase6Testing.validationHealth)
+        }
+        return phases.minByOrNull { it.second }!!
+    }
+    
+    private fun fmt(value: Float) = String.format(java.util.Locale.ROOT, "%.2f", value)
     
     /** Overall health from the most recent [updateMetrics] call, or 0.5 before the first update. */
     fun getCurrentHealth(): Float = currentHealth
@@ -213,7 +253,7 @@ class SystemHealthMetrics {
     fun getHealthTrend(): Float = healthTrend
     /** Copy of the recorded health snapshots, oldest first, capped at 200. */
     fun getHealthHistory(): List<HealthSnapshot> = healthHistory.toList()
-    /** Copy of the alerts raised so far, oldest first; once there are more than 50, only one is dropped per update. */
+    /** Copy of the most recent alerts, oldest first, capped at [MAX_ALERTS]. */
     fun getCriticalAlerts(): List<HealthAlert> = criticalAlerts.toList()
     
     /** Builds a [HealthSummary] with the current health and trend, the last 10 alerts, the 24-hour average, a variance-based stability score and threshold-based recommendations. */
@@ -226,6 +266,12 @@ class SystemHealthMetrics {
             systemStability = calculateSystemStability(),
             recommendedActions = generateRecommendedActions()
         )
+    }
+    
+    /** Limits for the alert list. */
+    companion object {
+        /** Maximum number of alerts kept; older ones are dropped first. */
+        const val MAX_ALERTS = 50
     }
     
     private fun calculateAverageHealth(hours: Int): Float {
@@ -258,8 +304,9 @@ class SystemHealthMetrics {
             actions.add("Negative health trend detected - investigate recent changes")
         }
         
+        // Alerts from the last minute that crossed an alert threshold (LOW alerts only warn of degradation)
         val recentCriticalAlerts = criticalAlerts.filter { 
-            System.currentTimeMillis() - it.timestamp < 60000 // Last minute
+            it.severity != AlertSeverity.LOW && System.currentTimeMillis() - it.timestamp < 60000
         }
         
         if (recentCriticalAlerts.isNotEmpty()) {

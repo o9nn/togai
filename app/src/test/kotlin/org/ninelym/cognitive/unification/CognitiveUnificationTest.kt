@@ -301,4 +301,66 @@ class CognitiveUnificationTest {
         assertTrue("Should maintain reasonable health under stress", unifiedState.overallHealth >= 0.0f)
         assertTrue("Should maintain consistency under stress", consistencyReport.overallConsistency >= 0.0f)
     }
+
+    /** A unified state with the given headline values and phase healths, for driving [SystemHealthMetrics] directly. */
+    private fun stateWith(
+        overall: Float = 0.9f,
+        unification: Float = 0.9f,
+        consistency: Float = 0.9f,
+        selfAwareness: Float = 0.9f,
+        attentionHealth: Float = 0.9f
+    ) = UnifiedCognitiveState(
+        timestamp = System.currentTimeMillis(),
+        phase1Primitives = CognitivePrimitivesState(10, 5, 10, 0.5f, 0.5f, 0.5f, 0.9f),
+        phase2Attention = ECANAttentionState(5f, 5f, 0.5f, 0.5f, 0.5f, 1, 0.5f, attentionHealth),
+        phase4Mesh = CognitiveMeshState(0, 0, 0, 0f, 0f, connected = false),
+        phase5MetaCognition = MetaCognitiveState(selfAwareness, 7, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.8f),
+        phase6Testing = TestingValidationState(1f, 1f, emptyMap(), 0.95f),
+        overallHealth = overall,
+        unificationIndex = unification,
+        consistencyScore = consistency,
+        tensorSignatures = emptyMap()
+    )
+    
+    @Test
+    fun testAlertListIsCappedAtFifty() {
+        val metrics = SystemHealthMetrics()
+        // Each update raises four alerts, so the old one-per-update trimming would let the list grow
+        repeat(40) { metrics.updateMetrics(stateWith(overall = 0.1f, unification = 0.1f, consistency = 0.1f, selfAwareness = 0.1f)) }
+        assertEquals(SystemHealthMetrics.MAX_ALERTS, metrics.getCriticalAlerts().size)
+    }
+    
+    @Test
+    fun testLowAlertForDegradedValue() {
+        val metrics = SystemHealthMetrics()
+        metrics.updateMetrics(stateWith(consistency = 0.6f))
+        val alert = metrics.getCriticalAlerts().single()
+        assertEquals(SystemHealthMetrics.AlertSeverity.LOW, alert.severity)
+        assertEquals("consistency", alert.component)
+        assertTrue(alert.recommendedAction, alert.recommendedAction.startsWith("Monitor: consistency score is 0.60, 0.10 below 0.70"))
+        
+        // Healthy values raise nothing, and LOW alerts are not counted as critical in the summary
+        metrics.updateMetrics(stateWith())
+        assertEquals(1, metrics.getCriticalAlerts().size)
+        assertTrue(metrics.generateHealthSummary().recommendedActions.none { it.contains("critical alerts") })
+    }
+    
+    @Test
+    fun testRecommendedActionDependsOnMetricAndShortfall() {
+        val metrics = SystemHealthMetrics()
+        metrics.updateMetrics(stateWith(overall = 0.1f, attentionHealth = 0.2f))
+        val severe = metrics.getCriticalAlerts().single()
+        assertEquals(SystemHealthMetrics.AlertSeverity.CRITICAL, severe.severity)
+        assertTrue(severe.recommendedAction, severe.recommendedAction.startsWith("Immediately: overall system health is 0.10, 0.20 below 0.30"))
+        assertTrue("Names the weakest phase", severe.recommendedAction.contains("attention phase, the weakest at 0.20"))
+        
+        metrics.updateMetrics(stateWith(overall = 0.25f))
+        val mild = metrics.getCriticalAlerts().last()
+        assertTrue(mild.recommendedAction, mild.recommendedAction.startsWith("Soon: overall system health is 0.25, 0.05 below 0.30"))
+        
+        metrics.updateMetrics(stateWith(selfAwareness = 0.2f))
+        val meta = metrics.getCriticalAlerts().last()
+        assertEquals(SystemHealthMetrics.AlertSeverity.MEDIUM, meta.severity)
+        assertTrue(meta.recommendedAction, meta.recommendedAction.contains("7 rules so far"))
+    }
 }

@@ -80,14 +80,89 @@ class EvolutionaryOptimizerTest {
         assertTrue("Best fitness should be reasonable", result.bestFitness > 0.0f)
     }
     
+    /** Adds a link and then removes one of its atoms, leaving a dangling link for the optimizer to repair. */
+    private fun addDanglingLink() {
+        hypergraph.addAtom(Atom("doomed_a", AtomType.CONCEPT, "doomed_a"))
+        hypergraph.addAtom(Atom("doomed_b", AtomType.CONCEPT, "doomed_b"))
+        hypergraph.addLink(HyperLink("doomed_link", LinkType.SIMILARITY, listOf("doomed_a", "doomed_b")))
+        hypergraph.removeAtom("doomed_b")
+    }
+    
+    private fun coherence() = MetaCognitivePathwaySystem.attentionCoherence(hypergraph.getAllAtoms().map { it.attentionValue.sti })
+    
     @Test
     fun testPopulationDiversity() {
-        val result = optimizer.evolveSystem()
+        addDanglingLink()
+        val results = (1..3).map { optimizer.evolveSystem() }
         
         // Check that we maintain population diversity
-        assertTrue("Population should be reasonably sized", result.populationSize >= 10)
-        assertTrue("Should explore multiple optimization dimensions", 
-                   result.appliedOptimizations.map { it.type }.toSet().size > 1)
+        assertTrue("Population should be reasonably sized", results.all { it.populationSize >= 10 })
+        assertTrue("Should apply optimizations in more than one area: ${results.map { r -> r.appliedOptimizations.map { it.type } }}",
+                   results.flatMap { r -> r.appliedOptimizations.map { it.type } }.toSet().size > 1)
+    }
+    
+    @Test
+    fun testAttentionImprovementIsMeasured() {
+        metaSystem.performIntrospection() // meta-atoms are added once; add them before measuring
+        val stiBefore = hypergraph.getAllAtoms().sumOf { it.attentionValue.sti.toDouble() }
+        val before = coherence()
+        
+        val result = optimizer.evolveSystem()
+        val attention = result.appliedOptimizations.filter { it.type == OptimizationType.ATTENTION }
+        val after = coherence()
+        
+        if (attention.isEmpty()) {
+            assertEquals("Without a kept attention change the STI values are untouched", before, after, 1e-6f)
+        } else {
+            assertEquals("Reported improvement is the measured coherence change", after - before, attention.single().improvement, 1e-4f)
+            assertTrue(attention.single().improvement > 0f)
+        }
+        val stiAfter = hypergraph.getAllAtoms().sumOf { it.attentionValue.sti.toDouble() }
+        assertEquals("Redistribution conserves total STI", stiBefore, stiAfter, stiBefore * 1e-4)
+    }
+    
+    @Test
+    fun testUniformAttentionIsLeftUnchanged() {
+        val graph = Hypergraph()
+        (1..20).forEach { graph.addAtom(Atom("u$it", AtomType.CONCEPT, "u$it", attentionValue = AttentionValue(0.5f, 0.5f))) }
+        val ecan = ECANKernel(graph)
+        val meta = MetaCognitivePathwaySystem(graph, ecan)
+        val opt = EvolutionaryOptimizer(graph, ecan, meta)
+        
+        val result = opt.evolveSystem()
+        
+        // Coherence is already 1, so no redistribution can improve it and none is kept
+        assertTrue(result.appliedOptimizations.none { it.type == OptimizationType.ATTENTION })
+        assertTrue(graph.getAllAtoms().all { it.attentionValue.sti == 0.5f })
+    }
+    
+    @Test
+    fun testStructureRepairRemovesDanglingLinks() {
+        addDanglingLink()
+        assertEquals(1, hypergraph.findDanglingLinks().size)
+        
+        val result = optimizer.evolveSystem()
+        val structure = result.appliedOptimizations.single { it.type == OptimizationType.STRUCTURE }
+        
+        assertTrue("Dangling link should be gone", hypergraph.findDanglingLinks().isEmpty())
+        assertTrue("Link integrity should have risen", structure.improvement > 0f)
+        assertTrue(structure.description.contains("1 dangling"))
+        
+        // Nothing left to repair on the next generation
+        assertTrue(optimizer.evolveSystem().appliedOptimizations.none { it.type == OptimizationType.STRUCTURE })
+    }
+    
+    @Test
+    fun testRulePruningChangesTheRuleBase() {
+        repeat(3) {
+            val result = optimizer.evolveSystem()
+            if (result.appliedOptimizations.any { it.type == OptimizationType.RULES }) {
+                val threshold = metaSystem.ruleRetentionThreshold
+                assertTrue("A kept pruning raises the retention threshold", threshold > 0f)
+                assertTrue("Stored rules respect the threshold",
+                           metaSystem.getCognitiveRules().all { it.confidence >= threshold })
+            }
+        }
     }
     
     @Test
@@ -99,7 +174,7 @@ class EvolutionaryOptimizerTest {
         assertTrue("Should apply at least one optimization", result.appliedOptimizations.isNotEmpty())
         
         for (optimization in result.appliedOptimizations) {
-            assertTrue("Optimization should report its improvement", !optimization.improvement.isNaN())
+            assertTrue("A kept optimization improved its measured metric", optimization.improvement > 0f)
             assertTrue("Optimization should have valid type", optimization.type.name.isNotEmpty())
             assertTrue("Optimization should have description", optimization.description.isNotEmpty())
         }
@@ -144,16 +219,17 @@ class EvolutionaryOptimizerTest {
     
     @Test
     fun testMultiObjectiveOptimization() {
-        val result = optimizer.evolveSystem()
+        addDanglingLink()
+        val results = (1..3).map { optimizer.evolveSystem() }
         
         // Check that multiple objectives are being optimized
-        val optimizationCategories = result.appliedOptimizations.groupBy { it.type.name }
+        val optimizationCategories = results.flatMap { it.appliedOptimizations }.groupBy { it.type.name }
         
         // Should optimize multiple aspects of the cognitive system
         assertTrue("Should optimize multiple categories", optimizationCategories.size > 1)
         
         // Common optimization categories
-        val expectedCategories = setOf("ATTENTION", "RULES", "STRUCTURE", "PROCESSING")
+        val expectedCategories = setOf("ATTENTION", "RULES", "STRUCTURE")
         val actualCategories = optimizationCategories.keys.toSet()
         assertTrue("Should include standard optimization categories", 
                    actualCategories.intersect(expectedCategories).isNotEmpty())
