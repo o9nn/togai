@@ -109,7 +109,16 @@ class AnalogicalReasoningSystem(
         val justification: String
     )
 
-    /** Kind of a [TransferredInference]; STRUCTURAL_COMPLETION is defined but not produced by this class. */
+    /**
+     * Kind of a [TransferredInference].
+     * - CANDIDATE_INFERENCE: an unmapped base relation whose arguments all map into the target.
+     * - PROJECTED_ATTRIBUTE: a base attribute of a mapped entity that the target entity lacks.
+     * - STRUCTURAL_COMPLETION: base structure with no counterpart in the target that the target
+     *   must grow to complete the analogy: an unmapped base relation of which only some arguments
+     *   map (the unmapped ones are hypothesised target entities, written "?<base entity name>"),
+     *   or a base higher-order relation whose component relations all map but which the target
+     *   does not state (arguments are the mapped target relation ids).
+     */
     enum class InferenceType {
         CANDIDATE_INFERENCE,    // Novel prediction
         PROJECTED_ATTRIBUTE,    // Attribute transfer
@@ -568,7 +577,25 @@ class AnalogicalReasoningSystem(
                 // Check if all arguments are mapped
                 val mappedArgs = baseRelation.arguments.mapNotNull { entityMappings[it] }
 
-                if (mappedArgs.size == baseRelation.arguments.size) {
+                if (mappedArgs.isNotEmpty() && mappedArgs.size < baseRelation.arguments.size) {
+                    // Partially anchored: completing it requires entities the target lacks
+                    val completedArgs = baseRelation.arguments.map { arg ->
+                        entityMappings[arg] ?: "?" + (base.entities.find { it.id == arg }?.name ?: arg)
+                    }
+                    val anchoredFraction = mappedArgs.size.toFloat() / baseRelation.arguments.size
+                    inferences.add(
+                        TransferredInference(
+                            id = "inference-completion-${baseRelation.id}-${System.currentTimeMillis()}",
+                            type = InferenceType.STRUCTURAL_COMPLETION,
+                            basePredicate = baseRelation.predicate,
+                            targetPredicate = baseRelation.predicate,
+                            arguments = completedArgs,
+                            confidence = baseRelation.weight * 0.7f * anchoredFraction,
+                            justification = "Relation from ${base.name} has no counterpart in ${target.name}; " +
+                                "completing it hypothesises ${completedArgs.filter { it.startsWith("?") }.joinToString()}"
+                        )
+                    )
+                } else if (mappedArgs.size == baseRelation.arguments.size) {
                     // All arguments mapped - can generate candidate inference
                     val confidence = baseRelation.weight * 0.7f // Reduce confidence for transfer
 
@@ -585,6 +612,31 @@ class AnalogicalReasoningSystem(
                     )
                 }
             }
+
+        // Complete missing higher-order structure: base higher-order relations whose component
+        // relations all map, but which the target does not state over those relations
+        base.higherOrderRelations.forEach { baseHor ->
+            val mappedRelations = baseHor.relationIds.mapNotNull { relationMappings[it] }
+            if (baseHor.relationIds.isEmpty() || mappedRelations.size != baseHor.relationIds.size) return@forEach
+
+            val targetHasCounterpart = target.higherOrderRelations.any {
+                it.predicate == baseHor.predicate && it.relationIds.toSet() == mappedRelations.toSet()
+            }
+            if (!targetHasCounterpart) {
+                inferences.add(
+                    TransferredInference(
+                        id = "inference-completion-${baseHor.id}-${System.currentTimeMillis()}",
+                        type = InferenceType.STRUCTURAL_COMPLETION,
+                        basePredicate = baseHor.predicate,
+                        targetPredicate = baseHor.predicate,
+                        arguments = mappedRelations,
+                        confidence = baseHor.weight * 0.7f,
+                        justification = "Higher-order relation from ${base.name} links relations that all map " +
+                            "into ${target.name}, which does not state it"
+                    )
+                )
+            }
+        }
 
         // Transfer attributes
         base.attributes
