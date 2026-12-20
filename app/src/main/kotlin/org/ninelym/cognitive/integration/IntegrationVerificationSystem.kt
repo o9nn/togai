@@ -700,6 +700,9 @@ data class IntegrationVerificationReport(
     val recommendations: List<String>
 )
 
+/**
+ * Pass/fail counts and per-test [TestResult]s for the five API checks run during verification.
+ */
 data class APITestResults(
     val totalTests: Int,
     val passedTests: Int,
@@ -707,6 +710,10 @@ data class APITestResults(
     val testDetails: Map<String, TestResult>
 )
 
+/**
+ * Per-binding results for Unity3D, ROS and web agent, plus whether all three connected and the mesh
+ * agent count rose by at least three.
+ */
 data class EmbodimentTestResults(
     val unityResults: EmbodimentBindingTestResult,
     val rosResults: EmbodimentBindingTestResult,
@@ -714,6 +721,10 @@ data class EmbodimentTestResults(
     val crossPlatformIntegration: Boolean
 )
 
+/**
+ * Connection, data-exchange and event-handling pass flags for one embodiment binding; the latter
+ * two are false when the connection fails.
+ */
 data class EmbodimentBindingTestResult(
     val bindingName: String,
     val connectionTest: Boolean,
@@ -721,11 +732,18 @@ data class EmbodimentBindingTestResult(
     val eventHandlingTest: Boolean
 )
 
+/**
+ * Named [PerformanceMetric]s and [overallScore], the fraction of metrics marked healthy.
+ */
 data class PerformanceTestResults(
     val metrics: Map<String, PerformanceMetric>,
     val overallScore: Float
 )
 
+/**
+ * Counts and per-component [HealthStatus] entries from the health checks; the three binding checks
+ * always report healthy.
+ */
 data class HealthCheckResults(
     val totalChecks: Int,
     val healthyComponents: Int,
@@ -733,6 +751,9 @@ data class HealthCheckResults(
     val checkDetails: Map<String, HealthStatus>
 )
 
+/**
+ * Outcome of one API test; [executionTime] is in milliseconds, or -1 when the test threw.
+ */
 data class TestResult(
     val testName: String,
     val success: Boolean,
@@ -741,6 +762,10 @@ data class TestResult(
     val details: Map<String, Any>
 )
 
+/**
+ * One measured value with its [unit] and [threshold]; whether the threshold is an upper or lower
+ * bound depends on the metric, and [isHealthy] records the comparison result.
+ */
 data class PerformanceMetric(
     val name: String,
     val value: Double,
@@ -749,6 +774,9 @@ data class PerformanceMetric(
     val isHealthy: Boolean
 )
 
+/**
+ * Health check result for one named component, with a message and string details.
+ */
 data class HealthStatus(
     val component: String,
     val isHealthy: Boolean,

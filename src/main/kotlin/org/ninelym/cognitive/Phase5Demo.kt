@@ -15,6 +15,7 @@ class Phase5Demo {
     
     private val cognitiveEngine = CognitiveEngine()
     
+    /** Loads sample content, then runs the introspection, evolutionary optimisation, recursive verification, full-cycle and evolution sections, printing each. */
     fun runDemo() {
         println("╔═══════════════════════════════════════════════════════════════╗")
         println("║        Phase 5: Recursive Meta-Cognition & Evolutionary      ║")
@@ -316,6 +317,7 @@ class Phase5Demo {
         println("   ✅ Continuous learning and system evolution")
     }
     
+    /** Holds the [main] entry point, which runs [runDemo] on a new [Phase5Demo]. */
     companion object {
         @JvmStatic
         fun main(args: Array<String>) {

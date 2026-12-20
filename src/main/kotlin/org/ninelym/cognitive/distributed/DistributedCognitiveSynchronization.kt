@@ -496,6 +496,9 @@ class LWWElementSet<T : CRDTEntry> {
     private val addSet = ConcurrentHashMap<String, Pair<T, Long>>()
     private val removeSet = ConcurrentHashMap<String, Long>()
 
+    /**
+     * Adds [entry] if no entry with its id exists or the stored one has an older [timestamp]; returns true if the set changed.
+     */
     fun add(entry: T, timestamp: Long): Boolean {
         val existing = addSet[entry.id]
         if (existing == null || existing.second < timestamp) {
@@ -505,6 +508,9 @@ class LWWElementSet<T : CRDTEntry> {
         return false
     }
 
+    /**
+     * Marks [entry] as removed at [timestamp] if it was added earlier than [timestamp] and no later removal exists; returns true if the remove set changed.
+     */
     fun remove(entry: T, timestamp: Long): Boolean {
         val addTimestamp = addSet[entry.id]?.second ?: return false
         val existingRemove = removeSet[entry.id]
@@ -516,6 +522,9 @@ class LWWElementSet<T : CRDTEntry> {
         return false
     }
 
+    /**
+     * Applies a remote entry: an [AtomCRDTEntry] with [CRDTOperation.REMOVE] goes to [remove], anything else to [add], using the entry's own timestamp.
+     */
     fun merge(entry: T): Boolean {
         return when {
             entry is AtomCRDTEntry && entry.operation == CRDTOperation.REMOVE -> {
@@ -525,6 +534,9 @@ class LWWElementSet<T : CRDTEntry> {
         }
     }
 
+    /**
+     * Returns the entry with [id] unless it is missing or its latest removal is not older than its add.
+     */
     fun lookup(id: String): T? {
         val addEntry = addSet[id] ?: return null
         val removeTimestamp = removeSet[id]
@@ -536,6 +548,7 @@ class LWWElementSet<T : CRDTEntry> {
         }
     }
 
+    /** Returns every entry whose add timestamp is later than its removal timestamp, if any. */
     fun getAllEntries(): List<T> {
         return addSet.values
             .filter { (entry, addTs) ->
@@ -545,6 +558,11 @@ class LWWElementSet<T : CRDTEntry> {
             .map { it.first }
     }
 
+    /**
+     * Returns added entries that are [AtomCRDTEntry] instances for which `clock.happensBefore(entry.vectorClock)` is false.
+     *
+     * Removed entries are not filtered out, and entries of other types are never returned.
+     */
     fun getDeltaSince(clock: VectorClock): List<T> {
         return addSet.values
             .filter { (entry, _) ->
@@ -553,6 +571,7 @@ class LWWElementSet<T : CRDTEntry> {
             .map { it.first }
     }
 
+    /** Number of entries currently visible via [getAllEntries]. */
     fun size(): Int = getAllEntries().size
 }
 
@@ -567,6 +586,11 @@ class GCounterMap<K> {
     private val counters = ConcurrentHashMap<K, ConcurrentHashMap<String, Float>>()
     private val timestamps = ConcurrentHashMap<K, ConcurrentHashMap<String, Long>>()
 
+    /**
+     * Adds [delta] to the counter for [key] on [nodeId] and records the current time for that pair.
+     *
+     * @throws IllegalArgumentException if [delta] is not positive.
+     */
     fun increment(key: K, nodeId: String, delta: Float) {
         require(delta > 0) { "G-Counter only supports positive increments" }
 
@@ -577,15 +601,26 @@ class GCounterMap<K> {
         nodeTimestamps[nodeId] = System.currentTimeMillis()
     }
 
+    /**
+     * Merges a remote per-node value for [key], keeping the larger of the local and remote values.
+     *
+     * Does not update the timestamps used by [getDeltaSince].
+     */
     fun merge(key: K, nodeId: String, value: Float) {
         val nodeCounters = counters.getOrPut(key) { ConcurrentHashMap() }
         nodeCounters.merge(nodeId, value) { old, new -> max(old, new) }
     }
 
+    /** Sum of all per-node counters for [key], or 0 if the key is unknown. */
     fun value(key: K): Float {
         return counters[key]?.values?.sum() ?: 0f
     }
 
+    /**
+     * Returns one [AttentionUpdate] per (key, node) counter.
+     *
+     * Keys are cast to [String], so this fails at runtime for non-String keys.
+     */
     fun getAllUpdates(): List<AttentionUpdate> {
         val updates = mutableListOf<AttentionUpdate>()
         counters.forEach { (key, nodeCounters) ->
@@ -597,6 +632,12 @@ class GCounterMap<K> {
         return updates
     }
 
+    /**
+     * Returns (key, node) counters whose recorded increment time is greater than [clock]'s time for that node.
+     *
+     * The recorded time is wall-clock milliseconds while [clock] holds logical counts, so in practice every
+     * locally incremented counter is returned; counters only ever set through [merge] have no recorded time and are never returned.
+     */
     fun getDeltaSince(clock: VectorClock): List<AttentionUpdate> {
         val updates = mutableListOf<AttentionUpdate>()
         counters.forEach { (key, nodeCounters) ->
@@ -611,6 +652,7 @@ class GCounterMap<K> {
         return updates
     }
 
+    /** Number of distinct keys tracked. */
     fun size(): Int = counters.size
 }
 
@@ -624,18 +666,24 @@ class VectorClock(private val localNodeId: String) {
         clock[localNodeId] = 0L
     }
 
+    /** Increments the local node's logical time by one. */
     fun increment() {
         clock.merge(localNodeId, 1L) { old, _ -> old + 1 }
     }
 
+    /** Logical time recorded for [nodeId], or 0 if unknown. */
     fun getTime(nodeId: String): Long = clock[nodeId] ?: 0L
 
+    /** Takes the per-node maximum of this clock and [other], in place. */
     fun merge(other: VectorClock) {
         other.clock.forEach { (nodeId, time) ->
             clock.merge(nodeId, time) { old, new -> max(old, new) }
         }
     }
 
+    /**
+     * True if every node's time in this clock is less than or equal to [other]'s and at least one is strictly less.
+     */
     fun happensBefore(other: VectorClock): Boolean {
         var atLeastOneLess = false
         val allNodeIds = clock.keys + other.clock.keys
@@ -651,12 +699,14 @@ class VectorClock(private val localNodeId: String) {
         return atLeastOneLess
     }
 
+    /** Returns an independent copy with the same node id and times. */
     fun copy(): VectorClock {
         val copied = VectorClock(localNodeId)
         copied.clock.putAll(clock)
         return copied
     }
 
+    /** First 16 hex characters of the SHA-256 of the node-sorted `node:time` entries. */
     fun hash(): String {
         val sorted = clock.entries.sortedBy { it.key }
         val data = sorted.joinToString(",") { "${it.key}:${it.value}" }
@@ -687,8 +737,11 @@ data class SyncConfig(
  * Base interface for CRDT entries
  */
 interface CRDTEntry {
+    /** Key used to identify the entry in a CRDT set. */
     val id: String
+    /** Wall-clock time in milliseconds used for last-writer-wins comparison. */
     val timestamp: Long
+    /** Id of the node that produced the entry. */
     val nodeId: String
 }
 
@@ -850,16 +903,28 @@ data class ConvergenceStatus(
  * Sync statistics
  */
 class SyncStatistics {
+    /** Local atom add/remove and attention updates performed on this node. */
     val localOperations = AtomicLong(0)
+    /** Operations reported as merged from peers in `receiveSyncData`. */
     val remoteOperations = AtomicLong(0)
+    /** Number of `receiveSyncData` calls that found a known peer. */
     val syncCycles = AtomicLong(0)
+    /** Sync messages posted to peers that got a successful HTTP response. */
     val messagesSent = AtomicLong(0)
+    /** Received-message counter; nothing in this codebase increments it, so it stays 0. */
     val messagesReceived = AtomicLong(0)
+    /** Total request body bytes of successfully posted sync messages. */
     val bytesSent = AtomicLong(0)
+    /** Received-bytes counter; nothing in this codebase increments it, so it stays 0. */
     val bytesReceived = AtomicLong(0)
+    /** Conflict counter; nothing in this codebase increments it, so it stays 0. */
     val conflicts = AtomicLong(0)
+    /** Resolved-conflict counter; nothing in this codebase increments it, so it stays 0. */
     val conflictsResolved = AtomicLong(0)
 
+    /**
+     * Reads the current value of each counter into a [SyncStatisticsSnapshot]; counters are read one by one, not atomically as a group.
+     */
     fun snapshot(): SyncStatisticsSnapshot = SyncStatisticsSnapshot(
         localOperations = localOperations.get(),
         remoteOperations = remoteOperations.get(),

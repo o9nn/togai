@@ -79,8 +79,10 @@ as written) are out of scope.
 
 `:app:generateDocumentationMetrics` runs before every build of the app. It scans
 `org.ninelym.cognitive` for public types, functions and properties, and counts as documented those
-with a KDoc comment directly above them or above their annotations. Private, internal, protected
-and override declarations, locals and constructor parameters are not counted. The result is
+with a KDoc comment directly above them or above their annotations. It counts top-level
+declarations and the direct members of top-level classes, objects and interfaces. Private, internal,
+protected and override declarations, locals inside function bodies, members of nested types and
+constructor parameters are not counted. The result is
 compiled in as `org.ninelym.cognitive.DocumentationMetrics`, so the running system can report it.
 The task also lists every undocumented declaration in
 `app/build/reports/docmetrics/undocumented.txt`.

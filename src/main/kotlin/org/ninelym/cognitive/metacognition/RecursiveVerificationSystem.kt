@@ -680,6 +680,7 @@ class RecursiveVerificationSystem(
 }
 
 // Data classes for recursive verification
+/** Result of one verification pass at [depth], with its four layer results and applied feedback; [nextLevel] holds the deeper pass when recursion ran, whose status then replaces this one's. */
 data class RecursiveVerificationResult(
     val depth: Int,
     val verificationStatus: VerificationStatus,
@@ -691,6 +692,7 @@ data class RecursiveVerificationResult(
     val nextLevel: RecursiveVerificationResult? = null
 )
 
+/** Outcome of one verification layer (basic, meta-cognitive, evolutionary or meta-meta): a health score, issues, recommendations and a fixed per-layer confidence. */
 data class VerificationLayer(
     val layerName: String,
     val health: Float,
@@ -699,6 +701,7 @@ data class VerificationLayer(
     val confidence: Float
 )
 
+/** Combined view of all layers in a pass: confidence-weighted mean health, a severity derived from issue keywords and counts, and the merged issues and recommendations. */
 data class VerificationAnalysis(
     val overallHealth: Float,
     val severity: VerificationSeverity,
@@ -708,12 +711,14 @@ data class VerificationAnalysis(
     val confidence: Float
 )
 
+/** A feedback step generated from a [VerificationAnalysis], either one per severity level or one per recommendation. */
 data class FeedbackAction(
     val type: FeedbackActionType,
     val description: String,
     val priority: Float
 )
 
+/** Recorded outcome of a [FeedbackAction]; every action reports success with a fixed [impact] per type, and only emergency optimization does real work (one [EvolutionaryOptimizer.evolveSystem] run). */
 data class AppliedFeedback(
     val action: String,
     val successful: Boolean,
@@ -721,6 +726,7 @@ data class AppliedFeedback(
     val description: String
 )
 
+/** Pairs an applied [FeedbackAction] with its result and timestamp; [monitored] is set to true on creation and never cleared. */
 data class FeedbackLoop(
     val action: FeedbackAction,
     val result: AppliedFeedback,
@@ -728,6 +734,7 @@ data class FeedbackLoop(
     var monitored: Boolean
 )
 
+/** A named predicate over a [VerificationAnalysis]; it is evaluated only to score rule effectiveness and its [action] text is never executed. */
 data class MetaVerificationRule(
     val id: String,
     val description: String,
@@ -735,6 +742,7 @@ data class MetaVerificationRule(
     val action: String
 )
 
+/** Aggregate statistics over the verification history; [verificationSuccessRate] is the share of passes with status [VerificationStatus.COMPLETE]. */
 data class RecursiveVerificationStats(
     val totalVerifications: Int,
     val averageRecursionDepth: Float,
@@ -744,14 +752,17 @@ data class RecursiveVerificationStats(
     val averageSystemHealth: Float
 )
 
+/** Status of a verification pass; [ERROR] is defined but not set by [RecursiveVerificationSystem]. */
 enum class VerificationStatus {
     COMPLETE, NEEDS_RECURSION, MAX_DEPTH_REACHED, ERROR
 }
 
+/** Severity of a [VerificationAnalysis]: CRITICAL if any issue mentions critical, severe or failure, otherwise by issue count (more than 10, more than 5, any, none). */
 enum class VerificationSeverity {
     NONE, LOW, MEDIUM, HIGH, CRITICAL
 }
 
+/** Kind of [FeedbackAction]; the first five map to severity levels and [SPECIFIC_IMPROVEMENT] is created for each recommendation. */
 enum class FeedbackActionType {
     EMERGENCY_OPTIMIZATION,
     IMMEDIATE_CORRECTION,

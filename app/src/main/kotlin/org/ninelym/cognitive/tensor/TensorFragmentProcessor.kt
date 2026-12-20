@@ -101,6 +101,10 @@ data class TensorFragment(
  * Interface for tensor operations
  */
 interface TensorOperation {
+    /**
+     * Returns the transformed tensor; implementations in this file build a new [CognitiveTensor]
+     * rather than mutating [tensor].
+     */
     fun apply(tensor: CognitiveTensor): CognitiveTensor
 }
 
@@ -141,6 +145,10 @@ class AttentionScalingOperation(private val scale: Float = 1.5f) : TensorOperati
  * Interface for combining multiple tensors
  */
 interface TensorCombiner {
+    /**
+     * Merges [tensors] into a single [CognitiveTensor]; implementations in this file return an
+     * all-zero tensor for an empty list.
+     */
     fun combine(tensors: List<CognitiveTensor>): CognitiveTensor
 }
 
@@ -305,36 +313,57 @@ class TensorSerializer {
 class TensorTransformationPipeline {
     private val operations = mutableListOf<TensorOperation>()
     
+    /**
+     * Appends [operation] to the pipeline and returns this pipeline for chaining.
+     */
     fun addOperation(operation: TensorOperation): TensorTransformationPipeline {
         operations.add(operation)
         return this
     }
     
+    /**
+     * Appends a [NormalizationOperation] and returns this pipeline.
+     */
     fun normalize(): TensorTransformationPipeline {
         operations.add(NormalizationOperation())
         return this
     }
     
+    /**
+     * Appends an [AttentionScalingOperation] with the given [scale] and returns this pipeline.
+     */
     fun scaleAttention(scale: Float = 1.5f): TensorTransformationPipeline {
         operations.add(AttentionScalingOperation(scale))
         return this
     }
     
+    /**
+     * Appends an [MLEmbeddingOperation] for [embedding] and returns this pipeline.
+     */
     fun applyMLEmbedding(embedding: FloatArray): TensorTransformationPipeline {
         operations.add(MLEmbeddingOperation(embedding))
         return this
     }
     
+    /**
+     * Applies the queued operations to [tensor] in insertion order and returns the result.
+     */
     fun execute(tensor: CognitiveTensor): CognitiveTensor {
         return operations.fold(tensor) { acc, operation ->
             operation.apply(acc)
         }
     }
     
+    /**
+     * Runs [execute] on each tensor in [tensors] independently.
+     */
     fun executeBatch(tensors: List<CognitiveTensor>): List<CognitiveTensor> {
         return tensors.map { execute(it) }
     }
     
+    /**
+     * Removes all queued operations.
+     */
     fun clear() {
         operations.clear()
     }

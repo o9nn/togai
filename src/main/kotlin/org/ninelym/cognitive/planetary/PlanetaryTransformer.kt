@@ -390,6 +390,7 @@ data class CrossCityAttentionResult(
     val success: Boolean,
     val error: String? = null
 ) {
+    /** Holds the [error] factory for failed results. */
     companion object {
         fun error(message: String) = CrossCityAttentionResult(
             solution = CrossCitySolution("", UrbanQuery("", ""), emptyList(), "", 0.0, 0L),

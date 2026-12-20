@@ -271,23 +271,39 @@ val generateDocumentationMetrics by tasks.registering {
         val undocumented = mutableListOf<String>()
         sources.files.sortedBy { it.path }.forEach { file ->
             val lines = file.readLines()
-            var depth = 0
+            // One entry per open brace: true when it opened a class, object or interface body.
+            // A declaration counts only when every enclosing block is such a body, so locals inside
+            // function bodies are not counted, at any depth.
+            val blocks = ArrayDeque<Boolean>()
+            val typeBody = Regex("\\b(class|interface|object)\\b")
             var parens = 0
+            // A type header whose body brace comes on a later line, e.g. after a multi-line constructor
+            var pendingTypeBody = false
             lines.forEachIndexed { i, line ->
-                // Only top-level declarations and direct class members: not locals inside bodies,
-                // and not constructor parameters (documented with their class)
+                // Only top-level declarations and direct members of top-level types (at most one
+                // level of nesting), and not constructor parameters (documented with their class)
                 val match = declaration.find(line)
-                if (match != null && depth <= 1 && parens == 0 && !hidden.containsMatchIn(line)) {
+                val inTypeBodies = blocks.size <= 1 && blocks.all { it }
+                if (match != null && inTypeBodies && parens == 0 && !hidden.containsMatchIn(line)) {
                     total++
                     var j = i - 1
                     while (j >= 0 && (lines[j].isBlank() || lines[j].trim().startsWith("@"))) j--
                     if (j >= 0 && lines[j].trim().endsWith("*/")) documented++
                     else undocumented += "${file.relativeTo(projectDir)}:${i + 1}"
                 }
-                depth += line.count { it == '{' } - line.count { it == '}' }
+                // Only the first brace a line opens can be a type body; later ones are lambdas etc.
+                val declaresType = typeBody.containsMatchIn(line.substringBefore("{"))
+                var opensTypeBody = declaresType || pendingTypeBody
+                line.forEach { c ->
+                    when (c) {
+                        '{' -> { blocks.addLast(opensTypeBody); opensTypeBody = false }
+                        '}' -> blocks.removeLastOrNull()
+                    }
+                }
                 parens += line.count { it == '(' } - line.count { it == ')' }
-                if (depth < 0) depth = 0
                 if (parens < 0) parens = 0
+                // Still waiting for the type's brace while its constructor parameters are open
+                pendingTypeBody = (declaresType || pendingTypeBody) && '{' !in line && parens > 0
             }
         }
         val dir = outDir.get().asFile.resolve("org/ninelym/cognitive")

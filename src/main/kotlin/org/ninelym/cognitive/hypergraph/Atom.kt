@@ -68,6 +68,7 @@ data class TruthValue(
     val strength: Float,
     val confidence: Float
 ) {
+    /** Predefined truth values. */
     companion object {
         val DEFAULT = TruthValue(0.5f, 0.5f)
         val TRUE = TruthValue(1.0f, 1.0f)
@@ -75,6 +76,7 @@ data class TruthValue(
         val UNKNOWN = TruthValue(0.5f, 0.0f)
     }
     
+    /** True if both strength and confidence are within 0..1. */
     fun isValid(): Boolean = 
         strength in 0.0f..1.0f && confidence in 0.0f..1.0f
 }
@@ -86,14 +88,17 @@ data class AttentionValue(
     val sti: Float, // Short-term importance
     val lti: Float  // Long-term importance
 ) {
+    /** Predefined attention values. */
     companion object {
         val DEFAULT = AttentionValue(0.5f, 0.5f)
         val HIGH_ATTENTION = AttentionValue(1.0f, 0.8f)
         val LOW_ATTENTION = AttentionValue(0.1f, 0.2f)
     }
     
+    /** Sum of [sti] and [lti]; not normalised, so it can exceed 1. */
     fun totalImportance(): Float = sti + lti
     
+    /** True if neither [sti] nor [lti] is negative; no upper bound is checked. */
     fun isValid(): Boolean = 
         sti >= 0.0f && lti >= 0.0f
 }

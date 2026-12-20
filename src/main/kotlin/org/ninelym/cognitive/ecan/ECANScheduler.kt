@@ -301,7 +301,8 @@ class ECANScheduler(
 }
 
 /**
- * Scheduled task with ECAN properties
+ * Snapshot of the scheduler's queue: tasks waiting ([queueDepth]), running, and stalled (queued longer
+ * than the stall timeout given to [ECANScheduler.getQueueStatus])
  */
 data class QueueStatus(
     val queueDepth: Int,
@@ -309,6 +310,7 @@ data class QueueStatus(
     val stalledTasks: Int
 )
 
+/** Queued task with its [executor]; [priority] is mutable because the scheduler recomputes it from the task and [deadline]. */
 data class ScheduledTask(
     val id: String,
     val name: String,
@@ -323,6 +325,7 @@ data class ScheduledTask(
  * Interface for task executors
  */
 interface TaskExecutor {
+    /** Runs [task] and reports success, an optional output tensor and an optional error message. */
     fun execute(task: ECANTask): TaskExecutionOutput
 }
 

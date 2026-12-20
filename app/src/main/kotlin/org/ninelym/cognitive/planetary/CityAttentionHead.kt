@@ -22,7 +22,9 @@ class CityAttentionHead(
     private val memoryBank = mutableMapOf<String, CityKnowledge>()
     
     // Economic parameters
+    /** Base price of one query; [calculateAccessCost] multiplies it by [reputation]. */
     var basePricePerQuery: Double = 10.0
+    /** Extra multiplier [calculateAccessCost] applies to URGENT queries. */
     var premiumMultiplier: Double = 5.0
     
     /**
@@ -298,6 +300,7 @@ data class UrbanQuery(
     fun toVector(): List<Double> = textVector("$topic $description")
 }
 
+/** Priority of an [UrbanQuery]; [value] becomes the district query priority, and URGENT also triggers premium pricing. */
 enum class QueryPriority(val value: Double) {
     LOW(0.3),
     NORMAL(0.6),
