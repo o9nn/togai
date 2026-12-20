@@ -159,16 +159,16 @@ class IntegrationVerificationSystem(
     /**
      * Run health checks
      */
-    private suspend fun runHealthChecks(): HealthCheckResults {
+    internal fun runHealthChecks(): HealthCheckResults {
         println("  💊 Running health checks...")
         
         val checks = mutableMapOf<String, HealthStatus>()
         
         checks["cognitive_engine"] = checkCognitiveEngineHealth()
         checks["mesh_api"] = checkMeshAPIHealth()
-        checks["unity_binding"] = checkUnityBindingHealth()
-        checks["ros_binding"] = checkROSBindingHealth()
-        checks["web_binding"] = checkWebBindingHealth()
+        checks["unity_binding"] = checkBindingHealth("Unity3D Binding") { unity3DBinding.status() }
+        checks["ros_binding"] = checkBindingHealth("ROS Binding") { rosBinding.status() }
+        checks["web_binding"] = checkBindingHealth("Web Agent Binding") { webAgentBinding.status() }
         checks["system_resources"] = checkSystemResourceHealth()
         
         return HealthCheckResults(
@@ -456,7 +456,7 @@ class IntegrationVerificationSystem(
             value = avgMillis,
             unit = "ms",
             threshold = 100.0, // 100ms threshold
-            isHealthy = avgMillis < 100.0
+            direction = ThresholdDirection.LOWER_IS_BETTER
         )
     }
     
@@ -482,7 +482,7 @@ class IntegrationVerificationSystem(
             value = throughput,
             unit = "tensors/sec",
             threshold = 100.0,
-            isHealthy = throughput > 100.0
+            direction = ThresholdDirection.HIGHER_IS_BETTER
         )
     }
     
@@ -509,7 +509,7 @@ class IntegrationVerificationSystem(
             value = registrationsPerSecond,
             unit = "registrations/sec",
             threshold = 10.0,
-            isHealthy = registrationsPerSecond > 10.0
+            direction = ThresholdDirection.HIGHER_IS_BETTER
         )
     }
     
@@ -525,7 +525,7 @@ class IntegrationVerificationSystem(
             value = usedMemoryMB,
             unit = "MB",
             threshold = 512.0, // 512MB threshold
-            isHealthy = usedMemoryMB < 512.0
+            direction = ThresholdDirection.LOWER_IS_BETTER
         )
     }
     
@@ -582,34 +582,43 @@ class IntegrationVerificationSystem(
         }
     }
     
-    private fun checkUnityBindingHealth(): HealthStatus {
-        // For demo purposes, assume Unity binding is healthy
-        return HealthStatus(
-            component = "Unity3D Binding",
-            isHealthy = true,
-            message = "Unity binding operational",
-            details = mapOf("status" to "ready")
-        )
-    }
-    
-    private fun checkROSBindingHealth(): HealthStatus {
-        // For demo purposes, assume ROS binding is healthy
-        return HealthStatus(
-            component = "ROS Binding",
-            isHealthy = true,
-            message = "ROS binding operational",
-            details = mapOf("status" to "ready")
-        )
-    }
-    
-    private fun checkWebBindingHealth(): HealthStatus {
-        // For demo purposes, assume Web binding is healthy
-        return HealthStatus(
-            component = "Web Agent Binding",
-            isHealthy = true,
-            message = "Web binding operational",
-            details = mapOf("status" to "ready")
-        )
+    /**
+     * Health of one embodiment binding from the state its own operations recorded: unhealthy when
+     * its most recent operation (registration, mesh submission or rosbridge publish) failed or when
+     * an agent it registered is not connected; an idle binding with no agents is healthy and says so.
+     */
+    private fun checkBindingHealth(component: String, status: () -> EmbodimentBindingStatus): HealthStatus {
+        return try {
+            val s = status()
+            val disconnected = s.registeredAgents - s.connectedAgents
+            val isHealthy = !s.lastOperationFailed && disconnected == 0
+            val message = when {
+                s.lastOperationFailed -> "Last operation failed: ${s.lastError}"
+                disconnected > 0 -> "$disconnected of ${s.registeredAgents} agents not connected"
+                s.registeredAgents == 0 -> "Idle: no agents connected"
+                else -> "${s.connectedAgents} agents connected"
+            }
+            HealthStatus(
+                component = component,
+                isHealthy = isHealthy,
+                message = message,
+                details = mapOf(
+                    "registeredAgents" to s.registeredAgents.toString(),
+                    "connectedAgents" to s.connectedAgents.toString(),
+                    "successfulOperations" to s.successfulOperations.toString(),
+                    "failedOperations" to s.failedOperations.toString(),
+                    "lastActivity" to (s.lastActivity?.toString() ?: "never"),
+                    "lastError" to (s.lastError ?: "none")
+                )
+            )
+        } catch (e: Exception) {
+            HealthStatus(
+                component = component,
+                isHealthy = false,
+                message = "Failed to read binding status: ${e.message}",
+                details = emptyMap()
+            )
+        }
     }
     
     private fun checkSystemResourceHealth(): HealthStatus {
@@ -741,8 +750,9 @@ data class PerformanceTestResults(
 )
 
 /**
- * Counts and per-component [HealthStatus] entries from the health checks; the three binding checks
- * always report healthy.
+ * Counts and per-component [HealthStatus] entries from the health checks. The three binding checks
+ * read each binding's `status()`: unhealthy when its most recent operation failed or a registered
+ * agent is not connected.
  */
 data class HealthCheckResults(
     val totalChecks: Int,
@@ -763,16 +773,32 @@ data class TestResult(
 )
 
 /**
- * One measured value with its [unit] and [threshold]; whether the threshold is an upper or lower
- * bound depends on the metric, and [isHealthy] records the comparison result.
+ * One measured value with its [unit] and [threshold]. [direction] says whether the threshold is a
+ * lower bound ([ThresholdDirection.HIGHER_IS_BETTER]) or an upper bound
+ * ([ThresholdDirection.LOWER_IS_BETTER]); [isHealthy] is computed from it, strictly beyond the
+ * threshold on the good side.
  */
 data class PerformanceMetric(
     val name: String,
     val value: Double,
     val unit: String,
     val threshold: Double,
+    val direction: ThresholdDirection
+) {
     val isHealthy: Boolean
-)
+        get() = when (direction) {
+            ThresholdDirection.HIGHER_IS_BETTER -> value > threshold
+            ThresholdDirection.LOWER_IS_BETTER -> value < threshold
+        }
+}
+
+/** Which side of a [PerformanceMetric.threshold] is healthy. */
+enum class ThresholdDirection {
+    /** Throughput-style metrics: healthy above the threshold. */
+    HIGHER_IS_BETTER,
+    /** Latency- and usage-style metrics: healthy below the threshold. */
+    LOWER_IS_BETTER
+}
 
 /**
  * Health check result for one named component, with a message and string details.
