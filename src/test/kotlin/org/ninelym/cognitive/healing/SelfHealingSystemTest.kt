@@ -1,6 +1,15 @@
 package org.ninelym.cognitive.healing
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.ninelym.cognitive.CognitiveEngine
+import org.ninelym.cognitive.CognitiveTensor
+import org.ninelym.cognitive.ecan.ECANTask
+import org.ninelym.cognitive.ecan.TaskExecutionOutput
+import org.ninelym.cognitive.ecan.TaskExecutor
+import org.ninelym.cognitive.hypergraph.AtomType
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -351,7 +360,8 @@ class SelfHealingSystemTest {
     @Test
     fun `test recovery action types`() {
         val types = SelfHealingSystem.RecoveryActionType.values()
-        assertEquals(8, types.size)
+        // FAILOVER and RESET_CONNECTION were removed: nothing here has a backup or a connection
+        assertEquals(6, types.size)
         assertTrue(types.contains(SelfHealingSystem.RecoveryActionType.RESTART_COMPONENT))
         assertTrue(types.contains(SelfHealingSystem.RecoveryActionType.CLEAR_CACHE))
         assertTrue(types.contains(SelfHealingSystem.RecoveryActionType.ROLLBACK_STATE))
@@ -429,5 +439,198 @@ class SelfHealingSystemTest {
         assertTrue(statuses.contains(SelfHealingSystem.RecoveryStatus.IN_PROGRESS))
         assertTrue(statuses.contains(SelfHealingSystem.RecoveryStatus.COMPLETED))
         assertTrue(statuses.contains(SelfHealingSystem.RecoveryStatus.FAILED))
+    }
+
+    /** Wait until [action] has finished running in the background. */
+    private suspend fun awaitDone(action: SelfHealingSystem.RecoveryAction): SelfHealingSystem.RecoveryAction {
+        withTimeout(5_000) {
+            while (action.status == SelfHealingSystem.RecoveryStatus.PENDING ||
+                action.status == SelfHealingSystem.RecoveryStatus.IN_PROGRESS) {
+                delay(10)
+            }
+        }
+        return action
+    }
+
+    /** Alert types replayed by alertFlow (its last 10 alerts). */
+    private suspend fun alertTypes(system: SelfHealingSystem): List<SelfHealingSystem.AlertType> {
+        val replayed = mutableListOf<SelfHealingSystem.AlertType>()
+        kotlinx.coroutines.withTimeoutOrNull(200) {
+            system.alertFlow.collect { replayed.add(it.alertType) }
+        }
+        return replayed
+    }
+
+    @Test
+    fun `performance drop against baseline emits PERFORMANCE_DROP`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+
+        repeat(SelfHealingSystem.PERFORMANCE_BASELINE_MIN_SAMPLES) {
+            system.reportHealthCheck("comp1", healthScore = 0.95f, latencyMs = 100)
+        }
+        assertTrue(SelfHealingSystem.AlertType.PERFORMANCE_DROP !in alertTypes(system))
+
+        // 0.95 -> 0.6 is a 37% drop, beyond the default 30% threshold
+        system.reportHealthCheck("comp1", healthScore = 0.6f, latencyMs = 100)
+
+        val alert = withTimeout(1_000) {
+            system.alertFlow.first { it.alertType == SelfHealingSystem.AlertType.PERFORMANCE_DROP }
+        }
+        assertEquals("comp1", alert.componentId)
+        assertEquals(0.95f, alert.metadata["healthScoreBaseline"] as Float, 0.001f)
+    }
+
+    @Test
+    fun `latency rise against baseline emits PERFORMANCE_DROP`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+
+        repeat(SelfHealingSystem.PERFORMANCE_BASELINE_MIN_SAMPLES) {
+            system.reportHealthCheck("comp1", healthScore = 0.95f, latencyMs = 100)
+        }
+        // Latency doubling halves throughput
+        system.reportHealthCheck("comp1", healthScore = 0.95f, latencyMs = 200)
+
+        val alert = withTimeout(1_000) {
+            system.alertFlow.first { it.alertType == SelfHealingSystem.AlertType.PERFORMANCE_DROP }
+        }
+        assertEquals(200L, alert.metadata["latencyMs"])
+        assertEquals(SelfHealingSystem.AnomalySeverity.MEDIUM, alert.severity)
+    }
+
+    @Test
+    fun `steady performance and too short a baseline emit no PERFORMANCE_DROP`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("steady", "Steady")
+        system.registerComponent("new", "New")
+
+        repeat(10) { system.reportHealthCheck("steady", healthScore = 0.95f, latencyMs = 100) }
+        system.reportHealthCheck("steady", healthScore = 0.9f, latencyMs = 110)
+        // Only one earlier reading: no baseline yet
+        system.reportHealthCheck("new", healthScore = 0.95f, latencyMs = 100)
+        system.reportHealthCheck("new", healthScore = 0.2f, latencyMs = 900)
+
+        assertTrue(SelfHealingSystem.AlertType.PERFORMANCE_DROP !in alertTypes(system))
+    }
+
+    @Test
+    fun `restart component resets tracked state`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+        system.reportHealthCheck("comp1", healthScore = 0.2f, latencyMs = 10, error = RuntimeException("x"))
+
+        val action = awaitDone(system.triggerRecovery("comp1", "test"))
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.COMPLETED, action.status)
+        val health = system.getComponentHealth("comp1")!!
+        assertEquals(1.0f, health.healthScore, 0.0f)
+        assertEquals(0, health.errorCount)
+    }
+
+    @Test
+    fun `rollback without checkpoint fails`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+
+        val action = awaitDone(
+            system.triggerRecovery("comp1", "test", SelfHealingSystem.RecoveryActionType.ROLLBACK_STATE)
+        )
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.FAILED, action.status)
+        assertTrue(action.result!!.contains("No checkpoint"))
+    }
+
+    @Test
+    fun `rollback restores checkpoint health`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+        system.reportHealthCheck("comp1", healthScore = 0.9f, latencyMs = 10)
+        system.createCheckpoint("comp1", "good".toByteArray())
+        system.reportHealthCheck("comp1", healthScore = 0.3f, latencyMs = 10)
+
+        val action = awaitDone(
+            system.triggerRecovery("comp1", "test", SelfHealingSystem.RecoveryActionType.ROLLBACK_STATE)
+        )
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.COMPLETED, action.status)
+        assertEquals(0.9f, system.getComponentHealth("comp1")!!.healthScore, 0.001f)
+    }
+
+    @Test
+    fun `clear cache empties metric history and scheduler history`(): Unit = runBlocking {
+        val engine = CognitiveEngine()
+        val executor = object : TaskExecutor {
+            override fun execute(task: ECANTask) =
+                TaskExecutionOutput(success = true, outputTensor = CognitiveTensor(0.5f, 1.0f, 0.5f, 0.5f, 0.5f))
+        }
+        engine.scheduleECANTask("t", 0.5f, 0.7f, 0.8f, 1.0f, executor)
+        engine.processECANTasks()
+        assertTrue(engine.getECANSchedulerStats().completedTasks > 0)
+
+        val system = SelfHealingSystem(engine = engine)
+        system.registerComponent("comp1", "TestComponent")
+        system.reportMetric("comp1", "latency", 10f)
+
+        val action = awaitDone(
+            system.triggerRecovery("comp1", "test", SelfHealingSystem.RecoveryActionType.CLEAR_CACHE)
+        )
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.COMPLETED, action.status)
+        assertTrue(system.getComponentHealth("comp1")!!.metrics.isEmpty())
+        assertEquals(0, engine.getECANSchedulerStats().completedTasks)
+    }
+
+    @Test
+    fun `reduce load decays high attention atoms`(): Unit = runBlocking {
+        val engine = CognitiveEngine()
+        engine.addAtom("hot", AtomType.CONCEPT, "hot", 0.5f, 0.5f, 0.9f, 0.1f)
+        engine.addAtom("warm", AtomType.CONCEPT, "warm", 0.5f, 0.5f, 0.2f, 0.1f)
+        val system = SelfHealingSystem(engine = engine)
+        system.registerComponent("comp1", "TestComponent")
+
+        val action = awaitDone(
+            system.triggerRecovery("comp1", "test", SelfHealingSystem.RecoveryActionType.REDUCE_LOAD)
+        )
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.COMPLETED, action.status)
+        val hot = engine.findAtoms { it.id == "hot" }.single()
+        val warm = engine.findAtoms { it.id == "warm" }.single()
+        assertEquals(0.45f, hot.attentionValue.sti, 0.001f)
+        assertEquals(0.2f, warm.attentionValue.sti, 0.001f)
+    }
+
+    @Test
+    fun `rebalance resources repairs invalid attention via the engine`(): Unit = runBlocking {
+        val engine = CognitiveEngine()
+        engine.addAtom("a", AtomType.CONCEPT, "a", 1.5f, 0.5f, 0.6f, 0.2f)
+        engine.addAtom("b", AtomType.CONCEPT, "b", 0.5f, 0.5f, 0.3f, 0.2f)
+        engine.addAtom("neg", AtomType.CONCEPT, "neg", 0.5f, 0.5f, -0.5f, 0.2f)
+        val system = SelfHealingSystem(engine = engine)
+        system.registerComponent("comp1", "TestComponent")
+
+        val action = awaitDone(
+            system.triggerRecovery("comp1", "test", SelfHealingSystem.RecoveryActionType.REBALANCE_RESOURCES)
+        )
+
+        assertEquals(SelfHealingSystem.RecoveryStatus.COMPLETED, action.status)
+        assertTrue(action.result!!.contains("ECAN cycle"))
+        assertTrue(engine.findAtoms { it.truthValue.strength > 1f }.isEmpty())
+        assertTrue(engine.findAtoms { it.attentionValue.sti < 0f }.isEmpty())
+    }
+
+    @Test
+    fun `engine actions fail without an engine`(): Unit = runBlocking {
+        val system = SelfHealingSystem()
+        system.registerComponent("comp1", "TestComponent")
+
+        listOf(
+            SelfHealingSystem.RecoveryActionType.REDUCE_LOAD,
+            SelfHealingSystem.RecoveryActionType.REBALANCE_RESOURCES
+        ).forEach { type ->
+            val action = awaitDone(system.triggerRecovery("comp1", "test", type))
+            assertEquals(SelfHealingSystem.RecoveryStatus.FAILED, action.status, type.name)
+            assertTrue(action.result!!.contains("No cognitive engine"))
+        }
     }
 }

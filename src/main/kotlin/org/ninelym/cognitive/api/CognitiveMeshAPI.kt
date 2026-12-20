@@ -2,6 +2,7 @@ package org.ninelym.cognitive.api
 
 import org.ninelym.cognitive.CognitiveEngine
 import org.ninelym.cognitive.CognitiveTensor
+import org.ninelym.cognitive.ProcessingResult
 import org.ninelym.cognitive.hypergraph.Atom
 import org.ninelym.cognitive.hypergraph.AtomType
 import java.util.concurrent.ConcurrentHashMap
@@ -31,6 +32,14 @@ class CognitiveMeshAPI(
     private val sensorStreams = ConcurrentHashMap<String, SensorStream>()
     private val effectorChannels = ConcurrentHashMap<String, EffectorChannel>()
     private val meshState = MeshState()
+
+    // Hypergraph atom id of each registered agent's own atom
+    private val agentAtomIds = ConcurrentHashMap<String, String>()
+    // Hypergraph atom ids of the sensor readings each agent submitted, in submission order
+    private val agentSensorAtomIds = ConcurrentHashMap<String, MutableList<String>>()
+    // Atom id of the latest reading per sensor stream ("<agentId>-<sensorType>")
+    private val lastStreamAtomIds = ConcurrentHashMap<String, String>()
+    private val sensorSequence = java.util.concurrent.atomic.AtomicLong(0)
     
     private val updateChannel = Channel<MeshUpdate>()
     
@@ -84,7 +93,8 @@ class CognitiveMeshAPI(
             type = request.type,
             capabilities = request.capabilities,
             lastSeen = System.currentTimeMillis(),
-            isActive = true
+            isActive = true,
+            autonomyLevel = request.autonomyLevel ?: request.type.baseAutonomy()
         )
         
         connectedAgents[agentId] = agent
@@ -100,14 +110,20 @@ class CognitiveMeshAPI(
             depth = request.capabilities.size.toFloat() / 10f,
             context = 0.8f,
             salience = 0.7f,
-            autonomyIndex = request.autonomyLevel
+            autonomyIndex = agent.autonomyLevel
         )
         
-        cognitiveEngine.addCognitivePrimitive(
-            name = "agent-$agentId",
-            type = AtomType.CONCEPT,
-            tensor = agentTensor
-        )
+        val agentAtomName = "agent-$agentId"
+        if (cognitiveEngine.addCognitivePrimitive(
+                name = agentAtomName,
+                type = AtomType.CONCEPT,
+                tensor = agentTensor
+            )
+        ) {
+            cognitiveEngine.findAtoms { it.name == agentAtomName }.firstOrNull()?.let {
+                agentAtomIds[agentId] = it.id
+            }
+        }
         
         updateMeshState()
         
@@ -127,28 +143,56 @@ class CognitiveMeshAPI(
     /**
      * REST API: Submit sensor data from agent
      * POST /api/v1/agents/{agentId}/sensors
+     *
+     * Stores the reading as an EVALUATION atom in the hypergraph (short-term importance = request importance,
+     * truth confidence = context relevance), links it to the agent's atom and to the previous reading of the
+     * same sensor, and spreads activation from it. The response reports:
+     * - `processed`: whether the atom was actually stored;
+     * - `attentionLevel`: mean short-term importance (clamped to 0..1) of the stored atom and every atom the
+     *   spreading reached, read back from the hypergraph;
+     * - `relatedAtoms`: how many other atoms the spreading reached;
+     * - `recommendations`: derived from those results and the request: a resubmit hint when nothing was stored,
+     *   importance at or above 0.8, context relevance below 0.3, no related atoms, an importance change of at
+     *   least 0.2 against the previous reading of the same sensor, and agent capabilities whose name matches
+     *   the sensor type.
      */
     fun submitSensorData(agentId: String, request: SensorDataRequest): SensorDataResponse {
-        val agent = connectedAgents[agentId] 
+        val agent = connectedAgents[agentId]
             ?: return SensorDataResponse(false, "Agent not found")
-        
-        // Process sensor data through cognitive system
-        val sensorTensor = CognitiveTensor(
-            modality = request.modality,
-            depth = request.processingDepth,
-            context = request.contextRelevance,
-            salience = request.importance,
-            autonomyIndex = agent.type.baseAutonomy()
-        )
-        
-        cognitiveEngine.addCognitivePrimitive(
-            name = "sensor-${agentId}-${request.sensorType}-${System.currentTimeMillis()}",
-            type = AtomType.EVALUATION,
-            tensor = sensorTensor
-        )
-        
-        // Update sensor stream
+
         val streamId = "${agentId}-${request.sensorType}"
+        val atomId = "sensor-$streamId-${sensorSequence.incrementAndGet()}"
+        val previousAtom = lastStreamAtomIds[streamId]?.let { previousId ->
+            cognitiveEngine.findAtoms { it.id == previousId }.firstOrNull()
+        }
+
+        val stored = cognitiveEngine.addAtom(
+            id = atomId,
+            type = AtomType.EVALUATION,
+            name = atomId,
+            truthStrength = 1.0f, // the sensor did report this reading
+            truthConfidence = request.contextRelevance.coerceIn(0f, 1f),
+            attentionSTI = request.importance.coerceIn(0f, 1f),
+            attentionLTI = 0f
+        )
+        val processed = stored is ProcessingResult.Success
+
+        var attentionLevel = 0f
+        var relatedCount = 0
+        if (processed) {
+            agentAtomIds[agentId]?.let { cognitiveEngine.addLink(atomId, it, "observed-by") }
+            previousAtom?.let { cognitiveEngine.addLink(atomId, it.id, "follows") }
+            lastStreamAtomIds[streamId] = atomId
+            agentSensorAtomIds.getOrPut(agentId) { java.util.Collections.synchronizedList(mutableListOf()) }
+                .add(atomId)
+
+            val reached = cognitiveEngine.performActivationSpreading(listOf(atomId)).activationMap.keys
+            relatedCount = (reached - atomId).size
+            val touched = cognitiveEngine.findAtoms { it.id in reached || it.id == atomId }
+            attentionLevel = meanAttention(touched)
+        }
+
+        // Update sensor stream
         sensorStreams[streamId] = SensorStream(
             agentId = agentId,
             sensorType = request.sensorType,
@@ -156,22 +200,22 @@ class CognitiveMeshAPI(
             isActive = true,
             dataPoints = listOf(request.data)
         )
-        
+
         agent.lastSeen = System.currentTimeMillis()
         updateMeshState()
-        
+
         return SensorDataResponse(
-            success = true,
-            message = "Sensor data processed",
+            success = processed,
+            message = if (processed) "Sensor data processed" else "Sensor data not stored: ${(stored as ProcessingResult.Failure).error}",
             cognitiveResponse = CognitiveProcessingResponse(
-                processed = true,
-                attentionLevel = sensorTensor.salience,
-                relatedAtoms = findRelatedAtoms(sensorTensor).size,
-                recommendations = generateActionRecommendations(agentId, request)
+                processed = processed,
+                attentionLevel = attentionLevel,
+                relatedAtoms = relatedCount,
+                recommendations = buildRecommendations(agent, request, processed, relatedCount, previousAtom)
             )
         )
     }
-    
+
     /**
      * REST API: Get available actions for agent
      * GET /api/v1/agents/{agentId}/effectors
@@ -211,7 +255,7 @@ class CognitiveMeshAPI(
                     agentId = agentId,
                     timestamp = System.currentTimeMillis(),
                     status = if (agent.isActive) "active" else "inactive",
-                    cognitiveState = getCognitiveStateForAgent(agentId),
+                    cognitiveState = getAgentCognitiveState(agentId) ?: return@flow,
                     availableActions = generateActionsForAgent(agent).size,
                     sensorData = getSensorSummaryForAgent(agentId)
                 ))
@@ -271,140 +315,151 @@ class CognitiveMeshAPI(
     
     private fun calculateMeshAutonomy(): Float {
         if (connectedAgents.isEmpty()) return 0.0f
-        
-        return connectedAgents.values.map { it.type.baseAutonomy() }.average().toFloat()
+
+        return connectedAgents.values.map { it.autonomyLevel }.average().toFloat()
     }
-    
-    private fun findRelatedAtoms(tensor: CognitiveTensor): List<Atom> {
-        // Find atoms with similar tensor characteristics
-        return cognitiveEngine.getCognitiveState().tensors
-            .filter { existing -> 
-                Math.abs(existing.salience - tensor.salience) < 0.2f &&
-                Math.abs(existing.context - tensor.context) < 0.3f
-            }
-            .take(5) // Limit to 5 related atoms
-            .mapNotNull { t ->
-                // In real implementation, map tensors back to atoms
-                Atom("related-${System.currentTimeMillis()}", AtomType.CONCEPT, "related")
-            }
+
+    /** Mean short-term importance of [atoms], each clamped to 0..1; 0 for no atoms. */
+    private fun meanAttention(atoms: List<Atom>): Float =
+        if (atoms.isEmpty()) 0f else atoms.map { it.attentionValue.sti.coerceIn(0f, 1f) }.average().toFloat()
+
+    /** Sensor atoms submitted by [agentId] that are still in the hypergraph. */
+    private fun sensorAtomsForAgent(agentId: String): List<Atom> {
+        val submitted = agentSensorAtomIds[agentId] ?: return emptyList()
+        val ids = synchronized(submitted) { submitted.toSet() }
+        if (ids.isEmpty()) return emptyList()
+        return cognitiveEngine.findAtoms { it.id in ids }
     }
-    
-    private fun generateActionRecommendations(agentId: String, sensorData: SensorDataRequest): List<String> {
-        val agent = connectedAgents[agentId] ?: return emptyList()
-        
-        return when (agent.type) {
-            AgentType.UNITY3D -> listOf(
-                "UpdateGameObject", 
-                "TriggerAnimation", 
-                "PlayAudio",
-                "SpawnParticle"
-            )
-            AgentType.ROS_ROBOT -> listOf(
-                "MoveToPosition",
-                "RotateJoint", 
-                "GripObject",
-                "PublishStatus"
-            )
-            AgentType.WEB_AGENT -> listOf(
-                "UpdateDOM",
-                "SendNotification", 
-                "StoreData",
-                "NavigateToPage"
-            )
-            AgentType.CUSTOM -> listOf(
-                "ProcessData",
-                "SendMessage",
-                "UpdateState"
-            )
-        }.filter { action ->
-            // Filter based on agent capabilities
-            agent.capabilities.any { capability -> 
-                action.lowercase().contains(capability.lowercase())
+
+    private fun buildRecommendations(
+        agent: ConnectedAgent,
+        request: SensorDataRequest,
+        processed: Boolean,
+        relatedCount: Int,
+        previousAtom: Atom?
+    ): List<String> {
+        val sensor = request.sensorType
+        if (!processed) return listOf("Resubmit $sensor reading: it was not stored in the hypergraph")
+
+        val recommendations = mutableListOf<String>()
+        if (request.importance >= 0.8f) {
+            recommendations += "Prioritise $sensor: importance ${fmt(request.importance)} is at or above 0.80"
+        }
+        if (request.contextRelevance < 0.3f) {
+            recommendations += "Check $sensor context: relevance ${fmt(request.contextRelevance)} is below 0.30"
+        }
+        if (relatedCount == 0) {
+            recommendations += "No related atoms reached from $sensor reading; more readings are needed for context"
+        }
+        if (previousAtom != null) {
+            val before = previousAtom.attentionValue.sti.coerceIn(0f, 1f)
+            val now = request.importance.coerceIn(0f, 1f)
+            if (now - before >= 0.2f) {
+                recommendations += "$sensor importance rose from ${fmt(before)} to ${fmt(now)} since the previous reading"
+            } else if (before - now >= 0.2f) {
+                recommendations += "$sensor importance fell from ${fmt(before)} to ${fmt(now)} since the previous reading"
             }
         }
+        val sensorLower = sensor.lowercase()
+        agent.capabilities
+            .filter { cap -> cap.isNotBlank() && (cap.lowercase() in sensorLower || sensorLower in cap.lowercase()) }
+            .forEach { cap -> recommendations += "Respond to $sensor with capability '$cap'" }
+        return recommendations
     }
-    
+
+    private fun fmt(value: Float): String = String.format(java.util.Locale.ROOT, "%.2f", value)
+
+    /**
+     * Actions for [agent]: its type's configured catalog, with priorities blended with the agent's own attention
+     * once it has stored readings (see [AvailableAction]).
+     */
     private fun generateActionsForAgent(agent: ConnectedAgent): List<AvailableAction> {
-        val cognitiveState = cognitiveEngine.getCognitiveState()
-        
-        return when (agent.type) {
-            AgentType.UNITY3D -> listOf(
-                AvailableAction(
-                    id = "unity-move", 
-                    name = "Move GameObject",
-                    description = "Move a GameObject to a new position",
-                    parameters = mapOf("position" to "Vector3", "duration" to "float"),
-                    priority = cognitiveState.averageAttention
-                ),
-                AvailableAction(
-                    id = "unity-animate",
-                    name = "Trigger Animation", 
-                    description = "Start an animation on the agent",
-                    parameters = mapOf("animation" to "string", "loop" to "boolean"),
-                    priority = 0.7f
-                )
-            )
-            AgentType.ROS_ROBOT -> listOf(
-                AvailableAction(
-                    id = "ros-move",
-                    name = "Move Robot",
-                    description = "Move robot to target position",
-                    parameters = mapOf("x" to "float", "y" to "float", "z" to "float"),
-                    priority = cognitiveState.averageAttention
-                ),
-                AvailableAction(
-                    id = "ros-publish",
-                    name = "Publish Status",
-                    description = "Publish robot status to ROS topic",
-                    parameters = mapOf("topic" to "string", "message" to "object"),
-                    priority = 0.6f
-                )
-            )
-            AgentType.WEB_AGENT -> listOf(
-                AvailableAction(
-                    id = "web-update",
-                    name = "Update Interface",
-                    description = "Update web interface elements",
-                    parameters = mapOf("element" to "string", "content" to "object"),
-                    priority = 0.8f
-                ),
-                AvailableAction(
-                    id = "web-notify",
-                    name = "Send Notification",
-                    description = "Show notification to user",
-                    parameters = mapOf("message" to "string", "type" to "string"),
-                    priority = cognitiveState.averageAttention
-                )
-            )
-            AgentType.CUSTOM -> listOf(
-                AvailableAction(
-                    id = "custom-process",
-                    name = "Process Data",
-                    description = "Process incoming data", 
-                    parameters = mapOf("data" to "object"),
-                    priority = 0.5f
-                )
-            )
-        }
+        val atoms = sensorAtomsForAgent(agent.id)
+        if (atoms.isEmpty()) return actionCatalog(agent.type)
+        val attention = meanAttention(atoms)
+        return actionCatalog(agent.type).map { it.copy(priority = (it.priority + attention) / 2f) }
     }
-    
-    private fun getCognitiveStateForAgent(agentId: String): AgentCognitiveState {
-        val cognitiveState = cognitiveEngine.getCognitiveState()
-        val agent = connectedAgents[agentId]
-        
-        return AgentCognitiveState(
-            attention = cognitiveState.averageAttention,
-            activeFragments = cognitiveState.fragmentCount,
-            relatedAtoms = findRelatedAtomsForAgent(agentId).size,
-            autonomyLevel = agent?.type?.baseAutonomy() ?: 0.5f
+
+    /** Configured action catalog per agent type; [AvailableAction.priority] holds the configured base priority. */
+    private fun actionCatalog(type: AgentType): List<AvailableAction> = when (type) {
+        AgentType.UNITY3D -> listOf(
+            AvailableAction(
+                id = "unity-move",
+                name = "Move GameObject",
+                description = "Move a GameObject to a new position",
+                parameters = mapOf("position" to "Vector3", "duration" to "float"),
+                priority = 0.8f
+            ),
+            AvailableAction(
+                id = "unity-animate",
+                name = "Trigger Animation",
+                description = "Start an animation on the agent",
+                parameters = mapOf("animation" to "string", "loop" to "boolean"),
+                priority = 0.7f
+            )
+        )
+        AgentType.ROS_ROBOT -> listOf(
+            AvailableAction(
+                id = "ros-move",
+                name = "Move Robot",
+                description = "Move robot to target position",
+                parameters = mapOf("x" to "float", "y" to "float", "z" to "float"),
+                priority = 0.8f
+            ),
+            AvailableAction(
+                id = "ros-publish",
+                name = "Publish Status",
+                description = "Publish robot status to ROS topic",
+                parameters = mapOf("topic" to "string", "message" to "object"),
+                priority = 0.6f
+            )
+        )
+        AgentType.WEB_AGENT -> listOf(
+            AvailableAction(
+                id = "web-update",
+                name = "Update Interface",
+                description = "Update web interface elements",
+                parameters = mapOf("element" to "string", "content" to "object"),
+                priority = 0.8f
+            ),
+            AvailableAction(
+                id = "web-notify",
+                name = "Send Notification",
+                description = "Show notification to user",
+                parameters = mapOf("message" to "string", "type" to "string"),
+                priority = 0.6f
+            )
+        )
+        AgentType.CUSTOM -> listOf(
+            AvailableAction(
+                id = "custom-process",
+                name = "Process Data",
+                description = "Process incoming data",
+                parameters = mapOf("data" to "object"),
+                priority = 0.5f
+            )
         )
     }
-    
+
+    /**
+     * Per-agent cognitive state computed from the atoms the agent submitted, or null if the agent is not registered.
+     */
+    fun getAgentCognitiveState(agentId: String): AgentCognitiveState? {
+        val agent = connectedAgents[agentId] ?: return null
+        val atoms = sensorAtomsForAgent(agentId)
+        return AgentCognitiveState(
+            attention = meanAttention(atoms),
+            activeFragments = atoms.count { it.attentionValue.totalImportance() >= ACTIVE_ATTENTION_THRESHOLD },
+            relatedAtoms = findRelatedAtomsForAgent(agentId).size,
+            autonomyLevel = agent.autonomyLevel
+        )
+    }
+
     private fun findRelatedAtomsForAgent(agentId: String): List<Atom> {
-        // Atoms this agent registered or that were named after it (e.g. "agent-<id>", "<id>-sensor")
+        // Atoms this agent registered or that were named after it (e.g. "agent-<id>", "sensor-<id>-...")
         return cognitiveEngine.findAtoms { agentId in it.name }
     }
-    
+
     private fun getSensorSummaryForAgent(agentId: String): Map<String, Any> {
         val agentSensors = sensorStreams.values.filter { it.agentId == agentId }
         
@@ -427,7 +482,9 @@ data class ConnectedAgent(
     val type: AgentType,
     val capabilities: List<String>,
     var lastSeen: Long,
-    var isActive: Boolean
+    var isActive: Boolean,
+    /** Autonomy of this agent: the level given at registration, or its type's configured [AgentType.baseAutonomy]. */
+    val autonomyLevel: Float = type.baseAutonomy()
 )
 
 /**
@@ -440,7 +497,8 @@ enum class AgentType {
     CUSTOM;
     
     /**
-     * Fixed autonomy constant for this agent type (between 0.5 and 0.8); not derived from agent state.
+     * Configured default autonomy for agents of this type (between 0.5 and 0.8). It is configuration, not a
+     * measurement; it is used only for agents registered without an explicit autonomy level.
      */
     fun baseAutonomy(): Float = when (this) {
         UNITY3D -> 0.7f
@@ -496,12 +554,15 @@ data class MeshStatusResponse(
     val meshTensor: CognitiveTensor
 )
 
-/** Request to register an agent; [autonomyLevel] becomes the autonomy index of the agent's tensor. */
+/**
+ * Request to register an agent; [autonomyLevel] becomes the agent's autonomy (and the autonomy index of its
+ * tensors). When null, the type's configured [AgentType.baseAutonomy] is used.
+ */
 data class AgentRegistrationRequest(
     val name: String,
     val type: AgentType,
     val capabilities: List<String>,
-    val autonomyLevel: Float = 0.5f
+    val autonomyLevel: Float? = null
 )
 
 /** Result of `registerAgent`, with the generated agent id and its per-agent endpoint paths. */
@@ -544,7 +605,11 @@ data class SensorDataResponse(
 /**
  * Processing summary returned for sensor data.
  *
- * [processed] is always true, [attentionLevel] echoes the request importance, [relatedAtoms] counts placeholder atoms (at most 5), and [recommendations] is a fixed list per agent type.
+ * [processed] is true only if the reading was stored as an atom in the hypergraph. [attentionLevel] is the
+ * mean short-term importance (clamped to 0..1) of the stored atom and the atoms activation spreading from it
+ * reached, read back from the hypergraph. [relatedAtoms] is the number of other atoms that spreading reached
+ * through hypergraph links (the agent's atom and its earlier readings). [recommendations] are computed from
+ * these results and the request values (see `CognitiveMeshAPI.submitSensorData`).
  */
 data class CognitiveProcessingResponse(
     val processed: Boolean,
@@ -560,7 +625,9 @@ data class EffectorActionsResponse(
 )
 
 /**
- * An action an agent may perform; the list is hard-coded per [AgentType], and [priority] is either a fixed constant or the engine's average attention.
+ * An action an agent may perform. The catalog of actions per [AgentType] is configuration. [priority] is the
+ * action's configured base priority while the agent has no stored readings; afterwards it is the mean of that
+ * base and the agent's own attention (see [AgentCognitiveState.attention]).
  */
 data class AvailableAction(
     val id: String,
@@ -595,9 +662,12 @@ data class AgentUpdate(
 )
 
 /**
- * Cognitive state reported for an agent.
+ * Cognitive state reported for an agent, computed from the atoms that agent submitted.
  *
- * [attention] and [activeFragments] are engine-wide values, not agent-specific; [relatedAtoms] counts atoms whose name contains the agent id.
+ * [attention] is the mean short-term importance (clamped to 0..1) of the agent's sensor atoms still in the
+ * hypergraph (0 if none); [activeFragments] is how many of those atoms are active (total importance at least
+ * 0.1); [relatedAtoms] counts atoms whose name contains the agent id; [autonomyLevel] is the agent's
+ * registered autonomy.
  */
 data class AgentCognitiveState(
     val attention: Float,
@@ -605,3 +675,5 @@ data class AgentCognitiveState(
     val relatedAtoms: Int,
     val autonomyLevel: Float
 )
+/** Total importance at or above which an agent's sensor atom counts as active (same threshold as the engine's active tensors). */
+private const val ACTIVE_ATTENTION_THRESHOLD = 0.1f

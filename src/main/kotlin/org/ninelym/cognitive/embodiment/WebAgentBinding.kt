@@ -12,8 +12,8 @@ import org.ninelym.cognitive.api.CognitiveMeshAPI
  */
 class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
     
-    private val webAgents = mutableMapOf<String, WebAgent>()
-    private val activeConnections = mutableMapOf<String, WebSocketConnection>()
+    private val webAgents = java.util.concurrent.ConcurrentHashMap<String, WebAgent>()
+    private val activity = BindingActivityTracker("WebAgent")
     
     /**
      * Connect web client to cognitive mesh
@@ -42,32 +42,34 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
             clientId = clientId,
             userAgent = userAgent,
             origin = origin,
-            domElements = mutableMapOf(),
-            eventListeners = mutableMapOf(),
+            domElements = java.util.concurrent.ConcurrentHashMap(),
             isConnected = response.success,
             lastActivity = System.currentTimeMillis()
         )
         
         webAgents[response.agentId] = webAgent
+        activity.record(response.success, "registration of $clientId failed: ${response.message}")
         
         return WebConnection(
             agentId = response.agentId,
             clientId = clientId,
             success = response.success,
             apiEndpoints = response.apiEndpoints,
-            webSpecificEndpoints = WebEndpoints(
-                dom = "/web/${response.agentId}/dom",
-                events = "/web/${response.agentId}/events",
-                storage = "/web/${response.agentId}/storage",
-                media = "/web/${response.agentId}/media",
-                notifications = "/web/${response.agentId}/notifications"
-            ),
             jsSDK = generateJavaScriptSDK(response.agentId)
         )
     }
     
+    /** The local record of a client connected through [connectWebClient], or null for an unknown id. */
+    fun getAgent(agentId: String): WebAgent? = webAgents[agentId]
+    
+    /** Agent counts, last activity and last error recorded by this binding's operations. */
+    fun status(): EmbodimentBindingStatus =
+        activity.snapshot(webAgents.size, webAgents.values.count { it.isConnected })
+    
     /**
-     * Handle DOM interaction from web client
+     * Handle DOM interaction from web client. The tensor and recommendations are computed from the
+     * interaction's element data and the element's interaction history, as described on
+     * [DOMInteractionResponse].
      */
     fun handleDOMInteraction(
         agentId: String,
@@ -75,26 +77,18 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
     ): DOMInteractionResponse {
         
         val agent = webAgents[agentId]
-            ?: return DOMInteractionResponse(false, "Web agent not found", null, emptyList())
+        if (agent == null) {
+            activity.record(false, "DOM interaction for unknown agent $agentId")
+            return DOMInteractionResponse(false, "Web agent not found", null, emptyList())
+        }
+        val interactionCount = (agent.domElements[interaction.elementId]?.interactionCount ?: 0) + 1
         
         // Create cognitive tensor for DOM interaction
         val interactionTensor = CognitiveTensor(
-            modality = when (interaction.type) {
-                DOMInteractionType.CLICK -> 0.7f
-                DOMInteractionType.SCROLL -> 0.5f
-                DOMInteractionType.INPUT -> 0.8f
-                DOMInteractionType.HOVER -> 0.4f
-                DOMInteractionType.FOCUS -> 0.6f
-                DOMInteractionType.FORM_SUBMIT -> 0.9f
-            },
-            depth = calculateInteractionComplexity(interaction),
+            modality = Payload.fraction(DESCRIPTIVE_FIELDS.count { interaction.elementData[it] != null }, DESCRIPTIVE_FIELDS.size),
+            depth = Payload.volume(Payload.leafCount(interaction.elementData), 100),
             context = calculateDOMContext(interaction),
-            salience = when (interaction.type) {
-                DOMInteractionType.FORM_SUBMIT -> 0.9f
-                DOMInteractionType.INPUT -> 0.8f
-                DOMInteractionType.CLICK -> 0.7f
-                else -> 0.5f
-            },
+            salience = (interactionCount.toFloat() / (interactionCount + 3)).coerceIn(0.1f, 1.0f),
             autonomyIndex = 0.6f
         )
         
@@ -109,6 +103,7 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
         )
         
         val response = meshAPI.submitSensorData(agentId, sensorRequest)
+        activity.record(response.success, "DOM interaction rejected: ${response.message}")
         
         if (response.success) {
             // Update DOM tracking
@@ -117,7 +112,7 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
                 tagName = interaction.elementData["tagName"] as? String ?: "div",
                 className = interaction.elementData["className"] as? String ?: "",
                 lastInteraction = System.currentTimeMillis(),
-                interactionCount = (agent.domElements[interaction.elementId]?.interactionCount ?: 0) + 1
+                interactionCount = interactionCount
             )
             
             agent.lastActivity = System.currentTimeMillis()
@@ -128,13 +123,14 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
             message = response.message,
             cognitiveInsights = response.cognitiveResponse,
             recommendedActions = if (response.success) {
-                generateDOMRecommendations(interaction, response.cognitiveResponse?.recommendations ?: emptyList())
+                generateDOMRecommendations(interaction, interactionCount, response.cognitiveResponse?.recommendations ?: emptyList())
             } else emptyList()
         )
     }
     
     /**
-     * Process user behavior analytics
+     * Process user behavior analytics. The tensor and both recommendation lists are computed from
+     * [behaviorData] as described on [UserBehaviorResponse].
      */
     fun processUserBehavior(
         agentId: String,
@@ -142,9 +138,9 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
     ): UserBehaviorResponse {
         
         val behaviorTensor = CognitiveTensor(
-            modality = 0.8f, // User behavior is high-level cognitive data
+            modality = Payload.fraction(behaviorData.actions.distinct().size, behaviorData.actions.size),
             depth = calculateBehaviorComplexity(behaviorData),
-            context = 0.9f, // User context is very important
+            context = behaviorData.engagementScore.coerceIn(0.1f, 1.0f),
             salience = calculateBehaviorSalience(behaviorData),
             autonomyIndex = 0.6f
         )
@@ -159,6 +155,8 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
         )
         
         val response = meshAPI.submitSensorData(agentId, sensorRequest)
+        activity.record(response.success, "behavior data rejected: ${response.message}")
+        if (response.success) webAgents[agentId]?.lastActivity = System.currentTimeMillis()
         
         return UserBehaviorResponse(
             processed = response.success,
@@ -202,7 +200,8 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
     }
     
     /**
-     * Handle media capture (camera, microphone)
+     * Handle media capture (camera, microphone). The tensor and recommendations are computed from
+     * [mediaData] as described on [MediaCaptureResponse].
      */
     fun handleMediaCapture(
         agentId: String,
@@ -210,19 +209,13 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
         mediaData: Map<String, Any>
     ): MediaCaptureResponse {
         
+        val trackPresent = mediaData[mediaType.trackField] == true
+        val presentFields = mediaType.expectedFields.count { mediaData[it] != null }
         val mediaTensor = CognitiveTensor(
-            modality = when (mediaType) {
-                WebMediaType.CAMERA -> 0.9f
-                WebMediaType.MICROPHONE -> 0.8f
-                WebMediaType.SCREEN -> 0.7f
-            },
-            depth = 0.8f,
-            context = 0.7f,
-            salience = when (mediaType) {
-                WebMediaType.CAMERA -> 0.8f
-                WebMediaType.MICROPHONE -> 0.7f
-                WebMediaType.SCREEN -> 0.6f
-            },
+            modality = if (trackPresent) 1.0f else 0.1f,
+            depth = Payload.volume(Payload.leafCount(mediaData), 100),
+            context = Payload.fraction(presentFields, mediaType.expectedFields.size),
+            salience = mediaQuality(mediaType, mediaData)?.let { Payload.unit(it) } ?: 0.1f,
             autonomyIndex = 0.6f
         )
         
@@ -236,13 +229,15 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
         )
         
         val response = meshAPI.submitSensorData(agentId, sensorRequest)
+        activity.record(response.success, "${mediaType.name} capture rejected: ${response.message}")
+        if (response.success) webAgents[agentId]?.lastActivity = System.currentTimeMillis()
         
         return MediaCaptureResponse(
             processed = response.success,
             mediaType = mediaType,
             cognitiveAnalysis = response.cognitiveResponse,
             processingRecommendations = if (response.success) {
-                generateMediaProcessingRecommendations(mediaType)
+                generateMediaProcessingRecommendations(mediaType, mediaData, trackPresent)
             } else emptyList()
         )
     }
@@ -372,24 +367,14 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
         """.trimIndent()
     }
     
-    private fun calculateInteractionComplexity(interaction: DOMInteraction): Float {
-        var complexity = 0.3f
-        
-        if (interaction.elementData.containsKey("innerHTML")) complexity += 0.2f
-        if (interaction.elementData.containsKey("children")) complexity += 0.3f
-        if (interaction.type == DOMInteractionType.FORM_SUBMIT) complexity += 0.4f
-        
-        return complexity.coerceAtMost(1.0f)
-    }
-    
     private fun calculateDOMContext(interaction: DOMInteraction): Float {
-        return when {
-            interaction.elementId.contains("nav") -> 0.8f
-            interaction.elementId.contains("button") -> 0.7f
-            interaction.elementId.contains("form") -> 0.9f
-            interaction.elementId.contains("content") -> 0.6f
-            else -> 0.5f
-        }
+        // Interactive elements and elements carrying data attributes matter more to the page's task
+        val tag = (interaction.elementData["tagName"] as? String)?.lowercase()
+        var context = 0.4f
+        if (tag != null && tag in INTERACTIVE_TAGS) context += 0.3f
+        if (interaction.elementData["dataset"] != null) context += 0.2f
+        if (interaction.elementId.isNotBlank()) context += 0.1f
+        return context.coerceIn(0.1f, 1.0f)
     }
     
     private fun calculateBehaviorComplexity(behaviorData: UserBehaviorData): Float {
@@ -412,63 +397,137 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
     
     private fun generateDOMRecommendations(
         interaction: DOMInteraction,
+        interactionCount: Int,
         cognitiveRecommendations: List<String>
     ): List<String> {
-        val baseRecommendations = when (interaction.type) {
-            DOMInteractionType.CLICK -> listOf("HighlightElement", "ShowTooltip")
-            DOMInteractionType.INPUT -> listOf("ValidateInput", "ShowSuggestions")
-            DOMInteractionType.FORM_SUBMIT -> listOf("ValidateForm", "ShowConfirmation")
-            else -> emptyList()
+        val data = interaction.elementData
+        val id = interaction.elementId
+        val recommendations = mutableListOf<String>()
+        val tag = (data["tagName"] as? String)?.lowercase()
+        val label = (data["innerText"] as? String) ?: (data["ariaLabel"] as? String)
+        if (tag in LABELLED_TAGS && label.isNullOrBlank()) {
+            recommendations += "AddAccessibleLabel: <$tag id=$id> has no text or aria label"
         }
-        
-        return baseRecommendations + cognitiveRecommendations.take(3)
+        val value = data["value"] as? String
+        if (value != null && value.isBlank() && data["required"] == true) {
+            recommendations += "ValidateInput: required field $id is empty"
+        }
+        (data["fields"] as? Map<*, *>)?.let { fields ->
+            val empty = fields.filter { (_, v) -> v == null || (v is String && v.isBlank()) }.keys.map { it.toString() }
+            recommendations += if (empty.isNotEmpty()) {
+                "ShowValidationErrors: empty fields ${empty.sorted().joinToString(", ")}"
+            } else {
+                "ShowConfirmation: all ${fields.size} fields filled"
+            }
+        }
+        if (interactionCount >= REPEAT_INTERACTIONS) {
+            recommendations += "HighlightElement: $id used $interactionCount times"
+        }
+        return recommendations + cognitiveRecommendations.take(3)
     }
     
     private fun generatePersonalizedRecommendations(behaviorData: UserBehaviorData): List<String> {
-        return when {
-            behaviorData.engagementScore > 0.8f -> listOf(
-                "ShowAdvancedFeatures",
-                "RecommendPremiumContent",
-                "PersonalizeNavigation"
-            )
-            behaviorData.bounceRate > 0.7f -> listOf(
-                "SimplifyUI",
-                "ShowOnboarding",
-                "HighlightKeyFeatures"
-            )
-            else -> listOf(
-                "OptimizeLoadTime",
-                "A/BTestLayout"
-            )
+        val recommendations = mutableListOf<String>()
+        if (behaviorData.engagementScore > 0.8f) {
+            recommendations += "ShowAdvancedFeatures: engagement ${Payload.fmt(behaviorData.engagementScore.toDouble())}"
         }
+        if (behaviorData.bounceRate > 0.7f) {
+            recommendations += "ShowOnboarding: bounce rate ${Payload.fmt(behaviorData.bounceRate.toDouble())}"
+        }
+        if (behaviorData.conversionEvent) {
+            recommendations += "RecommendRelatedContent: conversion recorded"
+        }
+        if (behaviorData.pageViews > 10) {
+            recommendations += "PersonalizeNavigation: ${behaviorData.pageViews} page views"
+        }
+        behaviorData.actions.groupingBy { it }.eachCount().maxWithOrNull(compareBy<Map.Entry<String, Int>> { it.value }.thenByDescending { it.key })
+            ?.takeIf { it.value > 1 }
+            ?.let { recommendations += "PrioritiseAction: ${it.key} (${it.value} of ${behaviorData.actions.size} actions)" }
+        return recommendations
     }
     
     private fun generateUIOptimizations(behaviorData: UserBehaviorData): List<String> {
-        return listOf(
-            "AdaptiveLayout",
-            "SmartPreloading", 
-            "ContextualHelp",
-            "PersonalizedContent"
-        )
+        val optimizations = mutableListOf<String>()
+        val seconds = behaviorData.sessionDuration / 1000.0
+        if (behaviorData.actions.isEmpty()) {
+            optimizations += "ContextualHelp: no actions recorded in ${Payload.fmt(seconds, 0)} s"
+        }
+        if (behaviorData.pageViews <= 1 && behaviorData.sessionDuration < 30_000) {
+            optimizations += "SimplifyLandingPage: ${behaviorData.pageViews} page view in ${Payload.fmt(seconds, 0)} s"
+        }
+        if (behaviorData.pageViews > 0) {
+            val perPage = seconds / behaviorData.pageViews
+            if (perPage > 120) optimizations += "ImproveScannability: ${Payload.fmt(perPage, 0)} s per page"
+        }
+        if (behaviorData.actions.isNotEmpty()) {
+            val scrollShare = behaviorData.actions.count { it.contains("scroll", ignoreCase = true) }.toDouble() / behaviorData.actions.size
+            if (scrollShare > 0.5) optimizations += "SurfaceContentHigher: ${Payload.percent(scrollShare)} of actions are scrolls"
+        }
+        if (behaviorData.pageViews > 5) {
+            optimizations += "SmartPreloading: ${behaviorData.pageViews} page views"
+        }
+        return optimizations
     }
     
-    private fun generateMediaProcessingRecommendations(mediaType: WebMediaType): List<String> {
-        return when (mediaType) {
-            WebMediaType.CAMERA -> listOf(
-                "ObjectRecognition",
-                "FaceDetection",
-                "QRCodeScanning"
-            )
-            WebMediaType.MICROPHONE -> listOf(
-                "SpeechRecognition",
-                "VoiceCommands",
-                "AudioAnalysis"
-            )
-            WebMediaType.SCREEN -> listOf(
-                "ScreenAnalysis",
-                "ActivityMonitoring"
-            )
+    /** Captured data rate relative to 1920x1080 at 30 fps (video) or 48 kHz stereo (audio), or null when unknown. */
+    private fun mediaQuality(mediaType: WebMediaType, data: Map<String, Any>): Double? = when (mediaType) {
+        WebMediaType.MICROPHONE -> {
+            val rate = Payload.number(data["sampleRate"])
+            rate?.let { it * (Payload.number(data["channelCount"]) ?: 1.0) / (48_000.0 * 2) }
         }
+        else -> {
+            val width = Payload.number(data["width"])
+            val height = Payload.number(data["height"])
+            if (width == null || height == null) null
+            else width * height * (Payload.number(data["frameRate"]) ?: 30.0) / (1920.0 * 1080 * 30)
+        }
+    }
+    
+    private fun generateMediaProcessingRecommendations(
+        mediaType: WebMediaType,
+        data: Map<String, Any>,
+        trackPresent: Boolean
+    ): List<String> {
+        val source = mediaType.name.lowercase()
+        if (!trackPresent) return listOf("RequestPermission: no ${mediaType.trackField.removePrefix("has").lowercase()} track from $source")
+        val recommendations = mutableListOf<String>()
+        when (mediaType) {
+            WebMediaType.MICROPHONE -> {
+                val rate = Payload.number(data["sampleRate"])
+                if (rate != null) {
+                    recommendations += if (rate < 16_000) {
+                        "IncreaseSampleRate: ${rate.toLong()} Hz is below 16000 Hz for speech recognition"
+                    } else {
+                        "SpeechRecognitionReady: ${rate.toLong()} Hz"
+                    }
+                }
+            }
+            else -> {
+                val width = Payload.number(data["width"])
+                val height = Payload.number(data["height"])
+                if (width != null && height != null) {
+                    val size = "${width.toLong()}x${height.toLong()}"
+                    recommendations += if (width * height < 640.0 * 480) {
+                        "IncreaseResolution: $size is below 640x480"
+                    } else {
+                        "VisualAnalysisReady: $size"
+                    }
+                }
+                Payload.number(data["frameRate"])?.takeIf { it < 15 }?.let {
+                    recommendations += "IncreaseFrameRate: ${Payload.fmt(it, 0)} fps"
+                }
+            }
+        }
+        val missing = mediaType.expectedFields.filter { data[it] == null }
+        if (missing.isNotEmpty()) recommendations += "ReportMediaSettings: missing ${missing.joinToString(", ")}"
+        return recommendations
+    }
+    
+    private companion object {
+        val DESCRIPTIVE_FIELDS = listOf("tagName", "className", "innerText", "dataset")
+        val INTERACTIVE_TAGS = setOf("button", "a", "input", "select", "textarea", "form")
+        val LABELLED_TAGS = setOf("button", "a")
+        const val REPEAT_INTERACTIONS = 3
     }
 }
 
@@ -476,31 +535,23 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
  * Web-specific data structures
  */
 
+/**
+ * Result of [WebAgentBinding.connectWebClient]. [jsSDK] is browser code that posts to
+ * `/web/<agentId>/...` paths and opens a WebSocket; nothing in this code serves those, so the
+ * page embedding it needs its own server to relay the calls to the binding.
+ */
 data class WebConnection(
     val agentId: String,
     val clientId: String,
     val success: Boolean,
     val apiEndpoints: org.ninelym.cognitive.api.ApiEndpoints,
-    val webSpecificEndpoints: WebEndpoints,
     val jsSDK: String
 )
 
 /**
- * Mesh-side path strings for a connected web client, each of the form `/web/<agentId>/<kind>`;
- * built by [WebAgentBinding.connectWebClient] and not served by this class.
- */
-data class WebEndpoints(
-    val dom: String,
-    val events: String,
-    val storage: String,
-    val media: String,
-    val notifications: String
-)
-
-/**
  * Local record of a web client registered through [WebAgentBinding.connectWebClient]. [domElements]
- * is updated on successful DOM interactions; [eventListeners] starts empty and nothing in the
- * binding fills it.
+ * is updated on successful DOM interactions; [lastActivity] is refreshed on each successful DOM
+ * interaction, behavior report or media capture.
  */
 data class WebAgent(
     val agentId: String,
@@ -508,26 +559,15 @@ data class WebAgent(
     val userAgent: String,
     val origin: String,
     val domElements: MutableMap<String, DOMElement>,
-    val eventListeners: MutableMap<String, String>,
     var isConnected: Boolean,
     var lastActivity: Long
 )
 
 /**
- * Connection record type for the binding's `activeConnections` map; nothing in [WebAgentBinding]
- * currently creates one.
- */
-data class WebSocketConnection(
-    val agentId: String,
-    val connectionId: String,
-    var isActive: Boolean,
-    var lastPing: Long
-)
-
-/**
  * A DOM event reported by a web client and submitted as sensor data by
- * [WebAgentBinding.handleDOMInteraction]; `tagName` and `className` are read from [elementData]
- * when present.
+ * [WebAgentBinding.handleDOMInteraction]. The binding reads these [elementData] keys when present:
+ * `tagName`, `className`, `innerText`, `ariaLabel`, `dataset`, `value`, `required` and `fields`
+ * (a map of form field names to values).
  */
 data class DOMInteraction(
     val type: DOMInteractionType,
@@ -549,8 +589,8 @@ data class DOMElement(
 )
 
 /**
- * Kinds of DOM event; [WebAgentBinding.handleDOMInteraction] maps each to fixed modality and
- * salience values.
+ * Kinds of DOM event; recorded in the sensor type that [WebAgentBinding.handleDOMInteraction]
+ * submits.
  */
 enum class DOMInteractionType {
     CLICK,
@@ -574,18 +614,18 @@ enum class WebActionType {
 }
 
 /**
- * Media sources accepted by [WebAgentBinding.handleMediaCapture], which picks fixed tensor values
- * and a fixed recommendation list per type.
+ * Media sources accepted by [WebAgentBinding.handleMediaCapture]. [trackField] is the boolean field
+ * saying the requested track was delivered (as sent by the SDK's `captureMedia`) and
+ * [expectedFields] the capture settings the binding reads.
  */
-enum class WebMediaType {
-    CAMERA,
-    MICROPHONE,
-    SCREEN
+enum class WebMediaType(val trackField: String, val expectedFields: List<String>) {
+    CAMERA("hasVideo", listOf("hasVideo", "width", "height", "frameRate")),
+    MICROPHONE("hasAudio", listOf("hasAudio", "sampleRate", "channelCount")),
+    SCREEN("hasVideo", listOf("hasVideo", "width", "height", "frameRate"))
 }
 
 /**
- * Session analytics reported by a web client to [WebAgentBinding.processUserBehavior], which
- * derives tensor depth and salience from these fields with fixed thresholds.
+ * Session analytics reported by a web client to [WebAgentBinding.processUserBehavior].
  */
 data class UserBehaviorData(
     val actions: List<String>,
@@ -610,8 +650,19 @@ data class WebActionRecommendation(
 )
 
 /**
- * Result of [WebAgentBinding.handleDOMInteraction]. [recommendedActions] is a fixed list per
- * interaction type plus up to three mesh recommendations, and is empty on failure.
+ * Result of [WebAgentBinding.handleDOMInteraction]; [recommendedActions] is empty on failure.
+ *
+ * The submitted tensor is computed from the interaction: modality is the share of `tagName`,
+ * `className`, `innerText` and `dataset` present in the element data, depth the number of element
+ * data values on a log scale (100 give 1.0), context 0.4 plus 0.3 for an interactive tag (button,
+ * a, input, select, textarea, form), 0.2 for a `dataset` and 0.1 for a non-blank element id, and
+ * salience n / (n + 3) for the element's n-th interaction in this session.
+ *
+ * [recommendedActions] come from the element data, each naming the element or value involved:
+ * `AddAccessibleLabel` for a button or link with no text or aria label, `ValidateInput` for an
+ * empty `value` with `required` true, `ShowValidationErrors` or `ShowConfirmation` from whether any
+ * of the submitted `fields` is empty, and `HighlightElement` from the third interaction on; then
+ * up to three of the mesh's own recommendations.
  */
 data class DOMInteractionResponse(
     val success: Boolean,
@@ -621,8 +672,20 @@ data class DOMInteractionResponse(
 )
 
 /**
- * Result of [WebAgentBinding.processUserBehavior]. The recommendation lists are fixed strings
- * chosen by simple thresholds ([uiOptimizations] is always the same list) and are empty on failure.
+ * Result of [WebAgentBinding.processUserBehavior]; both lists are empty on failure.
+ *
+ * The submitted tensor's modality is the share of distinct action kinds among the actions, context
+ * the engagement score, depth the action count / 20 plus 0.3 for sessions over five minutes and
+ * 0.2 for more than ten page views, and salience 0.9 for a conversion, 0.8 for engagement over 0.8,
+ * 0.7 for a bounce rate under 0.3, else 0.5 (all floored at 0.1).
+ *
+ * Each recommendation carries the value behind it. [personalizedRecommendations]:
+ * `ShowAdvancedFeatures` (engagement over 0.8), `ShowOnboarding` (bounce rate over 0.7),
+ * `RecommendRelatedContent` (conversion), `PersonalizeNavigation` (more than ten page views) and
+ * `PrioritiseAction` for the most frequent action when it occurs more than once. [uiOptimizations]:
+ * `ContextualHelp` (no actions), `SimplifyLandingPage` (at most one page view in under 30 s),
+ * `ImproveScannability` (over 120 s per page), `SurfaceContentHigher` (more than half the actions
+ * are scrolls) and `SmartPreloading` (more than five page views).
  */
 data class UserBehaviorResponse(
     val processed: Boolean,
@@ -632,8 +695,18 @@ data class UserBehaviorResponse(
 )
 
 /**
- * Result of [WebAgentBinding.handleMediaCapture]. [processingRecommendations] is a fixed list per
- * media type, not derived from the media data, and is empty on failure.
+ * Result of [WebAgentBinding.handleMediaCapture]; [processingRecommendations] is empty on failure.
+ *
+ * The submitted tensor's modality is 1.0 when the requested track was delivered
+ * ([WebMediaType.trackField] true) and 0.1 otherwise, depth the number of media data values on a
+ * log scale (100 give 1.0), context the share of [WebMediaType.expectedFields] present, and
+ * salience the captured data rate relative to 1920x1080 at 30 fps or 48 kHz stereo (0.1 when the
+ * settings are missing).
+ *
+ * [processingRecommendations] is just `RequestPermission` when the track is missing; otherwise it
+ * reports the measured settings: `IncreaseResolution` below 640x480 or `VisualAnalysisReady`,
+ * `IncreaseFrameRate` under 15 fps, `IncreaseSampleRate` under 16 kHz or `SpeechRecognitionReady`,
+ * and `ReportMediaSettings` naming any expected fields that are missing.
  */
 data class MediaCaptureResponse(
     val processed: Boolean,
