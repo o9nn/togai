@@ -656,18 +656,20 @@ class IntegrationVerificationSystem(
         return (apiScore + embodimentScore + performanceScore + healthScore) / 4f
     }
     
-    private fun calculateEmbodimentScore(results: EmbodimentTestResults): Float {
-        val unityScore = if (results.unityResults.connectionTest) 0.33f else 0f +
-                        if (results.unityResults.dataExchangeTest) 0.33f else 0f +
-                        if (results.unityResults.eventHandlingTest) 0.34f else 0f
+    // Each binding scores the share of its three tests that passed (parenthesised: an unbracketed
+    // `if ... else 0f + ...` would only add the later tests when the first one failed)
+    internal fun calculateEmbodimentScore(results: EmbodimentTestResults): Float {
+        val unityScore = (if (results.unityResults.connectionTest) 0.33f else 0f) +
+            (if (results.unityResults.dataExchangeTest) 0.33f else 0f) +
+            (if (results.unityResults.eventHandlingTest) 0.34f else 0f)
         
-        val rosScore = if (results.rosResults.connectionTest) 0.33f else 0f +
-                      if (results.rosResults.dataExchangeTest) 0.33f else 0f +
-                      if (results.rosResults.eventHandlingTest) 0.34f else 0f
+        val rosScore = (if (results.rosResults.connectionTest) 0.33f else 0f) +
+            (if (results.rosResults.dataExchangeTest) 0.33f else 0f) +
+            (if (results.rosResults.eventHandlingTest) 0.34f else 0f)
         
-        val webScore = if (results.webAgentResults.connectionTest) 0.33f else 0f +
-                      if (results.webAgentResults.dataExchangeTest) 0.33f else 0f +
-                      if (results.webAgentResults.eventHandlingTest) 0.34f else 0f
+        val webScore = (if (results.webAgentResults.connectionTest) 0.33f else 0f) +
+            (if (results.webAgentResults.dataExchangeTest) 0.33f else 0f) +
+            (if (results.webAgentResults.eventHandlingTest) 0.34f else 0f)
         
         val crossPlatformScore = if (results.crossPlatformIntegration) 1f else 0f
         

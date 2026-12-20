@@ -64,4 +64,27 @@ class IntegrationVerificationSystemTest {
         assertFalse(PerformanceMetric("throughput", 50.0, "ops/s", 100.0, ThresholdDirection.HIGHER_IS_BETTER).isHealthy)
         assertFalse(PerformanceMetric("edge", 100.0, "ms", 100.0, ThresholdDirection.LOWER_IS_BETTER).isHealthy)
     }
+
+    @Test
+    fun `embodiment score gives full marks only when every binding test passes`() {
+        fun binding(name: String, pass: Boolean) =
+            EmbodimentBindingTestResult(name, pass, pass, pass)
+
+        val allPass = EmbodimentTestResults(
+            binding("unity", true), binding("ros", true), binding("web", true), true
+        )
+        assertEquals(1.0f, system.calculateEmbodimentScore(allPass), 1e-4f)
+
+        val allFail = EmbodimentTestResults(
+            binding("unity", false), binding("ros", false), binding("web", false), false
+        )
+        assertEquals(0.0f, system.calculateEmbodimentScore(allFail), 1e-4f)
+
+        // Only Unity's later two tests pass: 0.67 of one binding out of four components.
+        val partial = EmbodimentTestResults(
+            EmbodimentBindingTestResult("unity", false, true, true),
+            binding("ros", false), binding("web", false), false
+        )
+        assertEquals(0.67f / 4f, system.calculateEmbodimentScore(partial), 1e-4f)
+    }
 }
