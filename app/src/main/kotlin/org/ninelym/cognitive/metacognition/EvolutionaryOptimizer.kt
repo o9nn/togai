@@ -517,6 +517,7 @@ class EvolutionaryOptimizer(
 }
 
 // Data classes for evolutionary optimization
+/** One candidate in the [EvolutionaryOptimizer] population, bundling a randomly generated parameter set for each of the four optimization areas. */
 data class OptimizationIndividual(
     val id: String,
     val attentionOptimization: AttentionOptimization,
@@ -525,6 +526,7 @@ data class OptimizationIndividual(
     val processingOptimization: ProcessingOptimization
 )
 
+/** Attention parameters for an [OptimizationIndividual]; used only to estimate fitness and to build a description string, not applied to the ECAN kernel. */
 data class AttentionOptimization(
     val focusThreshold: Float,
     val spreadingDecay: Float,
@@ -532,6 +534,7 @@ data class AttentionOptimization(
     val consolidationFactor: Float
 )
 
+/** Rule parameters for an [OptimizationIndividual]; they do not feed into the fitness estimate and are only echoed in a description string. */
 data class RuleOptimization(
     val pruningThreshold: Float,
     val reinforcementFactor: Float,
@@ -539,6 +542,7 @@ data class RuleOptimization(
     val learningRate: Float
 )
 
+/** Structure parameters for an [OptimizationIndividual]; [compressionRatio] and [linkPruningFactor] lower the estimated complexity, while the other fields are not used in scoring. */
 data class StructureOptimization(
     val compressionRatio: Float,
     val clusteringThreshold: Float,
@@ -546,6 +550,7 @@ data class StructureOptimization(
     val reorganizationStrategy: ReorganizationStrategy
 )
 
+/** Processing parameters for an [OptimizationIndividual]; batch size, parallelization and caching strategy raise the estimated processing efficiency by fixed amounts. */
 data class ProcessingOptimization(
     val batchSize: Int,
     val parallelization: Boolean,
@@ -553,6 +558,7 @@ data class ProcessingOptimization(
     val priorityWeighting: Float
 )
 
+/** Snapshot of system-level metrics used as the baseline and estimated outcome when scoring an [OptimizationIndividual]. */
 data class SystemMetrics(
     val attentionCoherence: Float,
     val processingEfficiency: Float,
@@ -560,6 +566,7 @@ data class SystemMetrics(
     val systemStability: Float
 )
 
+/** Summary of one [EvolutionaryOptimizer.evolveSystem] run: generation number, population size, best and mean fitness, applied optimizations and elapsed time in milliseconds. */
 data class EvolutionResult(
     val generation: Int,
     val populationSize: Int,
@@ -569,6 +576,7 @@ data class EvolutionResult(
     val executionTime: Long
 )
 
+/** Record of one generation kept in the optimizer's history: its population, fitness scores, top-ranked individual and [EvolutionResult]. */
 data class EvolutionGeneration(
     val generation: Int,
     val population: List<OptimizationIndividual>,
@@ -577,18 +585,21 @@ data class EvolutionGeneration(
     val result: EvolutionResult
 )
 
+/** An optimization reported as applied for an elite individual; [improvement] is a fixed constant per [OptimizationType], not a measured change. */
 data class AppliedOptimization(
     val type: OptimizationType,
     val description: String,
     val improvement: Float
 )
 
+/** Result returned by the optimizer's apply step; the current implementation always reports success with a fixed improvement and does not modify the system. */
 data class OptimizationResult(
     val successful: Boolean,
     val description: String,
     val improvement: Float
 )
 
+/** Aggregate statistics over the optimizer's history; [convergenceRate] is the non-negative change in best fitness over the last three generations. */
 data class EvolutionStats(
     val totalGenerations: Int,
     val bestOverallFitness: Float,
@@ -597,22 +608,27 @@ data class EvolutionStats(
     val totalOptimizationsApplied: Int
 )
 
+/** Attention allocation strategy candidates; each value adds a fixed amount to the estimated attention improvement. */
 enum class AttentionAllocationStrategy {
     UNIFORM, PRIORITY_BASED, CLUSTER_FOCUSED, ADAPTIVE
 }
 
+/** Rule conflict resolution strategy candidates; chosen at random but not used anywhere in fitness scoring. */
 enum class ConflictResolutionStrategy {
     HIGHEST_CONFIDENCE, MOST_RECENT, WEIGHTED_AVERAGE, VOTING
 }
 
+/** Structural reorganization strategy candidates; chosen at random but not used anywhere in fitness scoring. */
 enum class ReorganizationStrategy {
     HIERARCHICAL, MODULAR, FLAT, DYNAMIC
 }
 
+/** Caching strategy candidates; each value adds a fixed amount to the estimated processing improvement. */
 enum class CachingStrategy {
     AGGRESSIVE, MODERATE, MINIMAL
 }
 
+/** Area an [AppliedOptimization] belongs to. */
 enum class OptimizationType {
     ATTENTION, RULES, STRUCTURE, PROCESSING
 }

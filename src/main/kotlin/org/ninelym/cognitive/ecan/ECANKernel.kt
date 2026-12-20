@@ -247,10 +247,12 @@ class ECANKernel(
 private class ResourceBank {
     private var balance: Float = 100.0f // Initial resource pool
     
+    /** Adds [amount] to the balance. */
     fun addFunds(amount: Float) {
         balance += amount
     }
     
+    /** Subtracts [amount] if the balance covers it; returns false and leaves the balance unchanged otherwise. */
     fun withdrawFunds(amount: Float): Boolean {
         return if (balance >= amount) {
             balance -= amount
@@ -258,6 +260,7 @@ private class ResourceBank {
         } else false
     }
     
+    /** Current balance; starts at 100. */
     fun getBalance(): Float = balance
 }
 

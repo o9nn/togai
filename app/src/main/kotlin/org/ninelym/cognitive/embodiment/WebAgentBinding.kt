@@ -485,6 +485,10 @@ data class WebConnection(
     val jsSDK: String
 )
 
+/**
+ * Mesh-side path strings for a connected web client, each of the form `/web/<agentId>/<kind>`;
+ * built by [WebAgentBinding.connectWebClient] and not served by this class.
+ */
 data class WebEndpoints(
     val dom: String,
     val events: String,
@@ -493,6 +497,11 @@ data class WebEndpoints(
     val notifications: String
 )
 
+/**
+ * Local record of a web client registered through [WebAgentBinding.connectWebClient]. [domElements]
+ * is updated on successful DOM interactions; [eventListeners] starts empty and nothing in the
+ * binding fills it.
+ */
 data class WebAgent(
     val agentId: String,
     val clientId: String,
@@ -504,6 +513,10 @@ data class WebAgent(
     var lastActivity: Long
 )
 
+/**
+ * Connection record type for the binding's `activeConnections` map; nothing in [WebAgentBinding]
+ * currently creates one.
+ */
 data class WebSocketConnection(
     val agentId: String,
     val connectionId: String,
@@ -511,6 +524,11 @@ data class WebSocketConnection(
     var lastPing: Long
 )
 
+/**
+ * A DOM event reported by a web client and submitted as sensor data by
+ * [WebAgentBinding.handleDOMInteraction]; `tagName` and `className` are read from [elementData]
+ * when present.
+ */
 data class DOMInteraction(
     val type: DOMInteractionType,
     val elementId: String,
@@ -518,6 +536,10 @@ data class DOMInteraction(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+/**
+ * Per-element interaction count and last-interaction time that
+ * [WebAgentBinding.handleDOMInteraction] keeps in [WebAgent.domElements].
+ */
 data class DOMElement(
     val id: String,
     val tagName: String,
@@ -526,6 +548,10 @@ data class DOMElement(
     var interactionCount: Int
 )
 
+/**
+ * Kinds of DOM event; [WebAgentBinding.handleDOMInteraction] maps each to fixed modality and
+ * salience values.
+ */
 enum class DOMInteractionType {
     CLICK,
     INPUT,
@@ -535,6 +561,10 @@ enum class DOMInteractionType {
     FORM_SUBMIT
 }
 
+/**
+ * Category of a [WebActionRecommendation]; [WebAgentBinding.getWebActionRecommendations] only
+ * produces DOM_UPDATE and NOTIFICATION.
+ */
 enum class WebActionType {
     DOM_UPDATE,
     NOTIFICATION,
@@ -543,12 +573,20 @@ enum class WebActionType {
     MEDIA_CONTROL
 }
 
+/**
+ * Media sources accepted by [WebAgentBinding.handleMediaCapture], which picks fixed tensor values
+ * and a fixed recommendation list per type.
+ */
 enum class WebMediaType {
     CAMERA,
     MICROPHONE,
     SCREEN
 }
 
+/**
+ * Session analytics reported by a web client to [WebAgentBinding.processUserBehavior], which
+ * derives tensor depth and salience from these fields with fixed thresholds.
+ */
 data class UserBehaviorData(
     val actions: List<String>,
     val sessionDuration: Long,
@@ -558,6 +596,10 @@ data class UserBehaviorData(
     val conversionEvent: Boolean
 )
 
+/**
+ * A mesh action mapped to a target element and method name by
+ * [WebAgentBinding.getWebActionRecommendations]; [data] is the mesh action's parameter map.
+ */
 data class WebActionRecommendation(
     val actionType: WebActionType,
     val element: String,
@@ -567,6 +609,10 @@ data class WebActionRecommendation(
     val description: String
 )
 
+/**
+ * Result of [WebAgentBinding.handleDOMInteraction]. [recommendedActions] is a fixed list per
+ * interaction type plus up to three mesh recommendations, and is empty on failure.
+ */
 data class DOMInteractionResponse(
     val success: Boolean,
     val message: String,
@@ -574,6 +620,10 @@ data class DOMInteractionResponse(
     val recommendedActions: List<String>
 )
 
+/**
+ * Result of [WebAgentBinding.processUserBehavior]. The recommendation lists are fixed strings
+ * chosen by simple thresholds ([uiOptimizations] is always the same list) and are empty on failure.
+ */
 data class UserBehaviorResponse(
     val processed: Boolean,
     val behaviorAnalysis: org.ninelym.cognitive.api.CognitiveProcessingResponse?,
@@ -581,6 +631,10 @@ data class UserBehaviorResponse(
     val uiOptimizations: List<String>
 )
 
+/**
+ * Result of [WebAgentBinding.handleMediaCapture]. [processingRecommendations] is a fixed list per
+ * media type, not derived from the media data, and is empty on failure.
+ */
 data class MediaCaptureResponse(
     val processed: Boolean,
     val mediaType: WebMediaType,

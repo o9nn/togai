@@ -103,6 +103,7 @@ class SystemHealthMetrics {
     private var healthTrend = 0.0f
     private var criticalAlerts = mutableListOf<HealthAlert>()
     
+    /** One entry in the health history, copied from a [UnifiedCognitiveState]; [phaseHealthBreakdown] holds the health of five phases keyed by name. */
     data class HealthSnapshot(
         val timestamp: Long,
         val overallHealth: Float,
@@ -111,6 +112,7 @@ class SystemHealthMetrics {
         val phaseHealthBreakdown: Map<String, Float>
     )
     
+    /** An alert raised by [updateMetrics] when a state value falls below a fixed threshold; [recommendedAction] is fixed advisory text. */
     data class HealthAlert(
         val timestamp: Long,
         val severity: AlertSeverity,
@@ -119,10 +121,12 @@ class SystemHealthMetrics {
         val recommendedAction: String
     )
     
+    /** Severity of a [HealthAlert]; [LOW] is defined but not raised by the current threshold checks. */
     enum class AlertSeverity {
         LOW, MEDIUM, HIGH, CRITICAL
     }
     
+    /** Records a [HealthSnapshot] of [state] (keeping the last 200), sets the current health and trend (change since the previous update), and adds alerts for any values below their thresholds. */
     fun updateMetrics(state: UnifiedCognitiveState) {
         val snapshot = HealthSnapshot(
             timestamp = state.timestamp,
@@ -203,11 +207,16 @@ class SystemHealthMetrics {
         }
     }
     
+    /** Overall health from the most recent [updateMetrics] call, or 0.5 before the first update. */
     fun getCurrentHealth(): Float = currentHealth
+    /** Difference between the latest overall health and the one before it. */
     fun getHealthTrend(): Float = healthTrend
+    /** Copy of the recorded health snapshots, oldest first, capped at 200. */
     fun getHealthHistory(): List<HealthSnapshot> = healthHistory.toList()
+    /** Copy of the alerts raised so far, oldest first; once there are more than 50, only one is dropped per update. */
     fun getCriticalAlerts(): List<HealthAlert> = criticalAlerts.toList()
     
+    /** Builds a [HealthSummary] with the current health and trend, the last 10 alerts, the 24-hour average, a variance-based stability score and threshold-based recommendations. */
     fun generateHealthSummary(): HealthSummary {
         return HealthSummary(
             currentHealth = currentHealth,
@@ -311,6 +320,7 @@ data class ConsistencyIssue(
     val recommendedFix: String
 )
 
+/** Severity of a [ConsistencyIssue]. */
 enum class IssueSeverity {
     LOW, MEDIUM, HIGH, CRITICAL
 }
@@ -331,6 +341,7 @@ data class Phase6TensorSignature(
         return CognitiveTensor(functions, tests, docs, synthesis, autonomy.coerceIn(0f, 1f))
     }
     
+    /** True when all four components are within 0..1. */
     fun isValid(): Boolean {
         return functions >= 0.0f && functions <= 1.0f &&
                tests >= 0.0f && tests <= 1.0f &&

@@ -18,6 +18,7 @@ value class AtomId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [AtomId]. */
     companion object {
         fun generate(prefix: String = "atom"): AtomId {
             return AtomId("${prefix}_${System.currentTimeMillis()}_${(0..9999).random()}")
@@ -36,6 +37,7 @@ value class TaskId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [TaskId]. */
     companion object {
         fun generate(): TaskId {
             return TaskId("task_${System.currentTimeMillis()}_${(0..9999).random()}")
@@ -54,6 +56,7 @@ value class LinkId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [LinkId]. */
     companion object {
         fun generate(linkType: String = "link"): LinkId {
             return LinkId("${linkType}_${System.currentTimeMillis()}_${(0..9999).random()}")
@@ -72,6 +75,7 @@ value class AgentId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [AgentId]. */
     companion object {
         fun generate(agentName: String): AgentId {
             return AgentId("agent_${agentName}_${System.currentTimeMillis()}")
@@ -90,6 +94,7 @@ value class SessionId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [SessionId]. */
     companion object {
         fun generate(): SessionId {
             return SessionId("session_${System.currentTimeMillis()}_${(0..9999).random()}")
@@ -108,6 +113,7 @@ value class ClusterId(val value: String) {
     
     override fun toString(): String = value
     
+    /** Factory for [ClusterId]. */
     companion object {
         fun generate(baseAtomId: String): ClusterId {
             return ClusterId("cluster_${baseAtomId}_${System.currentTimeMillis()}")
@@ -119,17 +125,27 @@ value class ClusterId(val value: String) {
  * Result type for operations that can succeed or fail
  */
 sealed interface OperationResult<out T> {
+    /** Successful result carrying [value]. */
     data class Success<T>(val value: T) : OperationResult<T>
+    /** Failed result carrying an [OperationError]. */
     data class Failure(val error: OperationError) : OperationResult<Nothing>
     
+    /** True if this is a [Success]. */
     fun isSuccess(): Boolean = this is Success
+    /** True if this is a [Failure]. */
     fun isFailure(): Boolean = this is Failure
     
+    /** Returns the success value, or null on failure. */
     fun getOrNull(): T? = when (this) {
         is Success -> value
         is Failure -> null
     }
     
+    /**
+     * Returns the success value.
+     *
+     * @throws OperationException wrapping the error on failure.
+     */
     fun getOrThrow(): T = when (this) {
         is Success -> value
         is Failure -> throw OperationException(error)
@@ -141,16 +157,19 @@ sealed interface OperationResult<out T> {
 // since inlining requires the exact body to be known at the call site.
 // Call-site syntax (e.g. `result.map { ... }`) is unaffected by this move.
 
+/** Transforms the success value with [transform]; a failure is returned unchanged. */
 inline fun <T, R> OperationResult<T>.map(transform: (T) -> R): OperationResult<R> = when (this) {
     is OperationResult.Success -> OperationResult.Success(transform(value))
     is OperationResult.Failure -> this
 }
 
+/** Runs [action] with the value if this is a success, then returns this result. */
 inline fun <T> OperationResult<T>.onSuccess(action: (T) -> Unit): OperationResult<T> {
     if (this is OperationResult.Success) action(value)
     return this
 }
 
+/** Runs [action] with the error if this is a failure, then returns this result. */
 inline fun <T> OperationResult<T>.onFailure(action: (OperationError) -> Unit): OperationResult<T> {
     if (this is OperationResult.Failure) action(error)
     return this
@@ -214,8 +233,12 @@ class OperationException(val error: OperationError) : Exception(error.message, e
  */
 fun <T> T.asSuccess(): OperationResult<T> = OperationResult.Success(this)
 
+/** Wraps this error in an [OperationResult.Failure]. */
 fun OperationError.asFailure(): OperationResult<Nothing> = OperationResult.Failure(this)
 
+/**
+ * Converts a Kotlin [Result]; any exception becomes an [ErrorCode.INTERNAL_ERROR] failure with the exception as its cause.
+ */
 fun <T> Result<T>.toOperationResult(): OperationResult<T> = fold(
     onSuccess = { it.asSuccess() },
     onFailure = { 

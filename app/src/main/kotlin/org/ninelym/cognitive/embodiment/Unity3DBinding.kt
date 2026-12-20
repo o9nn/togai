@@ -239,6 +239,10 @@ data class Unity3DConnection(
     val unitySpecificEndpoints: Unity3DEndpoints
 )
 
+/**
+ * Mesh-side path strings for a connected Unity client, each of the form `/unity/<agentId>/<kind>`;
+ * built by [Unity3DBinding.connectUnityClient] and not served by this class.
+ */
 data class Unity3DEndpoints(
     val gameObjects: String,
     val transforms: String,
@@ -247,6 +251,10 @@ data class Unity3DEndpoints(
     val events: String
 )
 
+/**
+ * Local record of a Unity client registered through [Unity3DBinding.connectUnityClient];
+ * [gameObjects] is filled by successful [Unity3DBinding.updateGameObjectTransform] calls.
+ */
 data class UnityAgent(
     val agentId: String,
     val clientName: String,
@@ -255,6 +263,10 @@ data class UnityAgent(
     var isConnected: Boolean
 )
 
+/**
+ * Last transform reported for a game object; [name] is generated as `GameObject_<id>` rather than
+ * taken from Unity.
+ */
 data class UnityGameObject(
     val id: String,
     val name: String,
@@ -262,18 +274,29 @@ data class UnityGameObject(
     val lastUpdate: Long
 )
 
+/**
+ * Position, rotation and scale of a game object as three [Vector3] values; the rotation convention
+ * is not defined in this code.
+ */
 data class UnityTransform(
     val position: Vector3,
     val rotation: Vector3,
     val scale: Vector3
 )
 
+/**
+ * Plain three-component float vector (x, y, z).
+ */
 data class Vector3(
     val x: Float,
     val y: Float, 
     val z: Float
 )
 
+/**
+ * Unity event kinds accepted by [Unity3DBinding.handleUnityEvent], which picks fixed tensor values
+ * and a fixed action list per type.
+ */
 enum class UnityEventType {
     COLLISION,
     TRIGGER,
@@ -282,18 +305,32 @@ enum class UnityEventType {
     AUDIO
 }
 
+/**
+ * A mesh action mapped by [Unity3DBinding.getSceneRecommendations], carrying the mesh action's
+ * priority and parameter map.
+ */
 sealed class UnityAction(val priority: Float, val parameters: Map<String, String>) {
+    /**
+     * Produced for the mesh action id `unity-move`.
+     */
     class MoveGameObject(
         priority: Float,
         parameters: Map<String, String>
     ) : UnityAction(priority, parameters)
     
+    /**
+     * Produced for the mesh action id `unity-animate`.
+     */
     class TriggerAnimation(
         priority: Float,
         parameters: Map<String, String>
     ) : UnityAction(priority, parameters)
 }
 
+/**
+ * Result of [Unity3DBinding.handleUnityEvent]. [suggestedActions] is a fixed list per event type,
+ * not derived from the event data, and is empty on failure.
+ */
 data class UnityEventResponse(
     val processed: Boolean,
     val cognitiveRecommendations: List<String>,

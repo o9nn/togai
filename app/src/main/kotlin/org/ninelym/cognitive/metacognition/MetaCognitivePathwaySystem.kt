@@ -733,6 +733,7 @@ class MetaCognitivePathwaySystem(
         )
     }
     
+    /** Returns the most recent [IntrospectionResult] recorded by [performIntrospection], or null if none has run yet. */
     fun getLatestIntrospection(): IntrospectionResult? = introspectionHistory.lastOrNull()
 
     private fun calculateSelfAwarenessLevel(): Float {
@@ -754,6 +755,7 @@ class MetaCognitivePathwaySystem(
 }
 
 // Data classes for meta-cognitive analysis
+/** Result of one [MetaCognitivePathwaySystem.performIntrospection] call: the computed structure, attention and efficiency scores, extracted rule count, the four meta-atoms added to the hypergraph, and threshold-based text insights. */
 data class IntrospectionResult(
     val timestamp: Long,
     val hypergraphComplexity: Float,
@@ -764,6 +766,7 @@ data class IntrospectionResult(
     val insights: List<String>
 )
 
+/** Hypergraph structure figures computed during introspection, including connectivity, k-means cluster count and a derived complexity score. */
 data class StructureAnalysis(
     val totalAtoms: Int,
     val totalLinks: Int,
@@ -773,6 +776,7 @@ data class StructureAnalysis(
     val complexity: Float
 )
 
+/** Attention distribution figures computed during introspection; [coherence] is simply one minus the attention variance, clamped at zero. */
 data class AttentionAnalysis(
     val meanAttention: Float,
     val attentionVariance: Float,
@@ -781,6 +785,7 @@ data class AttentionAnalysis(
     val coherence: Float
 )
 
+/** Processing efficiency figures derived from timing a few of the system's own read operations (stats, atom scan, tensor validation) during introspection. */
 data class EfficiencyAnalysis(
     val averageProcessingTime: Float,
     val successRate: Float,
@@ -789,6 +794,7 @@ data class EfficiencyAnalysis(
     val efficiency: Float
 )
 
+/** A heuristic rule extracted during introspection; [condition] and [action] are descriptive strings that nothing executes. */
 data class CognitiveRule(
     val id: String,
     val type: CognitiveRuleType,
@@ -798,6 +804,7 @@ data class CognitiveRule(
     val usage: Int
 )
 
+/** Category of a [CognitiveRule]; [OPTIMIZATION] is defined but not produced by the current rule extraction. */
 enum class CognitiveRuleType {
     PATTERN_RECOGNITION,
     ATTENTION_ALLOCATION,
@@ -805,11 +812,13 @@ enum class CognitiveRuleType {
     OPTIMIZATION
 }
 
+/** A group of atoms from k-means clustering on their tensors, with [centroid] as the mean tensor. */
 data class CognitiveCluster(
     val id: String,
     val atoms: List<Atom>,
     val centroid: CognitiveTensor
 ) {
+    /** One minus the mean Euclidean distance of the atoms' tensors from [centroid] divided by 3, clamped at zero; 1.0 for fewer than two atoms. */
     val cohesion: Float
         get() = calculateCohesion()
     
@@ -836,6 +845,7 @@ data class CognitiveCluster(
     }
 }
 
+/** A pair of connected atoms whose attention values differ by more than 0.1; [strength] is the absolute difference. */
 data class AttentionFlowPattern(
     val source: String,
     val target: String,
@@ -843,6 +853,7 @@ data class AttentionFlowPattern(
     var frequency: Int
 )
 
+/** A recurring atom-type sequence or tensor cluster found among high-attention atoms, used to derive pattern-recognition [CognitiveRule]s. */
 data class AtomPattern(
     val id: String,
     val condition: String,
@@ -851,6 +862,7 @@ data class AtomPattern(
     val usage: Int
 )
 
+/** One timed internal operation: its name, elapsed time in milliseconds, success flag and completion timestamp. */
 data class ProcessingOperation(
     val operation: String,
     val processingTime: Long,
@@ -858,12 +870,14 @@ data class ProcessingOperation(
     val timestamp: Long
 )
 
+/** A tracked trend ("increasing", "decreasing" or "stable") for one introspection metric, compared over the last three introspections. */
 data class SelfObservationPattern(
     val type: String,
     var currentTrend: String,
     var observationCount: Int = 1,
     var lastUpdated: Long = System.currentTimeMillis()
 ) {
+    /** Replaces [currentTrend] with [newTrend], increments [observationCount] and sets [lastUpdated] to the current time. */
     fun update(newTrend: String) {
         currentTrend = newTrend
         observationCount++
@@ -871,6 +885,7 @@ data class SelfObservationPattern(
     }
 }
 
+/** Summary returned by [MetaCognitivePathwaySystem.getMetaCognitiveInsights]; [systemSelfAwareness] is a count-based ratio of history, rules and patterns, and [metacognitiveHealth] is the mean of the latest introspection's three scores (0.5 if none). */
 data class MetaCognitiveInsights(
     val totalIntrospections: Int,
     val cognitiveRuleCount: Int,

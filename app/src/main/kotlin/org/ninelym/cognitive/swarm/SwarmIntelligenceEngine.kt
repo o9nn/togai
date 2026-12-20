@@ -804,12 +804,22 @@ class Graph(
     val size: Int,
     private val adjacency: Array<FloatArray>
 ) {
+    /**
+     * Returns the raw adjacency-matrix entry for the edge [from] -> [to].
+     */
     fun getWeight(from: Int, to: Int): Float = adjacency[from][to]
 
+    /**
+     * Returns the nodes reachable from [node] through an edge with positive weight, excluding
+     * [node] itself.
+     */
     fun getNeighbors(node: Int): List<Int> {
         return adjacency[node].indices.filter { adjacency[node][it] > 0 && it != node }
     }
 
+    /**
+     * Factory functions for [Graph].
+     */
     companion object {
         fun fromAdjacencyMatrix(matrix: Array<FloatArray>): Graph {
             return Graph(matrix.size, matrix)
@@ -833,11 +843,20 @@ class PheromoneMatrix(
 ) {
     private val matrix = Array(size) { FloatArray(size) { initialValue } }
 
+    /**
+     * Returns the pheromone level on edge [i] -> [j].
+     */
     fun get(i: Int, j: Int): Float = matrix[i][j]
 
+    /**
+     * Sets the pheromone level on edge [i] -> [j], clamped to at least 0.001.
+     */
     fun set(i: Int, j: Int, value: Float) {
         matrix[i][j] = value.coerceAtLeast(0.001f) // Minimum pheromone level
     }
 
+    /**
+     * Returns a copy of the pheromone levels on all edges leaving node [i].
+     */
     fun getRow(i: Int): FloatArray = matrix[i].copyOf()
 }

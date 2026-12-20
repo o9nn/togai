@@ -25,6 +25,7 @@ data class CognitiveTensor(
     val confidence: Float = 0.5f,
     val complexity: Float = 0.5f
 ) {
+    /** Dimension count and factory functions for [CognitiveTensor]. */
     companion object {
         const val TENSOR_DIMENSIONS = 9
         
@@ -51,8 +52,10 @@ data class CognitiveTensor(
         }
     }
     
+    /** Returns all nine components in declaration order. */
     fun toArray(): FloatArray = floatArrayOf(modality, depth, context, salience, autonomyIndex, valence, arousal, confidence, complexity)
     
+    /** Returns only the first five components (modality, depth, context, salience, autonomyIndex). */
     fun to5DArray(): FloatArray = floatArrayOf(modality, depth, context, salience, autonomyIndex)
     
     /**

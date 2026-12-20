@@ -414,6 +414,10 @@ data class ROSConnection(
     val rosSpecificEndpoints: ROSEndpoints
 )
 
+/**
+ * Mesh-side path strings for a connected ROS node, each of the form `/ros/<agentId>/<kind>`; built
+ * by [ROSBinding.connectROSNode] and not served by this class.
+ */
 data class ROSEndpoints(
     val topics: String,
     val services: String,
@@ -422,6 +426,11 @@ data class ROSEndpoints(
     val diagnostics: String
 )
 
+/**
+ * Local record of a ROS node registered through [ROSBinding.connectROSNode]. [topics] and
+ * [services] start empty and nothing in [ROSBinding] fills them; [lastHeartbeat] is refreshed on
+ * each successful publish.
+ */
 data class ROSAgent(
     val agentId: String,
     val nodeName: String,
@@ -433,6 +442,10 @@ data class ROSAgent(
     var lastHeartbeat: Long
 )
 
+/**
+ * Per-topic publish counter kept by [ROSBinding.publishToTopic] after each successful mesh
+ * submission; [isActive] is always set to true.
+ */
 data class ROSTopicStream(
     val agentId: String,
     val topicName: String,
@@ -442,23 +455,38 @@ data class ROSTopicStream(
     var isActive: Boolean
 )
 
+/**
+ * Topic name, message type and field map that [ROSBinding.publishToTopic] submits to the mesh as
+ * sensor data.
+ */
 data class ROSMessage(
     val topicName: String,
     val messageType: String,
     val data: Map<String, Any>
 )
 
+/**
+ * Robot pose as a [ROSPoint] position and [ROSQuaternion] orientation, passed to
+ * [ROSBinding.updateRobotPose].
+ */
 data class ROSPose(
     val position: ROSPoint,
     val orientation: ROSQuaternion
 )
 
+/**
+ * Three-component position (x, y, z) used in [ROSPose].
+ */
 data class ROSPoint(
     val x: Float,
     val y: Float,
     val z: Float
 )
 
+/**
+ * Orientation quaternion (x, y, z, w) used in [ROSPose]; components are stored as given, not
+ * normalised.
+ */
 data class ROSQuaternion(
     val x: Float,
     val y: Float,
@@ -466,12 +494,20 @@ data class ROSQuaternion(
     val w: Float
 )
 
+/**
+ * Pose plus frame ids that [ROSBinding.updateRobotPose] submits to the mesh; the defaults there are
+ * `base_link` for [frameId] and `odom` for [childFrameId].
+ */
 data class ROSOdometry(
     val pose: ROSPose,
     val frameId: String,
     val childFrameId: String
 )
 
+/**
+ * Sensor kinds accepted by [ROSBinding.processSensorData], which picks fixed tensor values and
+ * fixed recommendation lists per type.
+ */
 enum class ROSSensorType {
     LASER_SCAN,
     CAMERA_IMAGE,
@@ -481,6 +517,10 @@ enum class ROSSensorType {
     SONAR
 }
 
+/**
+ * Category of a [ROSActionRecommendation]; [ROSBinding.getROSActionRecommendations] only produces
+ * NAVIGATION and COMMUNICATION.
+ */
 enum class ROSActionType {
     NAVIGATION,
     MANIPULATION,
@@ -489,6 +529,11 @@ enum class ROSActionType {
     CONTROL
 }
 
+/**
+ * A mesh action mapped onto a ROS topic and message type by
+ * [ROSBinding.getROSActionRecommendations]; [parameters] become the `msg` fields that
+ * [ROSBinding.executeROSAction] publishes over rosbridge.
+ */
 data class ROSActionRecommendation(
     val actionType: ROSActionType,
     val topicName: String,
@@ -498,6 +543,10 @@ data class ROSActionRecommendation(
     val description: String
 )
 
+/**
+ * Result of [ROSBinding.publishToTopic]. [topicId] holds the topic name and [messageId] is the
+ * current time in milliseconds as a string.
+ */
 data class ROSPublishResponse(
     val success: Boolean,
     val message: String,
@@ -506,6 +555,11 @@ data class ROSPublishResponse(
     val messageId: String = ""
 )
 
+/**
+ * Result of [ROSBinding.processSensorData]. The navigation and perception lists are fixed strings
+ * chosen by sensor type, not derived from the sensor values, and are empty when the mesh submission
+ * fails.
+ */
 data class ROSSensorResponse(
     val processed: Boolean,
     val sensorType: ROSSensorType,
@@ -514,6 +568,10 @@ data class ROSSensorResponse(
     val perceptionInsights: List<String>
 )
 
+/**
+ * Outcome of [ROSBinding.executeROSAction]: [success] means the rosbridge advertise and publish
+ * frames were sent, not that the robot acted; [feedback] is a fixed message.
+ */
 data class ROSActionResult(
     val actionType: ROSActionType,
     val success: Boolean,

@@ -150,9 +150,13 @@ class SchemeCognitiveGrammar {
  * Microservice interface for cognitive grammar operations
  */
 interface CognitiveGrammarService {
+    /** Parses the Scheme [expression] into hypergraph atoms. */
     fun parseToAtoms(expression: String): List<Atom>
+    /** Renders [atoms] back into Scheme text. */
     fun atomsToScheme(atoms: List<Atom>): String
+    /** Reduces [expression] to a single atom, or null; [CognitiveGrammarServiceImpl] returns the first parsed atom. */
     fun evaluateExpression(expression: String): Atom?
+    /** Checks [expression]; [CognitiveGrammarServiceImpl] returns true when it parses and every atom has valid truth and attention values. */
     fun validateSyntax(expression: String): Boolean
 }
 

@@ -109,6 +109,7 @@ class AnalogicalReasoningSystem(
         val justification: String
     )
 
+    /** Kind of a [TransferredInference]; STRUCTURAL_COMPLETION is defined but not produced by this class. */
     enum class InferenceType {
         CANDIDATE_INFERENCE,    // Novel prediction
         PROJECTED_ATTRIBUTE,    // Attribute transfer
@@ -123,6 +124,7 @@ class AnalogicalReasoningSystem(
         val retrievalTime: Long
     )
 
+    /** Stored domain scored against a target; [overallScore] is 0.7 × structural plus 0.3 × surface similarity. */
     data class RankedAnalogy(
         val domain: StructuredDomain,
         val surfaceSimilarity: Float,
@@ -765,6 +767,7 @@ class AnalogicalReasoningSystem(
         )
     }
 
+    /** Result of [solveByAnalogy]; when [solutionFound] is false, [mapping] and [sourceAnalogy] are null and [confidence] is 0. */
     data class AnalogicalSolution(
         val problem: String,
         val solutionFound: Boolean,
@@ -813,6 +816,7 @@ class AnalogicalReasoningSystem(
         )
     }
 
+    /** Counts of stored domains, cached mappings, and entities and relations across all stored domains. */
     data class AnalogicalReasoningStats(
         val domainsStored: Int,
         val mappingsCached: Int,

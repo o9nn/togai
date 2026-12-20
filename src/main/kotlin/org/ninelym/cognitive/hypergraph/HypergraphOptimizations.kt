@@ -180,6 +180,7 @@ private data class CachedAtomList(
     val timestamp: Long,
     val ttlMs: Long = 10000 // 10 seconds TTL
 ) {
+    /** True if more than [ttlMs] milliseconds have passed between [timestamp] and [now]. */
     fun isExpired(now: Long = System.currentTimeMillis()): Boolean {
         return (now - timestamp) > ttlMs
     }

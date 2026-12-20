@@ -16,6 +16,7 @@ class GgmlNeuralSymbolicKernel {
     
     private var isInitialized = false
     
+    /** Native library names, tensor dimension indices, and the load-time attempt to load a native ggml library. */
     companion object {
         // Native library names for different ggml backends
         const val GGML_CPU = "ggml-cpu"

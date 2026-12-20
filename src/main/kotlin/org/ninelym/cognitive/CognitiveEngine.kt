@@ -150,6 +150,7 @@ class CognitiveEngine(
         }
     }
 
+    /** Runs one ECAN attention allocation cycle (rent collection, fund distribution and attention spreading) via the engine's [ECANKernel]. */
     fun runAttentionCycle(): org.ninelym.cognitive.ecan.AttentionAllocationResult {
         return ecanKernel.runAttentionCycle()
     }
@@ -239,13 +240,11 @@ class CognitiveEngine(
     }
 
     /**
-     * Convert hypergraph atoms back to Scheme expression
-     */
-    /**
-     * Atoms whose name matches [predicate]
+     * Atoms for which [predicate] returns true
      */
     fun findAtoms(predicate: (Atom) -> Boolean): List<Atom> = hypergraph.getAllAtoms().filter(predicate)
     
+    /** Renders atoms as a Scheme-style expression: all atoms of [atomType] when given, otherwise the first CONCEPT atom repeated once per active tensor above 0.3 (a placeholder lookup, not a real tensor-to-atom mapping). */
     fun generateSchemeExpression(atomType: AtomType? = null): String {
         val atoms = if (atomType != null) {
             hypergraph.getAtomsByType(atomType)
@@ -803,15 +802,18 @@ class CognitiveEngine(
  * Result of processing operations
  */
 sealed class ProcessingResult {
+    /** Successful outcome with a message and any atoms it produced. */
     data class Success(
         val message: String,
         val atoms: List<Atom> = emptyList()
     ) : ProcessingResult()
     
+    /** Failed outcome carrying an error message. */
     data class Failure(
         val error: String
     ) : ProcessingResult()
     
+    /** Factory helpers for [Success] and [Failure]. */
     companion object {
         fun success(message: String, atoms: List<Atom> = emptyList()) = Success(message, atoms)
         fun failure(error: String) = Failure(error)

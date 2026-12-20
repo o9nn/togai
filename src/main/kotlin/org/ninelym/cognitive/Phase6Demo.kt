@@ -18,6 +18,7 @@ class Phase6Demo {
     
     private val cognitiveEngine = CognitiveEngine()
     
+    /** Sets up sample atoms, then runs the testing, documentation, unification and validation-cycle sections and prints the final system state. */
     fun runDemo() {
         println("╔═══════════════════════════════════════════════════════════════╗")
         println("║         Phase 6: Rigorous Testing, Documentation, and        ║")
@@ -257,6 +258,7 @@ class Phase6Demo {
         println("=" .repeat(70))
     }
     
+    /** Holds the [main] entry point, which runs [runDemo] on a new [Phase6Demo]. */
     companion object {
         @JvmStatic
         fun main(args: Array<String>) {

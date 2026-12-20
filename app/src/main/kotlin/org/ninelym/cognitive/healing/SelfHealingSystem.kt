@@ -34,6 +34,10 @@ class SelfHealingSystem(
     private val checkpoints = ConcurrentHashMap<String, SystemCheckpoint>()
 
     private val _alertFlow = MutableSharedFlow<HealthAlert>(replay = 10)
+    /**
+     * Stream of [HealthAlert]s emitted by this system; it replays the last 10 alerts to new
+     * collectors.
+     */
     val alertFlow: Flow<HealthAlert> = _alertFlow.asSharedFlow()
 
     private val mutex = Mutex()
@@ -71,6 +75,10 @@ class SelfHealingSystem(
         var anomalies: Int = 0
     )
 
+    /**
+     * Component status derived from health score thresholds; RECOVERING is set while a recovery is
+     * triggered.
+     */
     enum class HealthStatus {
         HEALTHY,
         DEGRADED,
@@ -136,6 +144,10 @@ class SelfHealingSystem(
         var resolution: String? = null
     )
 
+    /**
+     * Severity of an anomaly or alert; for metric anomalies it is chosen from the value's distance
+     * to the mean in standard deviations.
+     */
     enum class AnomalySeverity {
         LOW,
         MEDIUM,
@@ -157,6 +169,11 @@ class SelfHealingSystem(
         var executionTimeMs: Long = 0
     )
 
+    /**
+     * Kinds of recovery action. Only RESTART_COMPONENT (resets this system's tracked health and
+     * circuit state), ROLLBACK_STATE (restores the checkpoint health score) and GARBAGE_COLLECT
+     * (calls System.gc) do anything; the rest only wait for a fixed delay.
+     */
     enum class RecoveryActionType {
         RESTART_COMPONENT,
         CLEAR_CACHE,
@@ -168,6 +185,9 @@ class SelfHealingSystem(
         REBALANCE_RESOURCES
     }
 
+    /**
+     * Lifecycle state of a [RecoveryAction].
+     */
     enum class RecoveryStatus {
         PENDING,
         IN_PROGRESS,
@@ -225,6 +245,10 @@ class SelfHealingSystem(
         val metadata: Map<String, Any> = emptyMap()
     )
 
+    /**
+     * Reason a [HealthAlert] was emitted; PERFORMANCE_DROP is defined but never emitted by this
+     * class.
+     */
     enum class AlertType {
         ANOMALY_DETECTED,
         HEALTH_DEGRADED,
@@ -832,6 +856,10 @@ class SelfHealingSystem(
         )
     }
 
+    /**
+     * Snapshot returned by [getSystemHealth]: mean component health score, worst component status,
+     * status counts, anomalies in the last hour, open circuits and in-progress recoveries.
+     */
     data class SystemHealthReport(
         val overallScore: Float,
         val overallStatus: HealthStatus,

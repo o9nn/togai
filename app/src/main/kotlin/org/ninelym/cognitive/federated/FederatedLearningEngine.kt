@@ -112,6 +112,7 @@ class FederatedLearningEngine(
         var status: RoundStatus = RoundStatus.IN_PROGRESS
     )
 
+    /** Lifecycle state of a training round; the engine sets IN_PROGRESS, AGGREGATING and COMPLETED, but never FAILED. */
     enum class RoundStatus {
         IN_PROGRESS,
         AGGREGATING,
@@ -406,6 +407,7 @@ class FederatedLearningEngine(
         return AggregatedResult(aggregatedGradients, totalLoss)
     }
 
+    /** Gradients and loss averaged over participant updates, weighted by each update's dataset size. */
     data class AggregatedResult(
         val gradients: FloatArray,
         val averageLoss: Float
@@ -631,6 +633,7 @@ class FederatedLearningEngine(
         )
     }
 
+    /** Snapshot returned by [getTrainingStats]; [averageLoss] covers only the last 10 rounds. */
     data class TrainingStats(
         val totalRounds: Int,
         val activeParticipants: Int,
@@ -656,6 +659,7 @@ class FederatedLearningEngine(
         )
     }
 
+    /** Copy of the global weights plus version, round and participant counts; [finalLoss] is Float.MAX_VALUE when no round has run. */
     data class ExportedModel(
         val weights: FloatArray,
         val version: Int,

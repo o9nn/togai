@@ -413,6 +413,7 @@ data class SystemVerificationReport(
     val issues: List<String>,
     val timestamp: Long
 ) {
+    /** Fraction of components that passed ([validComponents] / [totalComponents]), or 0 when there are none. */
     val healthPercentage: Float
         get() = if (totalComponents > 0) validComponents.toFloat() / totalComponents else 0.0f
 }

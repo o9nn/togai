@@ -27,6 +27,7 @@ class Phase4Demo {
     private lateinit var webAgentBinding: WebAgentBinding
     private lateinit var verificationSystem: IntegrationVerificationSystem
     
+    /** Initialises the mesh API (port 8080) and embodiment bindings, runs the API, binding, verification and 5-second monitoring sections, then prints a closing summary. */
     suspend fun runDemo() {
         println("🌐 Phase 4 Demo: Distributed Cognitive Mesh API & Embodiment Layer")
         println("=" * 70)

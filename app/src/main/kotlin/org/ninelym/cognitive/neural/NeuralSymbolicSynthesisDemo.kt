@@ -15,6 +15,7 @@ import org.ninelym.cognitive.hypergraph.AttentionValue
  */
 object NeuralSymbolicSynthesisDemo {
     
+    /** Prints a header and calls [runDemo]. */
     @JvmStatic
     fun main(args: Array<String>) {
         println("🧠 Neural-Symbolic Synthesis Demo")

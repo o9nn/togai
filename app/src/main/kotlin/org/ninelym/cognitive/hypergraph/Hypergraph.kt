@@ -89,6 +89,7 @@ class Hypergraph {
         return links.values.filter { link -> link.targets.any { it !in atoms } }.map { it.id }
     }
 
+    /** Removes the links returned by [findDanglingLinks] and returns how many were removed. */
     fun removeDanglingLinks(): Int {
         val dangling = findDanglingLinks()
         dangling.forEach { links.remove(it) }

@@ -439,6 +439,9 @@ enum class AgentType {
     WEB_AGENT,
     CUSTOM;
     
+    /**
+     * Fixed autonomy constant for this agent type (between 0.5 and 0.8); not derived from agent state.
+     */
     fun baseAutonomy(): Float = when (this) {
         UNITY3D -> 0.7f
         ROS_ROBOT -> 0.8f
@@ -478,6 +481,9 @@ data class MeshState(
 
 // API Request/Response classes
 
+/**
+ * Response for `getMeshStatus`: agent, sensor and effector counts (as floats), the mesh synchronization level, and engine-wide atom, fragment, health and attention figures.
+ */
 data class MeshStatusResponse(
     val agents: Float,
     val sensors: Float, 
@@ -490,6 +496,7 @@ data class MeshStatusResponse(
     val meshTensor: CognitiveTensor
 )
 
+/** Request to register an agent; [autonomyLevel] becomes the autonomy index of the agent's tensor. */
 data class AgentRegistrationRequest(
     val name: String,
     val type: AgentType,
@@ -497,6 +504,7 @@ data class AgentRegistrationRequest(
     val autonomyLevel: Float = 0.5f
 )
 
+/** Result of `registerAgent`, with the generated agent id and its per-agent endpoint paths. */
 data class AgentRegistrationResponse(
     val agentId: String,
     val success: Boolean,
@@ -504,6 +512,9 @@ data class AgentRegistrationResponse(
     val apiEndpoints: ApiEndpoints
 )
 
+/**
+ * Path strings built from the agent id at registration time for status, sensors, effectors and WebSocket.
+ */
 data class ApiEndpoints(
     val status: String,
     val sensors: String,
@@ -511,6 +522,9 @@ data class ApiEndpoints(
     val websocket: String
 )
 
+/**
+ * Sensor reading from an agent; the four numeric fields become the modality, depth, context and salience of the stored sensor tensor.
+ */
 data class SensorDataRequest(
     val sensorType: String,
     val data: Any,
@@ -520,12 +534,18 @@ data class SensorDataRequest(
     val importance: Float
 )
 
+/** Result of `submitSensorData`; [cognitiveResponse] is null when the agent is not found. */
 data class SensorDataResponse(
     val success: Boolean,
     val message: String,
     val cognitiveResponse: CognitiveProcessingResponse? = null
 )
 
+/**
+ * Processing summary returned for sensor data.
+ *
+ * [processed] is always true, [attentionLevel] echoes the request importance, [relatedAtoms] counts placeholder atoms (at most 5), and [recommendations] is a fixed list per agent type.
+ */
 data class CognitiveProcessingResponse(
     val processed: Boolean,
     val attentionLevel: Float,
@@ -533,11 +553,15 @@ data class CognitiveProcessingResponse(
     val recommendations: List<String>
 )
 
+/** Actions available to an agent, or an empty list with a message when the agent is not found. */
 data class EffectorActionsResponse(
     val actions: List<AvailableAction>,
     val message: String
 )
 
+/**
+ * An action an agent may perform; the list is hard-coded per [AgentType], and [priority] is either a fixed constant or the engine's average attention.
+ */
 data class AvailableAction(
     val id: String,
     val name: String, 
@@ -548,6 +572,9 @@ data class AvailableAction(
 
 // WebSocket update classes
 
+/**
+ * Mesh snapshot pushed every 5 seconds by the monitoring loop: counts, synchronization level and the engine's verification health percentage.
+ */
 data class MeshUpdate(
     val timestamp: Long,
     val agents: Int,
@@ -557,6 +584,7 @@ data class MeshUpdate(
     val cognitiveHealth: Float
 )
 
+/** Per-agent snapshot emitted every second by `getAgentStream` while the agent is registered. */
 data class AgentUpdate(
     val agentId: String,
     val timestamp: Long,
@@ -566,6 +594,11 @@ data class AgentUpdate(
     val sensorData: Map<String, Any>
 )
 
+/**
+ * Cognitive state reported for an agent.
+ *
+ * [attention] and [activeFragments] are engine-wide values, not agent-specific; [relatedAtoms] counts atoms whose name contains the agent id.
+ */
 data class AgentCognitiveState(
     val attention: Float,
     val activeFragments: Int, 

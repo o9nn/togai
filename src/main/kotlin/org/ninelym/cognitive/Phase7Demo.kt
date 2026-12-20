@@ -26,6 +26,7 @@ import kotlinx.coroutines.*
  */
 class Phase7Demo {
 
+    /** Holds the [main] entry point, which runs the self-healing, distributed-sync and neural-symbolic bridge demos in order and prints a summary. */
     companion object {
         @JvmStatic
         fun main(args: Array<String>) = runBlocking {
@@ -407,6 +408,7 @@ private fun Hypergraph.addRelation(sourceId: String, targetId: String, relationT
 /** A real listening socket on 127.0.0.1 that acknowledges each sync POST with HTTP 200. */
 private class LoopbackSyncEndpoint : AutoCloseable {
     private val socket = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+    /** HTTP base URL of the loopback socket, using the port the OS assigned. */
     val url: String get() = "http://127.0.0.1:${socket.localPort}"
 
     init {
