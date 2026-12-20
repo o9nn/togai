@@ -12,7 +12,8 @@ import org.ninelym.cognitive.api.CognitiveMeshAPI
  */
 class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     
-    private val unityAgents = mutableMapOf<String, UnityAgent>()
+    private val unityAgents = java.util.concurrent.ConcurrentHashMap<String, UnityAgent>()
+    private val activity = BindingActivityTracker("Unity3D")
     
     /**
      * Connect Unity3D client to cognitive mesh
@@ -39,35 +40,43 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
             agentId = response.agentId,
             clientName = clientName,
             sceneId = sceneId,
-            gameObjects = mutableMapOf(),
+            gameObjects = java.util.concurrent.ConcurrentHashMap(),
             isConnected = response.success
         )
         
         unityAgents[response.agentId] = unityAgent
+        activity.record(response.success, "registration of $clientName failed: ${response.message}")
         
         return Unity3DConnection(
             agentId = response.agentId,
             success = response.success,
-            apiEndpoints = response.apiEndpoints,
-            unitySpecificEndpoints = Unity3DEndpoints(
-                gameObjects = "/unity/${response.agentId}/gameobjects",
-                transforms = "/unity/${response.agentId}/transforms",
-                animations = "/unity/${response.agentId}/animations", 
-                physics = "/unity/${response.agentId}/physics",
-                events = "/unity/${response.agentId}/events"
-            )
+            apiEndpoints = response.apiEndpoints
         )
     }
     
+    /** The local record of a client connected through [connectUnityClient], or null for an unknown id. */
+    fun getAgent(agentId: String): UnityAgent? = unityAgents[agentId]
+    
+    /** Agent counts, last activity and last error recorded by this binding's operations. */
+    fun status(): EmbodimentBindingStatus =
+        activity.snapshot(unityAgents.size, unityAgents.values.count { it.isConnected })
+    
     /**
-     * Update GameObject transform data from Unity
+     * Update GameObject transform data from Unity. [name] is the game object's name as reported
+     * by Unity; when omitted, the name recorded by an earlier update or event is kept, and it stays
+     * null if none was ever supplied.
      */
     fun updateGameObjectTransform(
         agentId: String,
         gameObjectId: String,
-        transform: UnityTransform
+        transform: UnityTransform,
+        name: String? = null
     ): Boolean {
-        val agent = unityAgents[agentId] ?: return false
+        val agent = unityAgents[agentId]
+        if (agent == null) {
+            activity.record(false, "transform update for unknown agent $agentId")
+            return false
+        }
         
         // Create cognitive tensor from transform data
         val transformTensor = CognitiveTensor(
@@ -89,12 +98,13 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
         )
         
         val response = meshAPI.submitSensorData(agentId, sensorRequest)
+        activity.record(response.success, "transform update rejected: ${response.message}")
         
         if (response.success) {
             // Update local tracking
             agent.gameObjects[gameObjectId] = UnityGameObject(
                 id = gameObjectId,
-                name = "GameObject_$gameObjectId",
+                name = name ?: agent.gameObjects[gameObjectId]?.name,
                 transform = transform,
                 lastUpdate = System.currentTimeMillis()
             )
@@ -125,7 +135,9 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     }
     
     /**
-     * Handle Unity event (collision, trigger, input, etc.)
+     * Handle Unity event (collision, trigger, input, etc.). The tensor and [UnityEventResponse.suggestedActions]
+     * are computed from [eventData] as described on [UnityEventResponse]. When the event carries a
+     * `gameObjectId` already tracked for this agent and a `gameObjectName`, that name is recorded.
      */
     fun handleUnityEvent(
         agentId: String,
@@ -133,21 +145,15 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
         eventData: Map<String, Any>
     ): UnityEventResponse {
         
+        val intensity = eventType.intensityFields.firstNotNullOfOrNull { Payload.magnitude(eventData[it]) }
+        val spatialValues = eventData.count { (key, value) ->
+            Payload.vector(value) != null || SPATIAL_KEYS.any { key.contains(it, ignoreCase = true) }
+        }
         val eventTensor = CognitiveTensor(
-            modality = when (eventType) {
-                UnityEventType.COLLISION -> 0.9f
-                UnityEventType.TRIGGER -> 0.7f
-                UnityEventType.INPUT -> 0.8f
-                UnityEventType.ANIMATION_COMPLETE -> 0.6f
-                UnityEventType.AUDIO -> 0.5f
-            },
-            depth = 0.8f,
-            context = 0.9f, // Events are contextually important
-            salience = when (eventType) {
-                UnityEventType.COLLISION -> 0.9f
-                UnityEventType.INPUT -> 0.8f
-                else -> 0.6f
-            },
+            modality = Payload.fraction(spatialValues, eventData.size),
+            depth = Payload.volume(Payload.leafCount(eventData), 100),
+            context = Payload.fraction(IDENTITY_KEYS.count { eventData[it] != null }, IDENTITY_KEYS.size),
+            salience = intensity?.let { Payload.unit(it / eventType.intensityScale) } ?: 0.1f,
             autonomyIndex = 0.7f
         )
         
@@ -161,12 +167,23 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
         )
         
         val response = meshAPI.submitSensorData(agentId, sensorRequest)
+        activity.record(response.success, "${eventType.name} event rejected: ${response.message}")
+        
+        if (response.success) {
+            val objectId = eventData["gameObjectId"] as? String
+            val objectName = eventData["gameObjectName"] as? String
+            val agent = unityAgents[agentId]
+            val tracked = objectId?.let { agent?.gameObjects?.get(it) }
+            if (agent != null && tracked != null && objectName != null) {
+                agent.gameObjects[objectId] = tracked.copy(name = objectName)
+            }
+        }
         
         return UnityEventResponse(
             processed = response.success,
             cognitiveRecommendations = response.cognitiveResponse?.recommendations ?: emptyList(),
             suggestedActions = if (response.success) {
-                generateEventResponseActions(eventType, eventData)
+                generateEventResponseActions(eventType, eventData, intensity)
             } else emptyList()
         )
     }
@@ -187,7 +204,7 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     }
     
     private fun calculateTransformSalience(transform: UnityTransform): Float {
-        // Fast-moving or distant objects are more salient
+        // Distant objects are more salient
         val magnitude = Math.sqrt(
             (transform.position.x * transform.position.x + 
              transform.position.y * transform.position.y + 
@@ -199,32 +216,54 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     
     private fun generateEventResponseActions(
         eventType: UnityEventType,
-        eventData: Map<String, Any>
+        eventData: Map<String, Any>,
+        intensity: Double?
     ): List<String> {
-        return when (eventType) {
-            UnityEventType.COLLISION -> listOf(
-                "PlayCollisionEffect",
-                "UpdateGameObjectState",
-                "TriggerAudioFeedback"
-            )
-            UnityEventType.INPUT -> listOf(
-                "ProcessInputAction",
-                "UpdatePlayerState", 
-                "TriggerInputResponse"
-            )
-            UnityEventType.TRIGGER -> listOf(
-                "ActivateTriggerZone",
-                "UpdateTriggerState"
-            )
-            UnityEventType.ANIMATION_COMPLETE -> listOf(
-                "TransitionToNextState",
-                "CleanupAnimation"
-            )
-            UnityEventType.AUDIO -> listOf(
-                "ProcessAudioFeedback",
-                "UpdateAudioState"
-            )
+        val actions = mutableListOf<String>()
+        fun text(key: String) = (eventData[key] as? String)?.takeIf { it.isNotBlank() }
+        val subject = IDENTITY_KEYS.firstNotNullOfOrNull { text(it) }
+        when (eventType) {
+            UnityEventType.COLLISION -> {
+                if (intensity != null) {
+                    actions += if (intensity >= eventType.intensityScale / 2) {
+                        "ApplyImpactResponse: intensity ${Payload.fmt(intensity)}"
+                    } else {
+                        "RecordContact: intensity ${Payload.fmt(intensity)}"
+                    }
+                }
+                Payload.vector(eventData["position"] ?: eventData["contactPoint"])?.let {
+                    actions += "PlayCollisionEffectAt: ${it.joinToString(", ") { c -> Payload.fmt(c) }}"
+                }
+            }
+            UnityEventType.TRIGGER -> {
+                val zone = text("zone") ?: text("triggerName")
+                when (eventData["entering"] as? Boolean) {
+                    true -> actions += "ActivateTriggerZone: ${zone ?: "unnamed zone"}"
+                    false -> actions += "DeactivateTriggerZone: ${zone ?: "unnamed zone"}"
+                    null -> zone?.let { actions += "UpdateTriggerState: $it" }
+                }
+            }
+            UnityEventType.INPUT -> {
+                (text("key") ?: text("button"))?.let { actions += "HandleInput: $it" }
+                if (intensity != null && intensity > 0.5) actions += "ApplyMovement: input magnitude ${Payload.fmt(intensity)}"
+            }
+            UnityEventType.ANIMATION_COMPLETE -> {
+                text("animation")?.let { actions += "CleanupAnimation: $it" }
+                text("nextState")?.let { actions += "TransitionToState: $it" }
+            }
+            UnityEventType.AUDIO -> {
+                if (intensity != null && intensity > 0.8) actions += "ReduceVolume: level ${Payload.fmt(intensity)}"
+                text("clip")?.let { actions += "UpdateAudioState: $it" }
+            }
         }
+        if (subject != null && actions.isNotEmpty()) actions += "UpdateGameObjectState: $subject"
+        return actions
+    }
+    
+    private companion object {
+        /** Keys naming the objects involved in an event, in the order used to pick the subject. */
+        val IDENTITY_KEYS = listOf("gameObjectName", "gameObjectId", "colliderName", "collider", "other")
+        val SPATIAL_KEYS = listOf("position", "rotation", "velocity", "contactPoint", "normal")
     }
 }
 
@@ -235,20 +274,7 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
 data class Unity3DConnection(
     val agentId: String,
     val success: Boolean,
-    val apiEndpoints: org.ninelym.cognitive.api.ApiEndpoints,
-    val unitySpecificEndpoints: Unity3DEndpoints
-)
-
-/**
- * Mesh-side path strings for a connected Unity client, each of the form `/unity/<agentId>/<kind>`;
- * built by [Unity3DBinding.connectUnityClient] and not served by this class.
- */
-data class Unity3DEndpoints(
-    val gameObjects: String,
-    val transforms: String,
-    val animations: String,
-    val physics: String,
-    val events: String
+    val apiEndpoints: org.ninelym.cognitive.api.ApiEndpoints
 )
 
 /**
@@ -264,12 +290,13 @@ data class UnityAgent(
 )
 
 /**
- * Last transform reported for a game object; [name] is generated as `GameObject_<id>` rather than
- * taken from Unity.
+ * Last transform reported for a game object. [name] is the name Unity supplied through
+ * [Unity3DBinding.updateGameObjectTransform] or a `gameObjectName` event field, or null when none
+ * has been supplied.
  */
 data class UnityGameObject(
     val id: String,
-    val name: String,
+    val name: String?,
     val transform: UnityTransform,
     val lastUpdate: Long
 )
@@ -294,15 +321,16 @@ data class Vector3(
 )
 
 /**
- * Unity event kinds accepted by [Unity3DBinding.handleUnityEvent], which picks fixed tensor values
- * and a fixed action list per type.
+ * Unity event kinds accepted by [Unity3DBinding.handleUnityEvent]. [intensityFields] are the event
+ * fields read, in order, for the event's intensity (a number or an `{x, y, z}` vector, whose length
+ * is used), and [intensityScale] is the intensity that maps to salience 1.0.
  */
-enum class UnityEventType {
-    COLLISION,
-    TRIGGER,
-    INPUT,
-    ANIMATION_COMPLETE,
-    AUDIO
+enum class UnityEventType(val intensityFields: List<String>, val intensityScale: Double) {
+    COLLISION(listOf("impulse", "collisionForce", "force", "relativeVelocity"), 20.0),
+    TRIGGER(emptyList(), 1.0),
+    INPUT(listOf("axis", "value", "magnitude"), 1.0),
+    ANIMATION_COMPLETE(emptyList(), 1.0),
+    AUDIO(listOf("volume", "amplitude"), 1.0)
 }
 
 /**
@@ -328,8 +356,24 @@ sealed class UnityAction(val priority: Float, val parameters: Map<String, String
 }
 
 /**
- * Result of [Unity3DBinding.handleUnityEvent]. [suggestedActions] is a fixed list per event type,
- * not derived from the event data, and is empty on failure.
+ * Result of [Unity3DBinding.handleUnityEvent]; [suggestedActions] is empty on failure.
+ *
+ * The submitted tensor is computed from the event data: modality is the share of fields that are
+ * spatial (vectors, or keys naming position, rotation, velocity, contact point or normal), depth
+ * the number of values on a log scale (100 give 1.0), context the share of the identity fields
+ * `gameObjectName`, `gameObjectId`, `colliderName`, `collider` and `other` that are present, and
+ * salience the event intensity over [UnityEventType.intensityScale], 0.1 when no intensity field
+ * is present.
+ *
+ * [suggestedActions] each carry the value that produced them: a collision with intensity at least
+ * half the scale gives `ApplyImpactResponse`, a weaker one `RecordContact`, and a `position` or
+ * `contactPoint` gives `PlayCollisionEffectAt`; a trigger's `entering` flag gives
+ * `ActivateTriggerZone` or `DeactivateTriggerZone` (`UpdateTriggerState` when only a zone is named);
+ * input `key`/`button` gives `HandleInput` and an intensity over 0.5 `ApplyMovement`; a finished
+ * `animation` gives `CleanupAnimation` and a `nextState` `TransitionToState`; audio over 0.8 gives
+ * `ReduceVolume` and a `clip` `UpdateAudioState`. When any action applies and the event names an
+ * object, `UpdateGameObjectState` for that object is added. An event without these fields gets
+ * no suggestions.
  */
 data class UnityEventResponse(
     val processed: Boolean,

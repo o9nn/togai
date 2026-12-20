@@ -249,10 +249,6 @@ class Phase4Demo {
         println("    • Connection: ${if (connection.success) "✅ Connected" else "❌ Failed"}")
         if (connection.success) {
             println("    • Agent ID: ${connection.agentId}")
-            println("    • Unity Endpoints:")
-            println("      - GameObjects: ${connection.unitySpecificEndpoints.gameObjects}")
-            println("      - Transforms: ${connection.unitySpecificEndpoints.transforms}")
-            println("      - Events: ${connection.unitySpecificEndpoints.events}")
             
             // Update GameObject transform
             val transform = UnityTransform(
@@ -308,10 +304,6 @@ class Phase4Demo {
         if (connection.success) {
             println("    • Node Name: ${connection.nodeName}")
             println("    • Agent ID: ${connection.agentId}")
-            println("    • ROS Endpoints:")
-            println("      - Topics: ${connection.rosSpecificEndpoints.topics}")
-            println("      - Services: ${connection.rosSpecificEndpoints.services}")
-            println("      - Actions: ${connection.rosSpecificEndpoints.actions}")
             
             // Publish to ROS topic
             val publishResponse = rosBinding.publishToTopic(
@@ -379,10 +371,6 @@ class Phase4Demo {
         if (connection.success) {
             println("    • Client ID: ${connection.clientId}")
             println("    • Agent ID: ${connection.agentId}")
-            println("    • Web Endpoints:")
-            println("      - DOM: ${connection.webSpecificEndpoints.dom}")
-            println("      - Events: ${connection.webSpecificEndpoints.events}")
-            println("      - Media: ${connection.webSpecificEndpoints.media}")
             
             // Handle DOM interaction
             val domInteraction = DOMInteraction(
