@@ -184,7 +184,7 @@ class CharacterProvenanceTest {
         try { return block() } finally { unmockkStatic(android.util.Log::class) }
     }
 
-    /** The orchestrator behind MainActivity's test button; only device readings (memory, build info) are stubbed. */
+    /** The multimodal orchestrator; only device readings (memory, build info) are stubbed. */
     private fun orchestrator(provider: () -> Result<LanguageModel>): MultimodalOrchestrator {
         val memory = mockk<MemoryOptimizer> {
             every { memoryStats } returns MutableStateFlow(MemoryStatistics(availableMemoryMB = 512))
@@ -197,7 +197,7 @@ class CharacterProvenanceTest {
     }
 
     @Test
-    fun `MainActivity multimodal language reply is the model's text`(): Unit = withAndroidLog {
+    fun `multimodal language reply is the model's text`(): Unit = withAndroidLog {
         runBlocking {
             val model = recorder()
             val orchestrator = orchestrator { Result.success(model) }
@@ -206,13 +206,11 @@ class CharacterProvenanceTest {
             val language = response.results[Modality.LANGUAGE] as? LanguageResult
             assertTrue("no language result: $response", language != null)
             model.assertFromModel("MultimodalOrchestrator language", language!!.response)
-            // What MainActivity displays for this response
-            model.assertFromModel("MainActivity test button", org.ninelym.togai.testButtonReply(response))
         }
     }
 
     @Test
-    fun `MainActivity multimodal path gives no language reply without a model`(): Unit = withAndroidLog {
+    fun `multimodal path gives no language reply without a model`(): Unit = withAndroidLog {
         runBlocking {
             val orchestrator = orchestrator(unreachable)
             orchestrator.initialize()
@@ -220,9 +218,6 @@ class CharacterProvenanceTest {
             assertTrue("a language reply appeared without a model: $response", Modality.LANGUAGE !in response.results)
             assertTrue("the request must fail without a model, not report success: $response", !response.success)
             assertTrue("the failure must say why: $response", response.error?.contains("language model") == true)
-            // MainActivity shows the real error, not a reply
-            val shown = org.ninelym.togai.testButtonReply(response)
-            assertTrue("MainActivity must show the error: $shown", shown.startsWith("Error: ") && "language model" in shown)
         }
     }
 

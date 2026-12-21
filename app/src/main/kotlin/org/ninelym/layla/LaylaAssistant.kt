@@ -80,7 +80,20 @@ class LaylaAssistant(
 
     // Phase 1 Core services
     val inferenceService = LaylaInferenceService()
-    val chatService = ChatService(inferenceService)
+
+    /** The chat feature's database (conversations and messages); null without an Android context. */
+    val chatDatabase: org.ninelym.layla.chat.ChatDatabase? = context?.let { org.ninelym.layla.chat.ChatDatabase.create(it) }
+
+    /** Chat conversations, persisted in [chatDatabase] when there is one and loaded at startup. */
+    val chatService: ChatService = ChatService(
+        inferenceService,
+        dao = chatDatabase?.chatDao(),
+        characterCatalog = {
+            characterService.getAvailableCharacters().map {
+                org.ninelym.layla.chat.ChatCharacter.from(it, characterService.getPersonalityTraits(it.id))
+            }
+        }
+    )
     val textProcessingService = TextProcessingService(inferenceService, chatService)
     val fileAccessService = FileAccessService(context = context)
     val authService = AuthenticationService(storageDir = java.io.File(dataDir, "auth"))
@@ -398,6 +411,7 @@ class LaylaAssistant(
         // Shutdown Phase 1 services
         inferenceService.shutdown()
         chatService.shutdown()
+        chatDatabase?.close()
         textProcessingService.shutdown()
         fileAccessService.shutdown()
         authService.shutdown()

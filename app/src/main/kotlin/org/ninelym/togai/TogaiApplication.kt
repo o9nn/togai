@@ -11,7 +11,6 @@ import org.ninelym.optimization.MemoryOptimizer
 import org.ninelym.optimization.PerformanceMonitor
 import org.ninelym.quantum.QuantumNeuralProcessor
 import org.ninelym.evolution.MultimodalOrchestrator
-import org.ninelym.llm.LanguageModels
 import org.ninelym.togai.ai.ModelSettings
 
 /**
@@ -65,9 +64,7 @@ class TogaiApplication : Application() {
         }
 
         // All character/AI text comes from this model endpoint
-        LanguageModels.configure(ModelSettings.load(this))
-        ModelSettings.loadMedia(this)?.let { LanguageModels.configureMedia(it) }
-        ModelSettings.loadVision(this)?.let { LanguageModels.configureVision(it) }
+        ModelSettings.apply(ModelSettings.loadAll(this))
 
         // Initialize core systems
         initializeCoreSystem()
@@ -77,6 +74,16 @@ class TogaiApplication : Application() {
         
         // Initialize AI systems
         initializeAISystems()
+
+        // Open the chat database and load saved conversations off the main thread
+        applicationScope.launch {
+            try {
+                layla.chatService.awaitLoaded()
+                layla.chatService.loadError?.let { Log.e(TAG, "Saved conversations could not be loaded", it) }
+            } catch (e: Exception) {
+                Log.e(TAG, "Chat service unavailable", e)
+            }
+        }
         
         Log.i(TAG, "Togai Application initialized successfully")
     }

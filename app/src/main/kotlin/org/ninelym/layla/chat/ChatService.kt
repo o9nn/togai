@@ -2,59 +2,122 @@ package org.ninelym.layla.chat
 
 import org.ninelym.layla.inference.LaylaInferenceService
 import org.ninelym.layla.inference.InferenceParameters
+import org.ninelym.llm.ChatMessage
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import java.util.UUID
 
 /**
  * Chat Service
- * 
- * Manages chat conversations with Layla AI assistant.
- * Integrates with LaylaInferenceService for AI responses.
- * 
- * Features:
- * - Multi-turn conversations
- * - Message history persistence
- * - Real-time typing indicators
- * - Message state management
+ *
+ * Manages chat conversations with Layla and the other characters ([ChatCharacter]).
+ *
+ * - Each conversation is its own context: a reply is generated from that conversation's messages
+ *   only (via [LaylaInferenceService.generate]), so deleting or clearing messages changes what the
+ *   model sees next, and nothing leaks between conversations.
+ * - Replies stream into the conversation as the model produces them; a failed reply stays in the
+ *   conversation as a message in the [MessageState.ERROR] state carrying the model's error.
+ * - With a [dao], conversations and messages are persisted in [ChatDatabase]: they are loaded when
+ *   the service is created and every change is written in order. Without one (plain JVM use and
+ *   tests) conversations live in memory only.
  */
 class ChatService(
-    private val inferenceService: LaylaInferenceService
+    private val inferenceService: LaylaInferenceService,
+    private val dao: ChatDao? = null,
+    /** The characters conversations can be held with; read each time so late-loaded traits apply. */
+    private val characterCatalog: () -> List<ChatCharacter> = { listOf(ChatCharacter.LAYLA) }
 ) {
-    
+
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    
+
     private val _conversations = MutableStateFlow<Map<String, Conversation>>(emptyMap())
     val conversations: StateFlow<Map<String, Conversation>> = _conversations
-    
+
     private val _activeConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = _activeConversationId
-    
+
+    private val _generating = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Ids of the conversations whose reply is being generated right now. */
+    val generating: StateFlow<Set<String>> = _generating
+
+    /** Persistence work, applied strictly in submission order by one consumer. */
+    private val writes = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val loaded = CompletableDeferred<Unit>()
+
+    /** Why loading the stored conversations failed, or null. */
+    @Volatile
+    var loadError: Throwable? = null
+        private set
+
+    init {
+        if (dao == null) {
+            loaded.complete(Unit)
+        } else {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    loadStored(dao)
+                } catch (e: Exception) {
+                    loadError = e
+                } finally {
+                    loaded.complete(Unit)
+                }
+                for (write in writes) {
+                    try { write() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        android.util.Log.e("ChatService", "Failed to persist chat change", e)
+                    }
+                }
+            }
+        }
+    }
+
+    /** The characters available for conversations. */
+    val characters: List<ChatCharacter> get() = characterCatalog().ifEmpty { listOf(ChatCharacter.LAYLA) }
+
+    /** The character with [characterId], or the default character if it no longer exists. */
+    fun character(characterId: String): ChatCharacter =
+        characters.firstOrNull { it.id == characterId } ?: characters.first()
+
+    /** Suspends until the stored conversations have been loaded (immediate without a database). */
+    suspend fun awaitLoaded() = loaded.await()
+
+    /** Suspends until every change made so far has been written to the database. */
+    suspend fun flush() {
+        if (dao == null) return
+        val done = CompletableDeferred<Unit>()
+        writes.send { done.complete(Unit) }
+        done.await()
+    }
+
     /**
-     * Create a new conversation
+     * Create a new conversation with [characterId] (the default character if omitted) and make it
+     * the active conversation.
      */
-    fun createConversation(title: String = "New Chat"): String {
+    fun createConversation(title: String = "New Chat", characterId: String = ChatCharacter.DEFAULT_ID): String {
         val conversationId = UUID.randomUUID().toString()
         val conversation = Conversation(
             id = conversationId,
             title = title,
             createdAt = System.currentTimeMillis(),
-            messages = emptyList()
+            messages = emptyList(),
+            characterId = characterId
         )
-        
-        _conversations.value = _conversations.value + (conversationId to conversation)
+
+        _conversations.update { it + (conversationId to conversation) }
         _activeConversationId.value = conversationId
-        
+        persist { upsertConversation(conversation.toEntity()) }
+
         return conversationId
     }
-    
+
     /**
      * Get a specific conversation
      */
     fun getConversation(conversationId: String): Conversation? {
         return _conversations.value[conversationId]
     }
-    
+
     /**
      * Set active conversation
      */
@@ -63,7 +126,23 @@ class ChatService(
             _activeConversationId.value = conversationId
         }
     }
-    
+
+    /** Renames a conversation; false if it doesn't exist or [title] is blank. */
+    fun renameConversation(conversationId: String, title: String): Boolean {
+        if (title.isBlank()) return false
+        return updateConversation(conversationId, persistConversation = true) {
+            it.copy(title = title.trim(), updatedAt = System.currentTimeMillis())
+        }
+    }
+
+    /** Changes the character a conversation is held with; later replies use its persona. */
+    fun setConversationCharacter(conversationId: String, characterId: String): Boolean {
+        if (characters.none { it.id == characterId }) return false
+        return updateConversation(conversationId, persistConversation = true) {
+            it.copy(characterId = characterId, updatedAt = System.currentTimeMillis())
+        }
+    }
+
     /**
      * Send a message in the active conversation; returns the character's reply message
      */
@@ -71,158 +150,186 @@ class ChatService(
         text: String,
         parameters: InferenceParameters = InferenceParameters.default()
     ): Result<Message> {
-        val conversationId = _activeConversationId.value 
+        val conversationId = _activeConversationId.value
             ?: return Result.failure(IllegalStateException("No active conversation"))
-        
+
         return sendMessage(conversationId, text, parameters)
     }
-    
+
+    /**
+     * Starts sending [text] in a conversation without waiting for the reply: the reply is generated
+     * in this service's own scope, so it continues when the screen that asked for it goes away.
+     * The conversation is marked in [generating] before this returns. Returns false if the
+     * conversation doesn't exist, [text] is blank, or a reply is already being generated in it.
+     */
+    fun submitMessage(
+        conversationId: String,
+        text: String,
+        parameters: InferenceParameters = InferenceParameters.default()
+    ): Boolean {
+        if (text.isBlank() || !_conversations.value.containsKey(conversationId)) return false
+        if (!markGenerating(conversationId)) return false
+        scope.launch {
+            try {
+                generateReply(conversationId, text, parameters)
+            } finally {
+                _generating.update { it - conversationId }
+            }
+        }
+        return true
+    }
+
     /**
      * Send a message in a specific conversation. The user's message and the model's reply are both
      * added to the conversation; the returned message is the reply, whose content is the model's text.
+     * The model sees this conversation's messages (and the conversation's character) only.
      */
     suspend fun sendMessage(
         conversationId: String,
         text: String,
         parameters: InferenceParameters = InferenceParameters.default()
     ): Result<Message> {
-        return withContext(Dispatchers.Default) {
-            try {
-                val conversation = _conversations.value[conversationId]
-                    ?: return@withContext Result.failure(IllegalArgumentException("Conversation not found"))
-                
-                // Create user message
-                val userMessage = Message(
-                    id = UUID.randomUUID().toString(),
-                    conversationId = conversationId,
-                    role = MessageRole.USER,
-                    content = text,
-                    timestamp = System.currentTimeMillis(),
-                    state = MessageState.SENT
-                )
-                
-                // Add user message to conversation
-                updateConversation(conversationId) { conv ->
-                    conv.copy(
-                        messages = conv.messages + userMessage,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                }
-                
-                // Create assistant message (initially empty)
-                val assistantMessageId = UUID.randomUUID().toString()
-                val assistantMessage = Message(
-                    id = assistantMessageId,
-                    conversationId = conversationId,
-                    role = MessageRole.ASSISTANT,
-                    content = "",
-                    timestamp = System.currentTimeMillis(),
-                    state = MessageState.GENERATING
-                )
-                
-                // Add assistant message to conversation
-                updateConversation(conversationId) { conv ->
-                    conv.copy(messages = conv.messages + assistantMessage)
-                }
-                
-                // Get AI response with streaming
-                val responseBuilder = StringBuilder()
-                val inferenceResult = inferenceService.infer(
-                    prompt = text,
-                    parameters = parameters,
-                    onToken = { token ->
-                        responseBuilder.append(token)
-                        // Update message with new token
-                        updateMessage(conversationId, assistantMessageId) { msg ->
-                            msg.copy(content = responseBuilder.toString())
-                        }
-                    }
-                )
-                
-                if (inferenceResult.isSuccess) {
-                    val response = inferenceResult.getOrThrow()
-                    
-                    // Update final message state
-                    updateMessage(conversationId, assistantMessageId) { msg ->
-                        msg.copy(
-                            content = response.text,
-                            state = MessageState.SENT,
-                            inferenceTimeMs = response.inferenceTimeMs
-                        )
-                    }
-                    
-                    Result.success(
-                        _conversations.value[conversationId]?.messages?.find { it.id == assistantMessageId }
-                            ?: assistantMessage.copy(content = response.text, state = MessageState.SENT)
-                    )
-                } else {
-                    // Update message state to error
-                    updateMessage(conversationId, assistantMessageId) { msg ->
-                        msg.copy(
-                            state = MessageState.ERROR,
-                            error = inferenceResult.exceptionOrNull()?.message
-                        )
-                    }
-                    
-                    Result.failure(inferenceResult.exceptionOrNull() ?: Exception("Inference failed"))
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        if (!_conversations.value.containsKey(conversationId)) {
+            return Result.failure(IllegalArgumentException("Conversation not found"))
+        }
+        if (!markGenerating(conversationId)) {
+            return Result.failure(IllegalStateException("A reply is already being generated in this conversation"))
+        }
+        return try {
+            generateReply(conversationId, text, parameters)
+        } finally {
+            _generating.update { it - conversationId }
         }
     }
-    
+
+    private fun markGenerating(conversationId: String): Boolean {
+        var added = false
+        _generating.update { current ->
+            if (conversationId in current) { added = false; current } else { added = true; current + conversationId }
+        }
+        return added
+    }
+
+    private suspend fun generateReply(
+        conversationId: String,
+        text: String,
+        parameters: InferenceParameters
+    ): Result<Message> = withContext(Dispatchers.Default) {
+        val conversation = _conversations.value[conversationId]
+            ?: return@withContext Result.failure(IllegalArgumentException("Conversation not found"))
+
+        val userMessage = Message(
+            id = UUID.randomUUID().toString(),
+            conversationId = conversationId,
+            role = MessageRole.USER,
+            content = text,
+            timestamp = System.currentTimeMillis(),
+            state = MessageState.SENT
+        )
+        // The model's context: this conversation's earlier exchanges plus the new message
+        val history = contextOf(conversation.messages) + ChatMessage.user(text)
+
+        val assistantMessageId = UUID.randomUUID().toString()
+        val assistantMessage = Message(
+            id = assistantMessageId,
+            conversationId = conversationId,
+            role = MessageRole.ASSISTANT,
+            content = "",
+            timestamp = maxOf(System.currentTimeMillis(), userMessage.timestamp + 1),
+            state = MessageState.GENERATING
+        )
+        updateConversation(conversationId, persistConversation = true) { conv ->
+            conv.copy(messages = conv.messages + userMessage + assistantMessage, updatedAt = System.currentTimeMillis())
+        }
+        persist { upsertMessage(userMessage.toEntity()); upsertMessage(assistantMessage.toEntity()) }
+
+        val systemPrompt = parameters.systemPrompt ?: character(conversation.characterId).persona.system()
+        val streamed = StringBuilder()
+        val inferenceResult = try {
+            inferenceService.generate(history, parameters.copy(systemPrompt = systemPrompt)) { token ->
+                val soFar = synchronized(streamed) { streamed.append(token); streamed.toString() }
+                updateMessage(conversationId, assistantMessageId, persist = false) { it.copy(content = soFar) }
+            }
+        } catch (e: CancellationException) {
+            updateMessage(conversationId, assistantMessageId) {
+                it.copy(state = MessageState.ERROR, error = "Generation was cancelled")
+            }
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+
+        inferenceResult.fold(
+            onSuccess = { response ->
+                val final = updateMessage(conversationId, assistantMessageId) { msg ->
+                    msg.copy(content = response.text, state = MessageState.SENT, error = null, inferenceTimeMs = response.inferenceTimeMs)
+                }
+                Result.success(final ?: assistantMessage.copy(content = response.text, state = MessageState.SENT))
+            },
+            onFailure = { error ->
+                updateMessage(conversationId, assistantMessageId) { msg ->
+                    msg.copy(state = MessageState.ERROR, error = error.message ?: error.javaClass.simpleName)
+                }
+                Result.failure(error)
+            }
+        )
+    }
+
     /**
-     * Delete a message
+     * The model context for a conversation's [messages]: user messages and completed assistant
+     * replies. Failed or unfinished replies are not context.
+     */
+    internal fun contextOf(messages: List<Message>): List<ChatMessage> = messages.mapNotNull { msg ->
+        when {
+            msg.role == MessageRole.USER -> ChatMessage.user(msg.content)
+            msg.role == MessageRole.ASSISTANT && msg.state == MessageState.SENT && msg.content.isNotBlank() ->
+                ChatMessage.assistant(msg.content)
+            else -> null
+        }
+    }
+
+    /**
+     * Delete a message; it is no longer part of the conversation's context.
      */
     fun deleteMessage(conversationId: String, messageId: String): Boolean {
         val conversation = _conversations.value[conversationId] ?: return false
-        
-        val updatedMessages = conversation.messages.filter { it.id != messageId }
-        if (updatedMessages.size == conversation.messages.size) {
-            return false // Message not found
+        if (conversation.messages.none { it.id == messageId }) return false
+
+        updateConversation(conversationId, persistConversation = true) { conv ->
+            conv.copy(messages = conv.messages.filter { it.id != messageId }, updatedAt = System.currentTimeMillis())
         }
-        
-        updateConversation(conversationId) { conv ->
-            conv.copy(
-                messages = updatedMessages,
-                updatedAt = System.currentTimeMillis()
-            )
-        }
-        
+        persist { deleteMessage(messageId) }
         return true
     }
-    
+
     /**
-     * Clear conversation history
+     * Clear conversation history; the next reply starts from an empty context.
      */
     fun clearConversation(conversationId: String): Boolean {
-        return updateConversation(conversationId) { conv ->
-            conv.copy(
-                messages = emptyList(),
-                updatedAt = System.currentTimeMillis()
-            )
+        val cleared = updateConversation(conversationId, persistConversation = true) { conv ->
+            conv.copy(messages = emptyList(), updatedAt = System.currentTimeMillis())
         }
+        if (cleared) persist { deleteMessages(conversationId) }
+        return cleared
     }
-    
+
     /**
      * Delete a conversation
      */
     fun deleteConversation(conversationId: String): Boolean {
-        if (!_conversations.value.containsKey(conversationId)) {
-            return false
+        var removed = false
+        _conversations.update { current ->
+            removed = conversationId in current
+            current - conversationId
         }
-        
-        _conversations.value = _conversations.value - conversationId
-        
+        if (!removed) return false
+        persist { deleteConversation(conversationId) }
+
         // Clear active conversation if it was deleted
-        if (_activeConversationId.value == conversationId) {
-            _activeConversationId.value = null
-        }
-        
+        _activeConversationId.compareAndSet(conversationId, null)
         return true
     }
-    
+
     /**
      * Get all conversations sorted by update time
      */
@@ -230,37 +337,78 @@ class ChatService(
         return _conversations.value.values
             .sortedByDescending { it.updatedAt ?: it.createdAt }
     }
-    
+
     /**
      * Shutdown the service
      */
     fun shutdown() {
+        writes.close()
         scope.cancel()
     }
-    
+
     // Private helper methods
-    
+
+    private suspend fun loadStored(dao: ChatDao) {
+        val byConversation = dao.messages().map { it.toMessage() }.groupBy { it.conversationId }
+        val stored = dao.conversations().associate { entity ->
+            // A reply that was still generating when the app stopped will never finish
+            val messages = byConversation[entity.id].orEmpty().map { msg ->
+                if (msg.state == MessageState.GENERATING || msg.state == MessageState.SENDING) {
+                    msg.copy(state = MessageState.ERROR, error = "Interrupted: the app stopped before the reply finished")
+                        .also { dao.upsertMessage(it.toEntity()) }
+                } else msg
+            }
+            entity.id to Conversation(
+                id = entity.id,
+                title = entity.title,
+                createdAt = entity.createdAt,
+                updatedAt = entity.updatedAt,
+                messages = messages,
+                characterId = entity.characterId
+            )
+        }
+        // Conversations created before loading finished are kept
+        _conversations.update { stored + it }
+    }
+
+    private fun persist(write: suspend ChatDao.() -> Unit) {
+        val target = dao ?: return
+        writes.trySend { target.write() }
+    }
+
     private fun updateConversation(
         conversationId: String,
+        persistConversation: Boolean = false,
         update: (Conversation) -> Conversation
     ): Boolean {
-        val conversation = _conversations.value[conversationId] ?: return false
-        val updated = update(conversation)
-        _conversations.value = _conversations.value + (conversationId to updated)
+        var updated: Conversation? = null
+        _conversations.update { current ->
+            val conversation = current[conversationId] ?: return@update current.also { updated = null }
+            val next = update(conversation)
+            updated = next
+            current + (conversationId to next)
+        }
+        val result = updated ?: return false
+        if (persistConversation) persist { upsertConversation(result.toEntity()) }
         return true
     }
-    
+
+    /** Updates a message in memory (and in the database when [persist]); returns the new message. */
     private fun updateMessage(
         conversationId: String,
         messageId: String,
+        persist: Boolean = true,
         update: (Message) -> Message
-    ) {
+    ): Message? {
+        var changed: Message? = null
         updateConversation(conversationId) { conv ->
-            val updatedMessages = conv.messages.map { msg ->
-                if (msg.id == messageId) update(msg) else msg
-            }
-            conv.copy(messages = updatedMessages)
+            conv.copy(messages = conv.messages.map { msg ->
+                if (msg.id == messageId) update(msg).also { changed = it } else msg
+            })
         }
+        val message = changed ?: return null
+        if (persist) persist { upsertMessage(message.toEntity()) }
+        return message
     }
 }
 
@@ -272,7 +420,9 @@ data class Conversation(
     val title: String,
     val createdAt: Long,
     val updatedAt: Long? = null,
-    val messages: List<Message>
+    val messages: List<Message>,
+    /** Id of the [ChatCharacter] the conversation is held with. */
+    val characterId: String = ChatCharacter.DEFAULT_ID
 )
 
 /**
