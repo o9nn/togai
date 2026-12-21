@@ -237,7 +237,8 @@ class CognitionService(
             atoms = stats.totalAtoms,
             links = stats.totalLinks,
             averageSti = stats.averageAttention,
-            healthPercentage = stats.systemHealthPercentage,
+            // The engine reports a 0..1 fraction; this API (and the engine screen) uses 0..100.
+            healthPercentage = stats.systemHealthPercentage * 100f,
             typeDistribution = stats.typeDistribution.filterValues { it > 0 },
             stiHistogram = STI_BUCKETS.map { bucket -> bucket to atoms.count { it.attentionValue.sti in bucket.range } },
             topAtoms = atoms.sortedByDescending { it.attentionValue.sti }.take(topCount).map(::view)

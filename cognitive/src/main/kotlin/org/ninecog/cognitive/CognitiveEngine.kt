@@ -739,6 +739,7 @@ data class CognitiveStatistics(
     val totalLinks: Int,
     val activeFragments: Int,
     val averageAttention: Float,
+    /** Fraction of verified components that passed, 0..1 (despite the name). */
     val systemHealthPercentage: Float,
     val typeDistribution: Map<AtomType, Int>
 )

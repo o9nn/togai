@@ -143,6 +143,8 @@ class CognitionServiceTest {
         assertEquals(stats.atoms, stats.stiHistogram.sumOf { it.second })
         assertTrue(stats.topAtoms.zipWithNext().all { (a, b) -> a.sti >= b.sti })
         assertTrue(stats.typeDistribution.getValue(AtomType.EVALUATION) == 2)
+        // Health is a percentage: a fraction such as 0.875 must not show as "0%".
+        assertTrue("health ${stats.healthPercentage}", stats.healthPercentage > 1f && stats.healthPercentage <= 100f)
         val introspection = cognition.introspect()
         assertTrue(introspection.hypergraphComplexity >= 0f)
         val p6 = cognition.phase6Signature()

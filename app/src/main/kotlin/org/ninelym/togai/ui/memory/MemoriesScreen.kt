@@ -80,7 +80,7 @@ fun MemoriesScreen(
         topBar = {
             TopAppBar(
                 title = { Text("Memories") },
-                navigationIcon = { IconButton(onClick = onOpenDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Menu") } }
+                navigationIcon = { IconButton(onClick = onOpenDrawer) { Icon(Icons.Filled.Menu, contentDescription = "Open navigation") } }
             )
         }
     ) { padding ->
