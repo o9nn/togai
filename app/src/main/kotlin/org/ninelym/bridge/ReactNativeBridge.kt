@@ -1,7 +1,9 @@
 package org.ninelym.bridge
 
 import kotlinx.coroutines.*
-import org.ninelym.jni.LlamaCppEngine
+import org.ninelym.llm.ChatMessage
+import org.ninelym.llm.GenerationOptions
+import org.ninelym.llm.LlamaCppModel
 import org.ninelym.jni.StableDiffusionEngine
 import org.ninelym.jni.CTranslate2Engine
 import org.ninelym.db.VectorDatabase
@@ -68,13 +70,14 @@ class SimplePromise(
 // ============================================================================
 
 /**
- * LlamaCpp React Native Module
+ * LlamaCpp React Native Module: runs a GGUF model on the device with [LlamaCppModel].
  */
 class LlamaCppModule : ReactNativeModule {
 
     override val name = "LlamaCpp"
 
-    private val engine = LlamaCppEngine()
+    @Volatile
+    private var model: LlamaCppModel? = null
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var listenerCount = 0
 
@@ -84,7 +87,8 @@ class LlamaCppModule : ReactNativeModule {
 
     override fun destroy() {
         scope.cancel()
-        engine.shutdown()
+        model?.close()
+        model = null
     }
 
     override fun addListener(eventName: String) {
@@ -96,58 +100,46 @@ class LlamaCppModule : ReactNativeModule {
     }
 
     /**
-     * Load model
+     * Loads the GGUF model at [modelPath]; options: `contextSize` (tokens), `nThreads`.
+     * Resolves with the model's description and size.
      */
     fun loadModel(modelPath: String, options: Map<String, Any>, promise: Promise) {
         scope.launch {
-            try {
-                val config = LlamaCppEngine.ModelConfig(
-                    modelPath = modelPath,
-                    useMMQ = options["useMMQ"] as? Boolean ?: true,
-                    contextSize = (options["contextSize"] as? Number)?.toInt() ?: 4096,
-                    nGpuLayers = (options["nGpuLayers"] as? Number)?.toInt() ?: 0,
-                    nThreads = (options["nThreads"] as? Number)?.toInt() ?: 4
-                )
-
-                val result = engine.initialize(config)
-                if (result.isSuccess) {
-                    promise.resolve(mapOf("success" to true))
-                } else {
-                    promise.reject("LOAD_ERROR", result.exceptionOrNull()?.message ?: "Load failed")
-                }
-            } catch (e: Exception) {
-                promise.reject("LOAD_ERROR", e.message ?: "Unknown error", e)
+            LlamaCppModel.load(
+                java.io.File(modelPath),
+                contextSize = (options["contextSize"] as? Number)?.toInt() ?: 4096,
+                threads = (options["nThreads"] as? Number)?.toInt() ?: LlamaCppModel.defaultThreads()
+            ).onSuccess { loaded ->
+                model?.close()
+                model = loaded
+                promise.resolve(mapOf("success" to true, "description" to loaded.info.description, "sizeBytes" to loaded.info.sizeBytes))
+            }.onFailure {
+                promise.reject("LOAD_ERROR", it.message ?: "Load failed", it)
             }
         }
     }
 
     /**
-     * Generate text
+     * Generates a reply to [prompt] (with optional `systemPrompt`) from the loaded model, emitting
+     * `onToken` events while it streams; options: temperature, topP, topK, maxTokens, seed.
      */
     fun generate(prompt: String, options: Map<String, Any>, promise: Promise) {
+        val loaded = model ?: return promise.reject("GENERATE_ERROR", "No model loaded", null)
         scope.launch {
-            try {
-                val config = LlamaCppEngine.InferenceConfig(
-                    temperature = (options["temperature"] as? Number)?.toFloat() ?: 0.7f,
-                    topP = (options["topP"] as? Number)?.toFloat() ?: 0.9f,
-                    topK = (options["topK"] as? Number)?.toFloat() ?: 40f,
-                    maxTokens = (options["maxTokens"] as? Number)?.toInt() ?: 512,
-                    systemPrompt = options["systemPrompt"] as? String ?: ""
-                )
-
-                val result = engine.infer(prompt, config) { token ->
-                    // Emit token event
-                    emitEvent("onToken", mapOf("token" to token))
-                }
-
-                if (result.isSuccess) {
-                    promise.resolve(mapOf("text" to result.getOrNull()))
-                } else {
-                    promise.reject("GENERATE_ERROR", result.exceptionOrNull()?.message ?: "Generation failed")
-                }
-            } catch (e: Exception) {
-                promise.reject("GENERATE_ERROR", e.message ?: "Unknown error", e)
-            }
+            val messages = listOfNotNull(
+                (options["systemPrompt"] as? String)?.takeIf { it.isNotBlank() }?.let { ChatMessage.system(it) },
+                ChatMessage.user(prompt)
+            )
+            val generation = GenerationOptions(
+                temperature = (options["temperature"] as? Number)?.toFloat() ?: 0.7f,
+                topP = (options["topP"] as? Number)?.toFloat() ?: 0.9f,
+                topK = (options["topK"] as? Number)?.toInt() ?: 40,
+                maxTokens = (options["maxTokens"] as? Number)?.toInt() ?: 512,
+                seed = (options["seed"] as? Number)?.toLong()
+            )
+            loaded.chat(messages, generation) { token -> emitEvent("onToken", mapOf("token" to token)) }
+                .onSuccess { promise.resolve(mapOf("text" to it)) }
+                .onFailure { promise.reject("GENERATE_ERROR", it.message ?: "Generation failed", it) }
         }
     }
 
@@ -155,7 +147,8 @@ class LlamaCppModule : ReactNativeModule {
      * Unload model
      */
     fun unload(promise: Promise) {
-        engine.shutdown()
+        model?.close()
+        model = null
         promise.resolve(null)
     }
 

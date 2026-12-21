@@ -35,8 +35,11 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-gradle-
           
-    - name: Run unit tests
-      run: ./gradlew test --stacktrace
+    - name: Install CMake and NDK for the native libraries (llama.cpp, ggml kernel)
+      run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" "ndk;25.1.8937393" > /dev/null
+
+    - name: Run unit tests (with the host build of the JNI libraries)
+      run: ./gradlew :app:buildHostNative test --stacktrace
       
     - name: Build debug APK
       run: ./gradlew assembleDebug --stacktrace

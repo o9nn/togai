@@ -1,5 +1,7 @@
 package org.ninelym.togai.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,13 +25,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -48,6 +57,12 @@ fun ModelSettingsScreen(
     val form by viewModel.form.collectAsState()
     val message by viewModel.message.collectAsState()
     val tests by viewModel.tests.collectAsState()
+    val onDevice by viewModel.onDevice.collectAsState()
+    val onDeviceTest by viewModel.onDeviceTest.collectAsState()
+    // .gguf has no registered MIME type: offer every document and check the GGUF header on import
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.importModel(it) }
+    }
 
     Scaffold(
         topBar = {
@@ -63,8 +78,17 @@ fun ModelSettingsScreen(
             Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            OnDeviceCard(
+                state = onDevice,
+                test = onDeviceTest,
+                onImport = { picker.launch(arrayOf("application/octet-stream", "*/*")) },
+                onSelect = { name, ctx -> viewModel.selectOnDevice(name, ctx) },
+                onUseEndpoint = { viewModel.useEndpoint() },
+                onDelete = { viewModel.deleteModel(it) },
+                onTest = { viewModel.testOnDevice(it) }
+            )
             EndpointCard(
-                title = "Chat model",
+                title = if (onDevice.active) "Chat endpoint (not used for chat while the on-device model is on)" else "Chat model",
                 note = "OpenAI-compatible server (llama.cpp server, Ollama, LM Studio, a remote API). Every reply comes from this model.",
                 baseUrl = form.baseUrl, onBaseUrl = { v -> viewModel.edit { it.copy(baseUrl = v) } },
                 model = form.model, onModel = { v -> viewModel.edit { it.copy(model = v) } },
@@ -95,6 +119,85 @@ fun ModelSettingsScreen(
             )
             Button(onClick = { viewModel.save() }, modifier = Modifier.fillMaxWidth()) { Text("Save and apply") }
             message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
+}
+
+@Composable
+private fun OnDeviceCard(
+    state: OnDeviceState,
+    test: OnDeviceTest?,
+    onImport: () -> Unit,
+    onSelect: (String, Int) -> Unit,
+    onUseEndpoint: () -> Unit,
+    onDelete: (String) -> Unit,
+    onTest: (String) -> Unit
+) {
+    var contextText by remember(state.contextSize) { mutableStateOf(state.contextSize.toString()) }
+    val contextSize = contextText.toIntOrNull()
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("On-device model (GGUF)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Runs a GGUF language model on this phone with llama.cpp, without a server. Pick a .gguf file; " +
+                    "it is copied into the app's storage.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = state.active,
+                    enabled = state.selected != null && contextSize != null,
+                    onCheckedChange = { on -> if (on) state.selected?.let { onSelect(it, contextSize!!) } else onUseEndpoint() }
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(if (state.active) "Chat runs on ${state.selected}" else "Chat uses the endpoint below")
+            }
+            state.models.forEach { model ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = model.name == state.selected,
+                        enabled = contextSize != null,
+                        onClick = { onSelect(model.name, contextSize!!) }
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(model.name, style = MaterialTheme.typography.bodyMedium)
+                        Text(ModelSettingsViewModel.formatBytes(model.sizeBytes), style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { onTest(model.name) }, enabled = test != OnDeviceTest.Running) { Text("Test") }
+                    TextButton(onClick = { onDelete(model.name) }) { Text("Delete") }
+                }
+            }
+            OutlinedTextField(
+                value = contextText, onValueChange = { contextText = it.filter(Char::isDigit) },
+                label = { Text("Context size (tokens)") }, singleLine = true,
+                isError = contextSize == null || contextSize !in 128..131_072,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth()
+            )
+            state.importing?.let { (done, total) ->
+                if (total > 0) {
+                    LinearProgressIndicator(progress = (done.toFloat() / total).coerceIn(0f, 1f), modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                Text("Copying ${ModelSettingsViewModel.formatBytes(done)}" +
+                    (if (total > 0) " of ${ModelSettingsViewModel.formatBytes(total)}" else ""))
+            }
+            OutlinedButton(onClick = onImport, enabled = state.importing == null) { Text("Import .gguf file") }
+            state.message?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            when (test) {
+                OnDeviceTest.Running -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Loading the model and generating\u2026")
+                }
+                is OnDeviceTest.Done -> Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    test.description?.let { Text("${test.model}: $it" + if (test.loadMs > 0) ", loaded in ${test.loadMs} ms" else "") }
+                    test.reply?.let { Text("Model replied: \u201c$it\u201d") }
+                    test.tokensPerSecond?.let { Text(String.format(java.util.Locale.US, "%.1f tokens/s", it)) }
+                    test.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+                null -> Unit
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package org.ninelym.togai.ui.settings
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -13,7 +14,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import org.ninelym.llm.ChatMessage
+import org.ninelym.llm.GenerationOptions
 import org.ninelym.llm.ModelEndpointConfig
+import org.ninelym.llm.OnDeviceModel
+import java.io.File
 import org.ninelym.togai.TogaiApplication
 import org.ninelym.togai.ai.EndpointProbe
 import org.ninelym.togai.ai.ModelSettings
@@ -98,11 +105,63 @@ sealed class ConnectionTest {
     data class Invalid(val message: String) : ConnectionTest()
 }
 
+/** An imported GGUF model as listed on the settings screen. */
+data class OnDeviceModelFile(
+    /** File name in the models directory. */
+    val name: String,
+    /** File size in bytes. */
+    val sizeBytes: Long
+)
+
+/** The on-device model part of the settings screen. */
+data class OnDeviceState(
+    /** Imported GGUF models. */
+    val models: List<OnDeviceModelFile> = emptyList(),
+    /** Name of the selected model (null: none imported/selected). */
+    val selected: String? = null,
+    /** Whether chat runs on the selected on-device model instead of the chat endpoint. */
+    val active: Boolean = false,
+    /** Context window in tokens for the on-device model. */
+    val contextSize: Int = OnDeviceModel.DEFAULT_CONTEXT,
+    /** Import progress as (bytes copied, total bytes or -1), null when no import is running. */
+    val importing: Pair<Long, Long>? = null,
+    /** Result of the last on-device action (import, selection, deletion) or why it failed. */
+    val message: String? = null
+)
+
+/** A real generation run with an on-device model. */
+sealed class OnDeviceTest {
+    /** Loading the model and generating. */
+    object Running : OnDeviceTest()
+
+    /**
+     * The test finished.
+     *
+     * @property model file name of the tested model.
+     * @property reply what the model generated (null on failure).
+     * @property description llama.cpp's description of the model (architecture, size, type).
+     * @property loadMs time to load the model (0 when it was already loaded).
+     * @property tokensPerSecond generation speed.
+     * @property error why the test failed, null when it worked.
+     */
+    data class Done(
+        val model: String,
+        val reply: String?,
+        val description: String?,
+        val loadMs: Long,
+        val tokensPerSecond: Double?,
+        val error: String?
+    ) : OnDeviceTest()
+}
+
 /**
  * State and actions of the model settings screen: edits the stored endpoints ([ModelSettings]),
- * saves and applies them to the running app, and tests them with real requests.
+ * saves and applies them to the running app, and tests them with real requests. It also imports
+ * GGUF models picked with the system file picker, selects one as the on-device chat model and
+ * tests it with a real generation.
  *
- * @param applyLive makes saved endpoints the ones the app uses right away.
+ * @param applyLive makes the stored settings (the given endpoints plus the stored on-device
+ *   choice) the ones the app uses right away.
  */
 class ModelSettingsViewModel(
     private val context: Context,
@@ -141,7 +200,12 @@ class ModelSettingsViewModel(
         ModelSettings.saveAll(context, endpoints)
         applyLive(endpoints)
         _form.value = ModelSettingsForm.of(endpoints)
-        _message.value = "Saved. New requests use ${endpoints.chat.model} at ${endpoints.chat.baseUrl}."
+        val onDevice = ModelSettings.loadOnDevice(context)
+        _message.value = if (onDevice == null) {
+            "Saved. New requests use ${endpoints.chat.model} at ${endpoints.chat.baseUrl}."
+        } else {
+            "Saved. Chat runs on ${onDevice.file.name} on this device; ${endpoints.chat.baseUrl} serves embeddings, speech and images."
+        }
         return true
     }
 
@@ -170,13 +234,134 @@ class ModelSettingsViewModel(
         }
     }
 
+    private val _onDevice = MutableStateFlow(readOnDevice())
+
+    /** Imported models and the on-device selection. */
+    val onDevice: StateFlow<OnDeviceState> = _onDevice.asStateFlow()
+
+    private val _onDeviceTest = MutableStateFlow<OnDeviceTest?>(null)
+
+    /** The last on-device generation test. */
+    val onDeviceTest: StateFlow<OnDeviceTest?> = _onDeviceTest.asStateFlow()
+
+    private fun readOnDevice(message: String? = null, importing: Pair<Long, Long>? = null) = OnDeviceState(
+        models = ModelSettings.importedModels(context).map { OnDeviceModelFile(it.name, it.length()) },
+        selected = ModelSettings.selectedModelName(context)?.takeIf { File(ModelSettings.modelsDir(context), it).isFile },
+        active = ModelSettings.loadOnDevice(context) != null,
+        contextSize = ModelSettings.onDeviceContextSize(context),
+        importing = importing,
+        message = message
+    )
+
+    private fun applyStored() {
+        applyLive(ModelSettings.loadAll(context))
+    }
+
+    /**
+     * Copies the GGUF document at [uri] into the app's model directory and selects it as the chat
+     * model. Rejects files that aren't GGUF.
+     */
+    fun importModel(uri: Uri) {
+        if (_onDevice.value.importing != null) return
+        _onDevice.update { it.copy(importing = 0L to -1L, message = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    ModelSettings.importModel(context, uri) { done, total ->
+                        _onDevice.update { it.copy(importing = done to total) }
+                    }
+                }
+            }
+            result.onSuccess { file ->
+                ModelSettings.selectOnDevice(context, file)
+                applyStored()
+                _onDevice.value = readOnDevice("Imported ${file.name} (${formatBytes(file.length())}); chat now runs on it.")
+            }.onFailure {
+                _onDevice.value = readOnDevice("Import failed: ${it.message}")
+            }
+        }
+    }
+
+    /** Makes the imported model [name] the chat model with a [contextSize]-token context. */
+    fun selectOnDevice(name: String, contextSize: Int = _onDevice.value.contextSize) {
+        val outcome = runCatching {
+            ModelSettings.selectOnDevice(context, File(ModelSettings.modelsDir(context), name), contextSize)
+            applyStored()
+        }
+        _onDevice.value = readOnDevice(outcome.fold({ "Chat now runs on $name on this device." }, { it.message }))
+    }
+
+    /** Switches chat back to the HTTP chat endpoint. */
+    fun useEndpoint() {
+        ModelSettings.selectEndpoint(context)
+        applyStored()
+        _onDevice.value = readOnDevice("Chat uses the chat endpoint again.")
+    }
+
+    /** Deletes the imported model [name]. */
+    fun deleteModel(name: String) {
+        ModelSettings.deleteModel(context, File(ModelSettings.modelsDir(context), name))
+        applyStored()
+        _onDevice.value = readOnDevice("Deleted $name.")
+    }
+
+    /**
+     * Loads the imported model [name] (the running instance when it is the active chat model) and
+     * generates a short reply to [EndpointProbe.TEST_PROMPT] on the device.
+     */
+    fun testOnDevice(name: String) {
+        if (_onDeviceTest.value == OnDeviceTest.Running) return
+        _onDeviceTest.value = OnDeviceTest.Running
+        viewModelScope.launch {
+            val file = File(ModelSettings.modelsDir(context), name)
+            val choice = ModelSettings.loadOnDevice(context)
+            val shared = choice?.file == file
+            val model = if (shared) ModelSettings.onDeviceModel(choice!!) else OnDeviceModel(file, _onDevice.value.contextSize)
+            try {
+                val wasLoaded = model.model != null
+                val loadStart = System.nanoTime()
+                val loaded = model.ensureLoaded()
+                val loadMs = if (wasLoaded) 0L else (System.nanoTime() - loadStart) / 1_000_000
+                val llama = loaded.getOrElse {
+                    _onDeviceTest.value = OnDeviceTest.Done(name, null, null, loadMs, null, it.message ?: it.toString())
+                    return@launch
+                }
+                val genStart = System.nanoTime()
+                val reply = model.chat(
+                    listOf(ChatMessage.user(EndpointProbe.TEST_PROMPT)),
+                    GenerationOptions(temperature = 0f, maxTokens = 32)
+                )
+                val seconds = (System.nanoTime() - genStart) / 1e9
+                val tokens = llama.lastStats?.generatedTokens ?: 0
+                _onDeviceTest.value = OnDeviceTest.Done(
+                    model = name,
+                    reply = reply.getOrNull(),
+                    description = llama.info.description,
+                    loadMs = loadMs,
+                    tokensPerSecond = if (tokens > 0 && seconds > 0) tokens / seconds else null,
+                    error = reply.exceptionOrNull()?.let { it.message ?: it.toString() }
+                )
+            } finally {
+                if (!shared) model.close()
+            }
+        }
+    }
+
     companion object {
+        /** Human-readable size, e.g. "1.2 GB". */
+        fun formatBytes(bytes: Long): String = when {
+            bytes >= 1L shl 30 -> String.format(java.util.Locale.US, "%.1f GB", bytes / (1L shl 30).toDouble())
+            bytes >= 1L shl 20 -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1L shl 20).toDouble())
+            bytes >= 1L shl 10 -> String.format(java.util.Locale.US, "%.1f KB", bytes / (1L shl 10).toDouble())
+            else -> "$bytes B"
+        }
+
         /** Creates the view model for the app: saving applies the endpoints to the running app. */
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as TogaiApplication
                 ModelSettingsViewModel(app) { endpoints ->
-                    ModelSettings.apply(endpoints)
+                    ModelSettings.apply(app, endpoints)
                     // The chat service connects again with the new model on its next request
                     app.layla.inferenceService.reconfigure()
                 }
