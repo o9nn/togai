@@ -75,22 +75,6 @@ object NativeLibraryLoader {
     )
     
     /**
-     * React Native libraries
-     */
-    private val reactNativeLibraries = listOf(
-        "hermes",
-        "hermes_executor",
-        "hermesinstancejni",
-        "jsi",
-        "jsinspector",
-        "reactnativejni",
-        "react_nativemodule_core",
-        "react_render_core",
-        "reanimated",
-        "rninstance"
-    )
-    
-    /**
      * Storage and data libraries
      */
     private val storageLibraries = listOf(
@@ -110,7 +94,6 @@ object NativeLibraryLoader {
      * Cognitive computing libraries
      */
     private val cognitiveLibraries = listOf(
-        "laylaQNN",
         "ucd"
     )
     
@@ -161,14 +144,6 @@ object NativeLibraryLoader {
     }
     
     /**
-     * Load React Native framework libraries
-     */
-    fun loadReactNativeLibraries() {
-        Log.i(TAG, "Loading React Native libraries...")
-        loadLibraries(reactNativeLibraries)
-    }
-    
-    /**
      * Load storage and database libraries
      */
     fun loadStorageLibraries() {
@@ -203,7 +178,6 @@ object NativeLibraryLoader {
         loadAILibraries(enableGPU)
         loadImageGenerationLibraries()
         loadSpeechLibraries()
-        loadReactNativeLibraries()
         loadAnimationLibraries()
         loadCognitiveLibraries()
         
@@ -273,8 +247,7 @@ object NativeLibraryLoader {
             totalLoaded = loadedLibraries.size,
             coreLoaded = coreLibraries.count { loadedLibraries.contains(it) },
             aiLoaded = aiLibraries.count { loadedLibraries.contains(it) },
-            speechLoaded = speechLibraries.count { loadedLibraries.contains(it) },
-            reactNativeLoaded = reactNativeLibraries.count { loadedLibraries.contains(it) }
+            speechLoaded = speechLibraries.count { loadedLibraries.contains(it) }
         )
     }
 }
@@ -286,6 +259,5 @@ data class LibraryStatistics(
     val totalLoaded: Int,
     val coreLoaded: Int,
     val aiLoaded: Int,
-    val speechLoaded: Int,
-    val reactNativeLoaded: Int
+    val speechLoaded: Int
 )

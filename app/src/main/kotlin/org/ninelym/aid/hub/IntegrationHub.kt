@@ -399,12 +399,7 @@ class IntegrationHub : IntegrationHubInterface {
         val endpointRequest = EndpointRequest(
             action = (request.payload as? Map<*, *>)?.get("action") as? String ?: "default",
             payload = request.payload,
-            parameters = (request.payload as? Map<*, *>)
-                ?.filterKeys { it is String }
-                ?.mapKeys { it.key as String }
-                ?.filterValues { it != null }
-                ?.mapValues { it.value!! }
-                ?: emptyMap(),
+            parameters = parametersOf(request.payload),
             timeout = request.timeout,
             priority = request.priority
         )
@@ -648,7 +643,9 @@ class IntegrationHub : IntegrationHubInterface {
         endpoints.values.mapNotNull { e -> handlers[e.id]?.let { e.name to it.getHealth() } }.toMap()
 
     /**
-     * Direct endpoint invocation (convenience method)
+     * Direct endpoint invocation. When [payload] is a map, its String-keyed non-null entries
+     * become [EndpointRequest.parameters] (which is what endpoint handlers read); the payload is
+     * also passed through unchanged.
      */
     suspend fun invoke(
         endpointId: String,
@@ -659,8 +656,18 @@ class IntegrationHub : IntegrationHubInterface {
         val handler = handlers[endpointId]
             ?: return AIDResult.Error(AIDErrorCode.ENDPOINT_NOT_AVAILABLE, "Endpoint not found: $endpointId")
 
-        val request = EndpointRequest(action = action, payload = payload)
+        val request = EndpointRequest(action = action, payload = payload, parameters = parametersOf(payload))
         return handler.handle(request, tensor)
+    }
+
+    internal companion object {
+        /** The String-keyed, non-null entries of a map payload; empty for any other payload. */
+        fun parametersOf(payload: Any?): Map<String, Any> {
+            val map = payload as? Map<*, *> ?: return emptyMap()
+            return buildMap {
+                map.forEach { (k, v) -> if (k is String && v != null) put(k, v) }
+            }
+        }
     }
 }
 

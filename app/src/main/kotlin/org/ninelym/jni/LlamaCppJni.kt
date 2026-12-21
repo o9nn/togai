@@ -1,15 +1,25 @@
 package org.ninelym.jni
 
+import org.ninelym.native.NativeLibraryLoader
+
 /**
  * LLaMA.cpp JNI Interface
  *
- * Native bindings for LLaMA.cpp inference engine.
- * Provides on-device large language model inference capabilities.
+ * Native bindings for the llama.cpp inference engine (on-device model inference), implemented by
+ * the native library `libllama-jni.so`.
  *
- * Native library: llama-jni
+ * That library is not built by this project yet, so every public function first calls
+ * [requireNative], which loads it through [NativeLibraryLoader.requireLibrary] and throws an
+ * [IllegalStateException] naming the missing library instead of letting the JVM throw
+ * [UnsatisfiedLinkError]. The JNI symbols are the private `native*` declarations (e.g.
+ * `Java_org_ninelym_jni_LlamaCppJni_nativeLlamaInit`).
  */
 object LlamaCppJni {
 
+    /** Native library implementing this interface. */
+    const val LIBRARY = "llama-jni"
+
+    @Volatile
     private var isLoaded = false
 
     /**
@@ -38,17 +48,24 @@ object LlamaCppJni {
     }
 
     /**
-     * Load the native library
+     * Load the native library. Returns false (and records the reason with [NativeLibraryLoader])
+     * when it is not packaged; never throws.
      */
     fun loadLibrary(): Boolean {
-        return try {
-            if (!isLoaded) {
-                System.loadLibrary("llama-jni")
-                isLoaded = true
-            }
-            true
-        } catch (e: UnsatisfiedLinkError) {
-            false
+        if (!isLoaded) {
+            isLoaded = runCatching { NativeLibraryLoader.requireLibrary(LIBRARY) }.isSuccess
+        }
+        return isLoaded
+    }
+
+    /**
+     * Load the native library or throw [IllegalStateException] explaining that `libllama-jni.so`
+     * is not available. Called before every native call.
+     */
+    fun requireNative() {
+        if (!isLoaded) {
+            NativeLibraryLoader.requireLibrary(LIBRARY)
+            isLoaded = true
         }
     }
 
@@ -65,7 +82,13 @@ object LlamaCppJni {
      * @param useMMQ Use memory-mapped quantization
      */
     @JvmStatic
-    external fun llama_init(modelPath: String, useMMQ: Boolean)
+    fun llama_init(modelPath: String, useMMQ: Boolean) {
+        requireNative()
+        return nativeLlamaInit(modelPath, useMMQ)
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaInit(modelPath: String, useMMQ: Boolean)
 
     /**
      * Perform single-shot inference
@@ -85,7 +108,27 @@ object LlamaCppJni {
      * @return Generated text
      */
     @JvmStatic
-    external fun llama_infer(
+    fun llama_infer(
+        prompt: String,
+        systemPrompt: String,
+        chatTemplate: String,
+        bos: String,
+        eos: String,
+        inputSuffix: String,
+        temperature: Float,
+        topP: Float,
+        topK: Float,
+        minP: Float,
+        repeatPenalty: Int,
+        maxTokens: Int,
+        callback: LlamaCppCallback
+    ): String {
+        requireNative()
+        return nativeLlamaInfer(prompt, systemPrompt, chatTemplate, bos, eos, inputSuffix, temperature, topP, topK, minP, repeatPenalty, maxTokens, callback)
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaInfer(
         prompt: String,
         systemPrompt: String,
         chatTemplate: String,
@@ -106,7 +149,53 @@ object LlamaCppJni {
      * For multi-turn conversations with context retention
      */
     @JvmStatic
-    external fun llama_repl_start(
+    fun llama_repl_start(
+        modelPath: String,
+        loraPath: String,
+        systemPrompt: String,
+        chatTemplate: String,
+        bos: String,
+        eos: String,
+        inputPrefix: String,
+        inputSuffix: String,
+        antiprompt: String,
+        prePrompt: String,
+        grammarPath: String,
+        temperature: Float,
+        topP: Float,
+        topK: Float,
+        repeatPenalty: Int,
+        minP: Float,
+        presencePenalty: Int,
+        frequencyPenalty: Int,
+        mirostat: Int,
+        useMlock: Boolean,
+        useMmap: Boolean,
+        cacheTypeK: String,
+        cacheTypeV: Float,
+        ropeFreqBase: Float,
+        ropeFreqScale: Float,
+        yarnExtFactor: Float,
+        yarnAttnFactor: Int,
+        yarnBetaFast: Int,
+        yarnBetaSlow: Float,
+        yarnOrigCtx: Float,
+        contextSize: Int,
+        batchSize: Float,
+        ubatchSize: Float,
+        nGpuLayers: Int,
+        nThreads: Int,
+        seed: Int,
+        grpAttnN: Int,
+        grpAttnW: Int,
+        callback: LlamaCppCallback
+    ) {
+        requireNative()
+        return nativeLlamaReplStart(modelPath, loraPath, systemPrompt, chatTemplate, bos, eos, inputPrefix, inputSuffix, antiprompt, prePrompt, grammarPath, temperature, topP, topK, repeatPenalty, minP, presencePenalty, frequencyPenalty, mirostat, useMlock, useMmap, cacheTypeK, cacheTypeV, ropeFreqBase, ropeFreqScale, yarnExtFactor, yarnAttnFactor, yarnBetaFast, yarnBetaSlow, yarnOrigCtx, contextSize, batchSize, ubatchSize, nGpuLayers, nThreads, seed, grpAttnN, grpAttnW, callback)
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaReplStart(
         modelPath: String,
         loraPath: String,
         systemPrompt: String,
@@ -157,7 +246,19 @@ object LlamaCppJni {
      * @param samplerSeq Sampler sequence
      */
     @JvmStatic
-    external fun llama_repl_send_msg(
+    fun llama_repl_send_msg(
+        input: ByteArray,
+        length: Int,
+        antiprompt: String,
+        grammarPath: String,
+        samplerSeq: String
+    ) {
+        requireNative()
+        return nativeLlamaReplSendMsg(input, length, antiprompt, grammarPath, samplerSeq)
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaReplSendMsg(
         input: ByteArray,
         length: Int,
         antiprompt: String,
@@ -169,7 +270,13 @@ object LlamaCppJni {
      * Stop active REPL session
      */
     @JvmStatic
-    external fun llama_repl_stop()
+    fun llama_repl_stop() {
+        requireNative()
+        return nativeLlamaReplStop()
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaReplStop()
 
     /**
      * Describe an image using vision model
@@ -179,7 +286,17 @@ object LlamaCppJni {
      * @return Image description
      */
     @JvmStatic
-    external fun llama_describe_img(
+    fun llama_describe_img(
+        imagePath: String,
+        prompt: String,
+        modelPath: String
+    ): String {
+        requireNative()
+        return nativeLlamaDescribeImg(imagePath, prompt, modelPath)
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaDescribeImg(
         imagePath: String,
         prompt: String,
         modelPath: String
@@ -190,26 +307,50 @@ object LlamaCppJni {
      * @return 1 if supported, 0 otherwise
      */
     @JvmStatic
-    external fun isCPUDotProdSupported(): Int
+    fun isCPUDotProdSupported(): Int {
+        requireNative()
+        return nativeIsCPUDotProdSupported()
+    }
+
+    @JvmStatic
+    private external fun nativeIsCPUDotProdSupported(): Int
 
     /**
      * Check CPU i8mm (Int8 Matrix Multiply) support
      * @return 1 if supported, 0 otherwise
      */
     @JvmStatic
-    external fun isCPUi8mmSupported(): Int
+    fun isCPUi8mmSupported(): Int {
+        requireNative()
+        return nativeIsCPUi8mmSupported()
+    }
+
+    @JvmStatic
+    private external fun nativeIsCPUi8mmSupported(): Int
 
     /**
      * Get available VRAM in bytes
      */
     @JvmStatic
-    external fun getAvailableVRAM(): Long
+    fun getAvailableVRAM(): Long {
+        requireNative()
+        return nativeGetAvailableVRAM()
+    }
+
+    @JvmStatic
+    private external fun nativeGetAvailableVRAM(): Long
 
     /**
      * Free model from memory
      */
     @JvmStatic
-    external fun llama_free()
+    fun llama_free() {
+        requireNative()
+        return nativeLlamaFree()
+    }
+
+    @JvmStatic
+    private external fun nativeLlamaFree()
 }
 
 /**
@@ -244,9 +385,7 @@ class LlamaCppEngine {
      */
     fun initialize(config: ModelConfig): Result<Unit> {
         return try {
-            if (!LlamaCppJni.loadLibrary()) {
-                return Result.failure(Exception("Failed to load llama-jni library"))
-            }
+            LlamaCppJni.requireNative()
 
             LlamaCppJni.llama_init(config.modelPath, config.useMMQ)
             currentConfig = config
@@ -319,13 +458,14 @@ class LlamaCppEngine {
     }
 
     /**
-     * Check hardware capabilities
+     * Hardware capabilities as reported by llama.cpp. Fails (instead of throwing
+     * [UnsatisfiedLinkError]) when `libllama-jni.so` is not packaged.
      */
-    fun getHardwareCapabilities(): HardwareCapabilities {
-        return HardwareCapabilities(
+    fun getHardwareCapabilities(): Result<HardwareCapabilities> = runCatching {
+        HardwareCapabilities(
             dotProdSupported = LlamaCppJni.isCPUDotProdSupported() == 1,
             i8mmSupported = LlamaCppJni.isCPUi8mmSupported() == 1,
-            availableVRAM = try { LlamaCppJni.getAvailableVRAM() } catch (e: Exception) { 0L }
+            availableVRAM = LlamaCppJni.getAvailableVRAM()
         )
     }
 

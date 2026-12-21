@@ -4,29 +4,53 @@ import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.Serializable
+import org.ninelym.llm.LanguageModels
 import org.ninelym.togai.util.ErrorHandler
+import java.io.File
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
+ * Decides whether a shell command proposed by the model may run. The UI implements it by showing
+ * the command to the user and returning their answer; returning false cancels the command.
+ */
+fun interface CommandConfirmation {
+    /** Ask the user whether [command] (proposed for their [request]) may run. */
+    suspend fun confirm(command: String, request: String): Boolean
+}
+
+/**
  * Togai+ Unified Automation Engine
  *
- * Orchestrates all Togai+ integrations for complex multi-step workflows:
+ * Orchestrates the Togai+ integrations for multi-step workflows:
  * - Termux (Linux commands, scripts, SSH, Git)
- * - CogAI (LLM Gateway, Speech, Attention)
- * - Total Commander (File operations, cloud storage) [Future]
- * - System Intelligence (Screen context, OCR) [Future]
+ * - The configured language model ([org.ninelym.llm.LanguageModels]) for text steps, and its
+ *   media endpoint for speech steps
+ * - Total Commander / local file operations ([totalCommander])
  */
-class TogaiPlusOrchestrator private constructor(
-    private val context: Context
+class TogaiPlusOrchestrator internal constructor(
+    private val context: Context,
+    private val model: ModelProvider = LanguageModels::current,
+    termuxService: TermuxIntegrationService? = null
 ) {
 
     companion object {
         private const val TAG = "TogaiPlusOrchestrator"
 
+        /** Commands refused even when the user confirms them (defence in depth). */
+        internal val BLOCKED_COMMAND_PATTERNS = listOf(
+            Regex("""rm\s+(-[a-zA-Z]*\s+)*(/|~|\${'$'}HOME)(\s|$|/\*)"""),
+            Regex("""\bmkfs\b"""),
+            Regex(""":\(\)\s*\{\s*:\|:&\s*\};:"""),
+            Regex("""\bdd\s+.*of=/dev/"""),
+            Regex(""">\s*/dev/(sd|block|mmcblk)"""),
+            Regex("""\bchmod\s+-R\s+[0-7]{3,4}\s+/(\s|$)""")
+        )
+
         @Volatile
         private var instance: TogaiPlusOrchestrator? = null
 
+        /** The app-wide instance (bound to the application context). */
         fun getInstance(context: Context): TogaiPlusOrchestrator {
             return instance ?: synchronized(this) {
                 instance ?: TogaiPlusOrchestrator(context.applicationContext).also {
@@ -36,23 +60,27 @@ class TogaiPlusOrchestrator private constructor(
         }
     }
 
-    // Service instances
+    /** Termux command execution. */
     val termux: TermuxIntegrationService by lazy {
-        TermuxIntegrationService.getInstance(context)
+        termuxService ?: TermuxIntegrationService.getInstance(context)
     }
 
-    val cogai: CogAIBridge by lazy {
-        CogAIBridge.getInstance(context)
+    /** Local and Total Commander file operations. */
+    val totalCommander: TotalCommanderService by lazy {
+        TotalCommanderService.getInstance(context)
     }
 
     // Orchestrator state
     private val _state = MutableStateFlow(OrchestratorState())
+
+    /** Availability of the integrations and number of running workflows. */
     val state: StateFlow<OrchestratorState> = _state.asStateFlow()
 
+    /** Availability of the integrations and number of running workflows. */
     data class OrchestratorState(
         val isInitialized: Boolean = false,
         val termuxAvailable: Boolean = false,
-        val cogaiAvailable: Boolean = false,
+        val modelConfigured: Boolean = false,
         val activeWorkflows: Int = 0,
         val lastError: String? = null
     )
@@ -60,12 +88,10 @@ class TogaiPlusOrchestrator private constructor(
     // ========== Initialization ==========
 
     /**
-     * Initialize all Togai+ services
+     * Check which integrations are usable: Termux (installed and permitted) and the configured
+     * language model. Fails when Termux is not installed.
      */
-    suspend fun initialize(
-        installCogAI: Boolean = true,
-        onProgress: (String) -> Unit = {}
-    ): InitResult {
+    suspend fun initialize(onProgress: (String) -> Unit = {}): InitResult {
         try {
             onProgress("Checking Termux...")
             val termuxStatus = termux.checkTermuxStatus()
@@ -74,31 +100,22 @@ class TogaiPlusOrchestrator private constructor(
                 return InitResult.Error("Termux is not installed. Please install from F-Droid.")
             }
 
-            _state.update { it.copy(termuxAvailable = true) }
-
-            if (installCogAI) {
-                onProgress("Setting up CogAI...")
-                if (!cogai.isInstalled()) {
-                    val installResult = cogai.install(onProgress)
-                    if (installResult is CogAIBridge.InstallResult.Error) {
-                        return InitResult.Error("CogAI installation failed: ${installResult.message}")
-                    }
-                }
-
-                onProgress("Starting CogAI server...")
-                if (cogai.startServer()) {
-                    _state.update { it.copy(cogaiAvailable = true) }
-                }
+            onProgress("Checking the language model...")
+            val modelConfigured = model().isSuccess
+            _state.update {
+                it.copy(
+                    isInitialized = true,
+                    termuxAvailable = termuxStatus.isFullyAvailable,
+                    modelConfigured = modelConfigured
+                )
             }
-
-            _state.update { it.copy(isInitialized = true) }
             onProgress("Togai+ ready!")
 
             return InitResult.Success(
                 termuxVersion = termuxStatus.termuxVersion,
-                cogaiRunning = _state.value.cogaiAvailable
+                termuxPermitted = termuxStatus.hasRunCommandPermission,
+                modelConfigured = modelConfigured
             )
-
         } catch (e: Exception) {
             ErrorHandler.logError(TAG, "Initialization failed", e)
             _state.update { it.copy(lastError = e.message) }
@@ -106,12 +123,16 @@ class TogaiPlusOrchestrator private constructor(
         }
     }
 
+    /** Outcome of [initialize]. */
     sealed class InitResult {
+        /** Termux is installed; the flags say whether commands and model steps can run. */
         data class Success(
             val termuxVersion: String?,
-            val cogaiRunning: Boolean
+            val termuxPermitted: Boolean,
+            val modelConfigured: Boolean
         ) : InitResult()
 
+        /** Togai+ cannot run; [message] says why. */
         data class Error(val message: String) : InitResult()
     }
 
@@ -122,11 +143,9 @@ class TogaiPlusOrchestrator private constructor(
      */
     enum class Service {
         TERMUX,
-        COGAI_LLM,
-        COGAI_SPEECH,
-        COGAI_ATTENTION,
-        FILE_SYSTEM,
-        NOTIFICATION
+        LLM,
+        SPEECH,
+        FILE
     }
 
     /**
@@ -233,8 +252,8 @@ class TogaiPlusOrchestrator private constructor(
 
         return when (step.service.uppercase()) {
             "TERMUX" -> executeTermuxStep(step.action, params)
-            "COGAI_LLM", "LLM" -> executeLLMStep(step.action, params)
-            "COGAI_SPEECH", "SPEECH" -> executeSpeechStep(step.action, params)
+            "LLM" -> executeLLMStep(step.action, params)
+            "SPEECH" -> executeSpeechStep(step.action, params)
             "FILE" -> executeFileStep(step.action, params)
             else -> false to "Unknown service: ${step.service}"
         }
@@ -299,7 +318,7 @@ class TogaiPlusOrchestrator private constructor(
         params: Map<String, String>
     ): Pair<Boolean, String> = try {
         runLLMStep(action, params)
-    } catch (e: CogAIException) {
+    } catch (e: IntegrationModelException) {
         false to (e.message ?: "Model request failed")
     }
 
@@ -310,48 +329,61 @@ class TogaiPlusOrchestrator private constructor(
         return when (action.lowercase()) {
             "chat", "ask" -> {
                 val prompt = params["prompt"] ?: return false to "Missing 'prompt' parameter"
-                val system = params["system"]
-                val model = params["model"] ?: "llama3.2"
-                val provider = params["provider"]
-
-                val response = cogai.ask(prompt, system, model, provider)
-                true to response
+                true to askModel(prompt, params["system"], model)
             }
             "summarize" -> {
                 val text = params["text"] ?: return false to "Missing 'text' parameter"
-                val response = cogai.ask(
+                true to askModel(
                     prompt = "Summarize the following text concisely:\n\n$text",
-                    systemPrompt = "You are a helpful assistant that summarizes text clearly and concisely."
+                    systemPrompt = "You are a helpful assistant that summarizes text clearly and concisely.",
+                    provider = model
                 )
-                true to response
             }
             "analyze" -> {
                 val text = params["text"] ?: return false to "Missing 'text' parameter"
-                val response = cogai.ask(
+                true to askModel(
                     prompt = "Analyze the following and provide insights:\n\n$text",
-                    systemPrompt = "You are an expert analyst. Provide clear, actionable insights."
+                    systemPrompt = "You are an expert analyst. Provide clear, actionable insights.",
+                    provider = model
                 )
-                true to response
             }
             else -> false to "Unknown LLM action: $action"
         }
     }
 
+    /**
+     * Speech steps use the configured media endpoint ([LanguageModels.currentMediaEndpoint]):
+     * `transcribe` (audio_path) returns the text, `synthesize` (text, [voice]) writes a WAV file
+     * to the cache directory and returns its path.
+     */
     private suspend fun executeSpeechStep(
         action: String,
         params: Map<String, String>
     ): Pair<Boolean, String> {
+        val endpoint = LanguageModels.currentMediaEndpoint().getOrElse {
+            return false to "No speech model endpoint: ${it.message}"
+        }
         return when (action.lowercase()) {
             "transcribe" -> {
                 val audioPath = params["audio_path"] ?: return false to "Missing 'audio_path' parameter"
-                val result = cogai.transcribe(audioPath)
-                (result.error == null && result.text.isNotBlank()) to (result.error ?: result.text.ifBlank { "Transcription returned no text" })
+                val audio = File(audioPath)
+                if (!audio.isFile) return false to "No audio file at $audioPath"
+                endpoint.transcribe(audio).fold(
+                    onSuccess = { text -> text.isNotBlank() to text.ifBlank { "Transcription returned no text" } },
+                    onFailure = { false to (it.message ?: "Transcription failed") }
+                )
             }
             "synthesize", "speak" -> {
                 val text = params["text"] ?: return false to "Missing 'text' parameter"
-                val voice = params["voice"] ?: "default"
-                val result = cogai.synthesize(text, voice)
-                (result.error == null && result.audio_path.isNotBlank()) to (result.error ?: result.audio_path.ifBlank { "Speech synthesis returned no audio" })
+                val voice = params["voice"] ?: "alloy"
+                endpoint.speech(text, voice).fold(
+                    onSuccess = { audio ->
+                        val out = File(File(context.cacheDir, "togai_speech").apply { mkdirs() }, "speech_${System.currentTimeMillis()}.wav")
+                        out.writeBytes(audio)
+                        true to out.absolutePath
+                    },
+                    onFailure = { false to (it.message ?: "Speech synthesis failed") }
+                )
             }
             else -> false to "Unknown Speech action: $action"
         }
@@ -364,19 +396,19 @@ class TogaiPlusOrchestrator private constructor(
         return when (action.lowercase()) {
             "read" -> {
                 val path = params["path"] ?: return false to "Missing 'path' parameter"
-                val result = termux.executeCommand("cat '$path'")
-                result.isSuccess to result.stdout
+                val result = termux.executeCommand("cat ${shellPath(path)}")
+                result.isSuccess to (if (result.isSuccess) result.stdout else result.stderr)
             }
             "write" -> {
                 val path = params["path"] ?: return false to "Missing 'path' parameter"
                 val content = params["content"] ?: return false to "Missing 'content' parameter"
-                val result = termux.executeCommand("cat > '$path' << 'TOGAI_EOF'\n$content\nTOGAI_EOF")
-                result.isSuccess to "File written to $path"
+                val result = termux.executeCommand("printf '%s' ${shellQuote(content)} > ${shellPath(path)}")
+                result.isSuccess to (if (result.isSuccess) "File written to $path" else result.stderr)
             }
             "list" -> {
                 val path = params["path"] ?: "."
-                val result = termux.executeCommand("ls -la '$path'")
-                result.isSuccess to result.stdout
+                val result = termux.executeCommand("ls -la ${shellPath(path)}")
+                result.isSuccess to (if (result.isSuccess) result.stdout else result.stderr)
             }
             "find" -> {
                 val pattern = params["pattern"] ?: "*"
@@ -408,7 +440,7 @@ class TogaiPlusOrchestrator private constructor(
                 id = "find_todos",
                 service = "TERMUX",
                 action = "command",
-                params = mapOf("command" to "grep -rn 'TODO\\|FIXME' $targetDir --include='*.kt' --include='*.java' --include='*.py' --include='*.js' 2>/dev/null | head -50"),
+                params = mapOf("command" to "grep -rn 'TODO\\|FIXME' ${shellPath(targetDir)} --include='*.kt' --include='*.java' --include='*.py' --include='*.js' 2>/dev/null | head -50"),
                 dependsOn = listOf("clone")
             ),
             WorkflowStep(
@@ -431,18 +463,19 @@ class TogaiPlusOrchestrator private constructor(
         description: String,
         packages: List<String> = emptyList()
     ): WorkflowResult {
+        val dir = shellPath("~/$projectName")
         val steps = mutableListOf(
             WorkflowStep(
                 id = "create_dir",
                 service = "TERMUX",
                 action = "command",
-                params = mapOf("command" to "mkdir -p ~/$projectName && cd ~/$projectName")
+                params = mapOf("command" to "mkdir -p $dir")
             ),
             WorkflowStep(
                 id = "create_venv",
                 service = "TERMUX",
                 action = "command",
-                params = mapOf("command" to "cd ~/$projectName && python -m venv venv"),
+                params = mapOf("command" to "cd $dir && python -m venv venv"),
                 dependsOn = listOf("create_dir")
             ),
             WorkflowStep(
@@ -472,7 +505,7 @@ class TogaiPlusOrchestrator private constructor(
                     id = "install_packages",
                     service = "TERMUX",
                     action = "command",
-                    params = mapOf("command" to "cd ~/$projectName && source venv/bin/activate && pip install ${packages.joinToString(" ")}"),
+                    params = mapOf("command" to "cd $dir && . venv/bin/activate && pip install ${packages.joinToString(" ") { shellQuote(it) }}"),
                     dependsOn = listOf("create_venv")
                 )
             )
@@ -494,10 +527,13 @@ class TogaiPlusOrchestrator private constructor(
                 val pingResult = termux.pingHost(host, count = 2)
 
                 if (!pingResult.isReachable) {
-                    val analysis = cogai.ask(
-                        prompt = "Server $host is not responding. Ping output: ${pingResult.rawOutput}. What might be wrong and what should I check?",
-                        systemPrompt = "You are a DevOps expert. Provide brief, actionable troubleshooting steps."
-                    )
+                    val analysis = runCatching {
+                        askModel(
+                            prompt = "Server $host is not responding. Ping output: ${pingResult.rawOutput}. What might be wrong and what should I check?",
+                            systemPrompt = "You are a DevOps expert. Provide brief, actionable troubleshooting steps.",
+                            provider = model
+                        )
+                    }.getOrElse { "(no analysis: ${it.message})" }
                     onAlert("🚨 Server $host is DOWN!\n\nAI Analysis:\n$analysis")
                 }
 
@@ -518,11 +554,12 @@ class TogaiPlusOrchestrator private constructor(
         val files = termux.findFiles(directory, pattern)
 
         for (file in files.take(10)) { // Limit to 10 files
-            val contentResult = termux.executeCommand("cat '$file'")
+            val contentResult = termux.executeCommand("cat ${shellQuote(file)}")
             if (contentResult.isSuccess) {
-                val analysis = cogai.ask(
+                val analysis = askModel(
                     prompt = "$prompt\n\nFile: $file\n\nContent:\n${contentResult.stdout.take(2000)}",
-                    systemPrompt = "You are a code analyst. Be concise."
+                    systemPrompt = "You are a code analyst. Be concise.",
+                    provider = model
                 )
                 results[file] = analysis
             }
@@ -541,7 +578,8 @@ class TogaiPlusOrchestrator private constructor(
         val contextResult = termux.executeCommand("pwd && date && uname -a")
         val context = if (contextResult.isSuccess) contextResult.stdout else ""
 
-        return cogai.ask(
+        return askModel(
+            provider = model,
             prompt = prompt,
             systemPrompt = """You are Togai+, an AI assistant integrated with a Linux environment via Termux.
                 |Current context:
@@ -553,22 +591,25 @@ class TogaiPlusOrchestrator private constructor(
     }
 
     /**
-     * Execute a natural language command
+     * Turn a natural-language request into one shell command with the model and run it in
+     * Termux — only after [confirmation] approves the exact command. Commands matching
+     * [BLOCKED_COMMAND_PATTERNS] are refused even when approved.
      */
-    suspend fun execute(naturalLanguageCommand: String): String {
-        // Ask AI to convert to shell command
-        val shellCommand = cogai.ask(
+    suspend fun execute(naturalLanguageCommand: String, confirmation: CommandConfirmation): String {
+        val shellCommand = askModel(
             prompt = "Convert this request to a single shell command (output ONLY the command, nothing else): $naturalLanguageCommand",
-            systemPrompt = "You are a shell expert. Output only the command, no explanations or markdown."
-        ).trim()
+            systemPrompt = "You are a shell expert. Output only the command, no explanations or markdown.",
+            provider = model
+        ).trim().removePrefix("```bash").removePrefix("```sh").removePrefix("```").removeSuffix("```").trim()
 
-        // Safety check - don't execute dangerous commands
-        val dangerous = listOf("rm -rf /", "mkfs", ":(){:|:&};:", "dd if=/dev/zero")
-        if (dangerous.any { shellCommand.contains(it) }) {
-            return "⚠️ Refusing to execute potentially dangerous command: $shellCommand"
+        if (shellCommand.isBlank()) return "The model proposed no command."
+        if (BLOCKED_COMMAND_PATTERNS.any { it.containsMatchIn(shellCommand) }) {
+            return "Refusing to execute potentially dangerous command: $shellCommand"
+        }
+        if (!confirmation.confirm(shellCommand, naturalLanguageCommand)) {
+            return "Cancelled: you did not approve the command: $shellCommand"
         }
 
-        // Execute the command
         val result = termux.executeCommand(shellCommand)
 
         return buildString {

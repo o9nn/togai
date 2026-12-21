@@ -1,6 +1,5 @@
 package org.ninelym.togai.integration
 
-import android.content.Context
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -35,7 +34,7 @@ class TermuxCommandInjectionTest {
     private val bin: File = File(sandbox, "bin").apply {
         mkdirs()
         // Tools that would touch the network, packages or other hosts do nothing here
-        listOf("curl", "wget", "git", "pkg", "ping", "ssh", "python", "node", "tar", "zip", "unzip", "7z", "tail", "npm", "yarn")
+        listOf("curl", "wget", "git", "pkg", "ping", "ssh", "python", "node", "tar", "zip", "unzip", "7z", "tail", "npm", "yarn", "crontab")
             .forEach { name -> File(this, name).apply { writeText("#!/bin/sh\nexit 0\n"); setExecutable(true) } }
     }
 
@@ -62,6 +61,10 @@ class TermuxCommandInjectionTest {
         coEvery { t.ssh(any(), any(), any(), any(), any(), any()) } coAnswers { callOriginal() }
         coEvery { t.python(any(), any(), any()) } coAnswers { callOriginal() }
         coEvery { t.node(any(), any()) } coAnswers { callOriginal() }
+        coEvery { t.scheduleCronJob(any(), any()) } coAnswers { callOriginal() }
+        coEvery { t.removeCronJob(any()) } coAnswers { callOriginal() }
+        coEvery { t.commandExists(any()) } coAnswers { callOriginal() }
+        coEvery { t.startHttpServer(any(), any()) } coAnswers { callOriginal() }
         return t
     }
 
@@ -96,10 +99,10 @@ class TermuxCommandInjectionTest {
         t.python("print(1)", args = listOf(evil))
         t.python("print('$evil')")
         t.node("console.log('$evil')")
-
-        val cogai = CogAIBridge(mockk<Context>(relaxed = true), t, "http://127.0.0.1:9")
-        cogai.configureProvider(evil, apiKey = evil, baseUrl = evil)
-        cogai.setDefaultProvider(evil)
+        t.scheduleCronJob("0 * * * *", "echo $evil")
+        t.removeCronJob(evil)
+        t.commandExists(evil)
+        t.startHttpServer(directory = "dir-$evil")
 
         assertFalse("caller-supplied text ran as shell in one of:\n${commands.joinToString("\n")}", marker.exists())
     }
