@@ -1,37 +1,39 @@
 package org.ninelym.togai.service
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.util.Log
-import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import org.ninelym.togai.R
+import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.ninelym.layla.notification.NotificationService
+import org.ninelym.layla.notification.PushMessageRouter
+import org.ninelym.layla.notification.PushRoute
+import org.ninelym.layla.tasker.WorkflowScheduler
+import org.ninelym.togai.TogaiApplication
 
 /**
  * Firebase Cloud Messaging service
- * 
- * Handles push notifications and remote messages
+ *
+ * Registers the FCM token with the configured push server and routes incoming messages (both the
+ * notification and the data payload, see [PushMessageRouter]) to the app's [NotificationService] or
+ * to a background workflow run.
  */
 class TogaiFirebaseMessagingService : FirebaseMessagingService() {
-    
+
     private val TAG = "TogaiFCM"
-    private val CHANNEL_ID = "togai_notifications"
-    
+
+    /** Stores the new token and sends it to the push server, if one is configured. */
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        Log.i(TAG, "New FCM token: $token")
-        
-        // Send token to server
+        Log.i(TAG, "New FCM token received")
         sendTokenToServer(token)
     }
-    
+
     private fun sendTokenToServer(token: String) {
         val prefs = getSharedPreferences("togai_prefs", MODE_PRIVATE)
         prefs.edit().putString("fcm_token", token).apply()
-        
+
         // Registered with the push server configured under "push_server_url", if any
         val server = prefs.getString("push_server_url", null)
         if (server == null) {
@@ -52,52 +54,37 @@ class TogaiFirebaseMessagingService : FirebaseMessagingService() {
             }
         }.start()
     }
-    
+
+    /** Routes the message (runs on a background thread). */
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        
         Log.i(TAG, "Message received from: ${message.from}")
-        
-        message.notification?.let { notification ->
-            // Only show what the sender actually sent
-            val body = notification.body ?: return@let
-            showNotification(
-                notification.title ?: "Togai",
-                body
-            )
-        }
-        
-        message.data.let { data ->
-            Log.i(TAG, "Message data: $data")
-            // Handle data payload
-        }
+        val route = PushMessageRouter.route(
+            data = message.data,
+            notificationTitle = message.notification?.title,
+            notificationBody = message.notification?.body,
+            messageId = message.messageId
+        )
+        handle(route)
     }
-    
-    private fun showNotification(title: String, body: String) {
-        createNotificationChannel()
-        
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setAutoCancel(true)
-            .build()
-        
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager.notify(System.currentTimeMillis().toInt(), notification)
-    }
-    
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Togai Notifications",
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
-            description = "General notifications from Togai"
+
+    /** Carries out [route] with the app's services. */
+    internal fun handle(route: PushRoute) {
+        val layla = (application as? TogaiApplication)?.layla
+        when (route) {
+            is PushRoute.ShowNotification -> {
+                val notifications = layla?.notificationService ?: NotificationService(applicationContext)
+                val result = runBlocking {
+                    if (route.sendAt != null) notifications.scheduleNotification(route.notification, route.sendAt)
+                    else notifications.showNotification(route.notification)
+                }
+                result.onFailure { Log.e(TAG, "Push notification not shown: ${it.message}") }
+                if (layla == null) notifications.shutdown()
+            }
+            is PushRoute.RunWorkflow -> runCatching {
+                WorkflowScheduler(applicationContext).enqueueRun(route.workflowId, route.variables)
+            }.onFailure { Log.e(TAG, "Could not queue workflow ${route.workflowId}", it) }
+            is PushRoute.Rejected -> Log.w(TAG, "Push message ignored: ${route.reason}")
         }
-        
-        val notificationManager = getSystemService(NotificationManager::class.java)
-        notificationManager.createNotificationChannel(channel)
     }
 }

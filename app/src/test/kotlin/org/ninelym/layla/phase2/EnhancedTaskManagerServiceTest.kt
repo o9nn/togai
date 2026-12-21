@@ -21,6 +21,11 @@ class EnhancedTaskManagerServiceTest {
     fun setup() {
         service = EnhancedTaskManagerService()
     }
+
+    @org.junit.After
+    fun teardown() {
+        service.shutdown()
+    }
     
     @Test
     fun `test service initialization`(): Unit = runBlocking {
@@ -124,7 +129,8 @@ class EnhancedTaskManagerServiceTest {
     fun `test get tasks by status`(): Unit = runBlocking {
         service.initialize()
         
-        service.scheduleTask("Queued Task") { TaskResult(true, "Done") }
+        // Due in a minute, so it is still queued when we look
+        service.scheduleTask("Queued Task", executeAfter = 60_000L) { TaskResult(true, "Done") }
         
         val queuedTasks = service.getTasksByStatus(TaskExecutionStatus.QUEUED)
         assertTrue("Should have queued tasks", queuedTasks.isNotEmpty())
