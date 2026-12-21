@@ -26,7 +26,13 @@ class ChatService(
     private val inferenceService: LaylaInferenceService,
     private val dao: ChatDao? = null,
     /** The characters conversations can be held with; read each time so late-loaded traits apply. */
-    private val characterCatalog: () -> List<ChatCharacter> = { listOf(ChatCharacter.LAYLA) }
+    private val characterCatalog: () -> List<ChatCharacter> = { listOf(ChatCharacter.LAYLA) },
+    /**
+     * Extra context for the model about the user's new message (e.g. relevant saved memories),
+     * appended to the system prompt; null or blank adds nothing. A failing lookup is logged and the
+     * reply goes ahead without it.
+     */
+    private val promptContext: suspend (userMessage: String) -> String? = { null }
 ) {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -243,7 +249,16 @@ class ChatService(
         }
         persist { upsertMessage(userMessage.toEntity()); upsertMessage(assistantMessage.toEntity()) }
 
-        val systemPrompt = parameters.systemPrompt ?: character(conversation.characterId).persona.system()
+        val basePrompt = parameters.systemPrompt ?: character(conversation.characterId).persona.system()
+        val extraContext = try {
+            promptContext(text)?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            java.util.logging.Logger.getLogger("ChatService").warning("Prompt context lookup failed: ${e.message}")
+            null
+        }
+        val systemPrompt = if (extraContext == null) basePrompt else "$basePrompt\n\n$extraContext"
         val streamed = StringBuilder()
         val inferenceResult = try {
             inferenceService.generate(history, parameters.copy(systemPrompt = systemPrompt)) { token ->

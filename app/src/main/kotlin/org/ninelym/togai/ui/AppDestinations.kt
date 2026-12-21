@@ -4,9 +4,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.ninelym.togai.ui.chat.ChatScreen
+import org.ninelym.togai.ui.memory.MemoriesRoute
 import org.ninelym.togai.ui.settings.ModelSettingsScreen
 import org.ninelym.togai.ui.status.StatusScreen
 
@@ -41,6 +43,9 @@ object AppDestinations {
     /** Chat with the characters. */
     val Chat = AppDestination("chat", "Chat", Icons.Filled.Email) { ChatScreen(it) }
 
+    /** The user's saved memories: search, edit, delete. */
+    val Memories = AppDestination("memories", "Memories", Icons.Filled.Star) { MemoriesRoute(it) }
+
     /** Model endpoint settings. */
     val Models = AppDestination("models", "Model settings", Icons.Filled.Settings) { ModelSettingsScreen(it) }
 
@@ -48,7 +53,7 @@ object AppDestinations {
     val Status = AppDestination("status", "Status", Icons.Filled.Info) { StatusScreen(it) }
 
     /** Every destination, in drawer order. */
-    val all: List<AppDestination> = listOf(Chat, Models, Status)
+    val all: List<AppDestination> = listOf(Chat, Memories, Models, Status)
 
     /** The screen the app opens on. */
     val start: AppDestination get() = all.first()

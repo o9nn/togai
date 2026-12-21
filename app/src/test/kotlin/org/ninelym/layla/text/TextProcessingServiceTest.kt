@@ -1,117 +1,115 @@
 package org.ninelym.layla.text
 
-import org.ninelym.layla.inference.LaylaInferenceService
-import org.ninelym.layla.chat.ChatService
 import kotlinx.coroutines.runBlocking
-import org.junit.Test
-import org.junit.Before
 import org.junit.After
-import kotlin.test.*
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.ninelym.layla.memory.ConceptEmbedder
+import org.ninelym.layla.memory.MemoryDatabase
+import org.ninelym.layla.memory.MemoryStore
+import org.ninelym.layla.memory.inMemoryMemoryDatabase
+import org.ninelym.llm.ChatMessage
+import org.ninelym.llm.GenerationOptions
+import org.ninelym.llm.LanguageModel
+import org.ninelym.llm.ModelEndpointConfig
+import org.ninelym.llm.ModelNotConfiguredException
+import org.ninelym.llm.OpenAICompatibleModel
+import org.ninelym.llm.Role
+import org.robolectric.RobolectricTestRunner
 
-/**
- * Tests for TextProcessingService
- */
+@RunWith(RobolectricTestRunner::class)
 class TextProcessingServiceTest {
-    
-    private lateinit var inferenceService: LaylaInferenceService
-    private lateinit var chatService: ChatService
-    private lateinit var textProcessingService: TextProcessingService
-    
+
+    private lateinit var db: MemoryDatabase
+    private lateinit var store: MemoryStore
+
     @Before
-    fun setup(): Unit = runBlocking {
-        inferenceService = LaylaInferenceService()
-        inferenceService.initialize()
-        chatService = ChatService(inferenceService)
-        textProcessingService = TextProcessingService(inferenceService, chatService)
+    fun setUp() {
+        db = inMemoryMemoryDatabase()
+        store = MemoryStore(db.memoryDao(), ConceptEmbedder())
     }
-    
+
     @After
-    fun teardown() {
-        textProcessingService.shutdown()
-        chatService.shutdown()
-        inferenceService.shutdown()
+    fun tearDown() = db.close()
+
+    /** Records the prompt it is given; its reply is not used as assistant text anywhere. */
+    private class RecordingModel : LanguageModel {
+        val prompts = mutableListOf<List<ChatMessage>>()
+        override val modelId = "recording"
+        override suspend fun chat(messages: List<ChatMessage>, options: GenerationOptions, onToken: ((String) -> Unit)?): Result<String> {
+            prompts += messages
+            onToken?.invoke("ok")
+            return Result.success("ok")
+        }
     }
-    
+
     @Test
-    fun `test remember text`(): Unit = runBlocking {
-        val text = "This is important information to remember"
-        val result = textProcessingService.rememberText(text, "Test Source")
-        
-        assertTrue(result.isSuccess)
-        val entry = result.getOrThrow()
-        
-        assertEquals(text, entry.content)
-        assertEquals("Test Source", entry.source)
+    fun `remember text stores it with its source app and auto tags`(): Unit = runBlocking {
+        val service = TextProcessingService({ store })
+        val saved = service.rememberText("Read https://example.org later", "com.android.chrome", "Chrome").getOrThrow()
+        assertEquals("Chrome", saved.entry.sourceLabel)
+        assertEquals("com.android.chrome", saved.entry.sourcePackage)
+        assertEquals(listOf("url"), saved.entry.tags)
+        assertEquals(saved.entry.id, store.all().single().id)
     }
-    
+
     @Test
-    fun `test search memories`(): Unit = runBlocking {
-        textProcessingService.rememberText("Quantum computing is fascinating", "Article")
-        textProcessingService.rememberText("Machine learning algorithms", "Book")
-        textProcessingService.rememberText("Quantum mechanics principles", "Paper")
-        
-        val results = textProcessingService.searchMemories("quantum")
-        assertEquals(2, results.size)
+    fun `remember fails clearly when the store is unavailable`(): Unit = runBlocking {
+        val service = TextProcessingService({ throw IllegalStateException("The memory store needs an Android Context") })
+        val error = service.rememberText("x").exceptionOrNull()
+        assertTrue(error?.message!!.contains("Android Context"))
     }
-    
+
     @Test
-    fun `test get all memories`(): Unit = runBlocking {
-        textProcessingService.rememberText("Text 1", "Source 1")
-        textProcessingService.rememberText("Text 2", "Source 2")
-        
-        val memories = textProcessingService.getAllMemories()
-        assertEquals(2, memories.size)
+    fun `asking without a configured model fails instead of answering`(): Unit = runBlocking {
+        val service = TextProcessingService({ store }, modelProvider = { Result.failure(ModelNotConfiguredException()) })
+        assertTrue(service.askAboutText("Some text").exceptionOrNull() is ModelNotConfiguredException)
     }
-    
+
     @Test
-    fun `test delete memory`(): Unit = runBlocking {
-        val result = textProcessingService.rememberText("Test text", "Source")
-        val entry = result.getOrThrow()
-        
-        val deleted = textProcessingService.deleteMemory(entry.id)
-        assertTrue(deleted)
-        
-        val memory = textProcessingService.getMemory(entry.id)
-        assertNull(memory)
+    fun `asking about text sends the selection, source, question and relevant memories to the model`(): Unit = runBlocking {
+        store.remember("My dog is allergic to chicken", sourceLabel = "Notes")
+        store.remember("Spaghetti night is Thursday")
+        val model = RecordingModel()
+        val service = TextProcessingService({ store }, modelProvider = { Result.success(model) })
+        val streamed = StringBuilder()
+
+        val reply = service.askAboutText("New puppy food formula with chicken", "Is this OK for my dog?", "Chrome") { streamed.append(it) }
+
+        assertEquals("ok", reply.getOrThrow())
+        assertEquals("ok", streamed.toString())
+        val prompt = model.prompts.single()
+        assertEquals(Role.SYSTEM, prompt.first().role)
+        assertTrue(prompt.any { it.role == Role.SYSTEM && it.content.contains("allergic to chicken") })
+        assertFalse(prompt.any { it.content.contains("Spaghetti night") })
+        val user = prompt.last()
+        assertEquals(Role.USER, user.role)
+        assertTrue(user.content.contains("New puppy food formula with chicken"))
+        assertTrue(user.content.contains("(from Chrome)"))
+        assertTrue(user.content.endsWith("Is this OK for my dog?"))
     }
-    
+
     @Test
-    fun `test tag memory`(): Unit = runBlocking {
-        val result = textProcessingService.rememberText("Test text", "Source")
-        val entry = result.getOrThrow()
-        
-        val tagged = textProcessingService.tagMemory(entry.id, listOf("important", "urgent"))
-        assertTrue(tagged)
-        
-        val memories = textProcessingService.getMemoriesByTag("important")
-        assertEquals(1, memories.size)
+    fun `default question and truncation`() {
+        val long = "a".repeat(TextProcessingService.MAX_TEXT_CHARS + 10)
+        val message = TextProcessingService.buildUserMessage(long, TextProcessingService.DEFAULT_QUESTION, null)
+        assertTrue(message.contains("cut to its first"))
+        assertFalse(message.contains("a".repeat(TextProcessingService.MAX_TEXT_CHARS + 1)))
+        assertEquals(listOf("email", "long-form"),
+            TextProcessingService.autoTags("mail me at a@b.co " + "word ".repeat(60)))
     }
-    
+
     @Test
-    fun `test chat with text`(): Unit = runBlocking {
-        // The assistant reply is generated by the served model (TOGAI_LLM_*)
-        org.junit.Assume.assumeTrue("no live model configured", org.ninelym.llm.ModelEndpointConfig.fromEnvironment() != null)
-        val text = "Machine learning is transforming technology"
-        val result = textProcessingService.chatWithText(text, "Article")
-        
-        assertTrue(result.isSuccess)
-        val context = result.getOrThrow()
-        
-        assertNotNull(context.conversationId)
-        assertEquals(text, context.originalText)
-        assertEquals("Article", context.source)
-    }
-    
-    @Test
-    fun `test memory access count increment`(): Unit = runBlocking {
-        val result = textProcessingService.rememberText("Test text", "Source")
-        val entry = result.getOrThrow()
-        
-        assertEquals(0, entry.accessCount)
-        
-        // Access the memory
-        val accessed = textProcessingService.getMemory(entry.id)
-        assertNotNull(accessed)
-        assertEquals(1, accessed.accessCount)
+    fun `live model answers about selected text`(): Unit = runBlocking {
+        val config = ModelEndpointConfig.fromEnvironment()
+        assumeTrue("no live model configured (TOGAI_LLM_BASE_URL/TOGAI_LLM_MODEL)", config != null)
+        val service = TextProcessingService({ store }, modelProvider = { Result.success(OpenAICompatibleModel(config!!)) })
+        val reply = service.askAboutText("Machine learning is a subset of artificial intelligence.", "In one sentence, what is this about?")
+        assertTrue(reply.getOrThrow().isNotBlank())
     }
 }
