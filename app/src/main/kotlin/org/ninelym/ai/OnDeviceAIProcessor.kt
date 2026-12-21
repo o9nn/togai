@@ -14,12 +14,13 @@ import java.util.concurrent.ConcurrentHashMap
  * maintaining privacy and security while offering personalized AI experiences.
  */
 class OnDeviceAIProcessor(
-    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
+    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
+    /** Stores conversations and characters encrypted; pass one with a storage dir to persist them. */
+    private val privacyManager: PrivacyManager = PrivacyManager()
 ) {
     
     private val modelCache = ConcurrentHashMap<String, AIModel>()
     private val characterSystem = CharacterSystem()
-    private val privacyManager = PrivacyManager()
     private val imageGenerator = LocalImageGenerator()
     
     /**

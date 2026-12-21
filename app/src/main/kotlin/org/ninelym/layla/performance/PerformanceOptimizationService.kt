@@ -1,15 +1,36 @@
 package org.ninelym.layla.performance
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import okhttp3.Cache
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlin.system.measureTimeMillis
 
 /**
- * Performance Optimization Service for monitoring and improving system performance.
- * Tracks memory usage, battery consumption, network efficiency, and provides optimization recommendations.
+ * Performance Optimization Service: memory and cache metrics of this process, the device's
+ * battery / power-saver / thermal state (BatteryManager, PowerManager), and network settings
+ * derived from the current connection that are applied to the app's shared OkHttp client
+ * ([configureHttpClient]).
  */
-class PerformanceOptimizationService {
+class PerformanceOptimizationService(
+    /** Android context for battery, power and connectivity readings; null on a plain JVM. */
+    private val context: Context? = null
+) {
     
     private val _performanceMetrics = MutableStateFlow(PerformanceMetrics())
     val performanceMetrics: StateFlow<PerformanceMetrics> = _performanceMetrics.asStateFlow()
@@ -43,7 +64,8 @@ class PerformanceOptimizationService {
             memoryUsagePercent = memoryUsagePercent,
             maxMemoryMB = maxMemory / (1024 * 1024),
             cacheSize = memoryCache.size,
-            uptimeMs = System.currentTimeMillis() - startTime
+            uptimeMs = System.currentTimeMillis() - startTime,
+            battery = readBatteryStatus()
         )
         
         // Generate optimization suggestions if needed
@@ -118,71 +140,93 @@ class PerformanceOptimizationService {
     /**
      * Clean expired cache entries
      */
-    private fun cleanExpiredCache() {
+    private fun cleanExpiredCache(): Int {
         val now = System.currentTimeMillis()
         val keysToRemove = memoryCache.entries
             .filter { now - it.value.timestamp > it.value.ttlMs }
             .map { it.key }
         
         keysToRemove.forEach { memoryCache.remove(it) }
+        return keysToRemove.size
     }
     
     /**
-     * Optimize memory usage
+     * Removes expired cache entries and asks the runtime for a garbage collection, then measures
+     * the heap again (after a short non-blocking pause). [MemoryOptimizationResult.expiredCacheCleared]
+     * is the number of entries removed.
      */
-    fun optimizeMemory(): MemoryOptimizationResult {
+    suspend fun optimizeMemory(): MemoryOptimizationResult = withContext(Dispatchers.Default) {
         val beforeMemory = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
-        
-        // Clear expired cache
-        cleanExpiredCache()
-        
-        // Suggest garbage collection (hint only)
-        System.gc()
-        
-        Thread.sleep(100) // Give GC time to run
-        
+        val removed = cleanExpiredCache()
+        System.gc() // a hint only
+        delay(100)
         val afterMemory = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
         val freedMemory = beforeMemory - afterMemory
-        
         updateMetrics()
-        
-        return MemoryOptimizationResult(
+        MemoryOptimizationResult(
             freedMemoryMB = freedMemory / (1024 * 1024),
-            expiredCacheCleared = memoryCache.size,
-            success = freedMemory > 0
+            expiredCacheCleared = removed,
+            success = freedMemory > 0 || removed > 0
         )
     }
-    
+
     /**
-     * Get battery efficiency recommendations
+     * The device's battery and power state, or null without an Android context: charge level
+     * and charging (BatteryManager), power saver and thermal status (PowerManager).
+     */
+    fun readBatteryStatus(): BatteryStatus? {
+        val ctx = context ?: return null
+        val battery = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
+        val power = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val level = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+        return BatteryStatus(
+            levelPercent = level,
+            charging = battery.isCharging,
+            powerSaveMode = power?.isPowerSaveMode ?: false,
+            thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null,
+            ignoringBatteryOptimizations = power?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+        )
+    }
+
+    /**
+     * Battery recommendations from the measured battery/power state (empty without an Android
+     * context or when nothing calls for one).
      */
     fun getBatteryOptimizations(): List<BatteryOptimization> {
-        val metrics = _performanceMetrics.value
+        val status = readBatteryStatus() ?: return emptyList()
         val optimizations = mutableListOf<BatteryOptimization>()
-        
-        // Check for high memory usage
-        if (metrics.memoryUsagePercent > 80) {
-            optimizations.add(BatteryOptimization(
-                category = OptimizationCategory.MEMORY,
-                impact = Impact.HIGH,
-                description = "High memory usage detected (${metrics.memoryUsagePercent.toInt()}%)",
-                recommendation = "Clear cache and close unused features"
-            ))
+        val level = status.levelPercent
+        if (level != null && level <= 15 && !status.charging) {
+            optimizations += BatteryOptimization(
+                OptimizationCategory.BATTERY, Impact.HIGH,
+                "Battery is at $level% and not charging",
+                "Use a smaller model or a remote endpoint, and pause cloud sync until charging"
+            )
+        } else if (level != null && level <= 30 && !status.charging) {
+            optimizations += BatteryOptimization(
+                OptimizationCategory.BATTERY, Impact.MEDIUM,
+                "Battery is at $level%",
+                "Long generations and image generation drain the battery quickly; prefer short replies"
+            )
         }
-        
-        // Check cache size
-        if (metrics.cacheSize > 100) {
-            optimizations.add(BatteryOptimization(
-                category = OptimizationCategory.CACHE,
-                impact = Impact.MEDIUM,
-                description = "Large cache size: ${metrics.cacheSize} entries",
-                recommendation = "Clear expired cache entries to reduce memory footprint"
-            ))
+        if (status.powerSaveMode) {
+            optimizations += BatteryOptimization(
+                OptimizationCategory.BATTERY, Impact.MEDIUM,
+                "Battery saver is on",
+                "Background sync is deferred by the system; network requests use longer timeouts"
+            )
         }
-        
+        val thermal = status.thermalStatus
+        if (thermal != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && thermal >= PowerManager.THERMAL_STATUS_SEVERE) {
+            optimizations += BatteryOptimization(
+                OptimizationCategory.PERFORMANCE, Impact.HIGH,
+                "The device is overheating (thermal status $thermal)",
+                "Pause on-device generation until it cools down"
+            )
+        }
         return optimizations
     }
-    
+
     /**
      * Record performance snapshot
      */
@@ -293,22 +337,79 @@ class PerformanceOptimizationService {
     }
     
     /**
-     * Get network optimization strategies
+     * Network settings for the current connection: longer timeouts and fewer retries on metered
+     * connections or in battery saver, response caching always. Apply them with [configureHttpClient].
      */
     fun getNetworkOptimizations(): NetworkOptimizationStrategy {
+        val metered = context?.let { ctx ->
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.isActiveNetworkMetered
+        } ?: false
+        val constrained = metered || readBatteryStatus()?.powerSaveMode == true
         return NetworkOptimizationStrategy(
-            batchRequests = true,
             useCompression = true,
             cacheResponses = true,
-            timeoutMs = 30000,
+            timeoutMs = if (constrained) 60_000 else 30_000,
             retryPolicy = RetryPolicy(
-                maxRetries = 3,
+                maxRetries = if (constrained) 1 else 3,
                 backoffMs = 1000,
                 exponentialBackoff = true
-            )
+            ),
+            meteredConnection = metered
         )
     }
+
+    /**
+     * Applies [getNetworkOptimizations] to [builder]: call timeout, retries of idempotent
+     * requests with backoff, and (with [cacheDir]) an HTTP response cache. Response compression
+     * is OkHttp's transparent gzip, which is on by default.
+     */
+    fun configureHttpClient(builder: OkHttpClient.Builder, cacheDir: File? = null): OkHttpClient.Builder {
+        val strategy = getNetworkOptimizations()
+        builder.callTimeout(strategy.timeoutMs, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .addInterceptor(RetryInterceptor(strategy.retryPolicy))
+        if (strategy.cacheResponses && cacheDir != null) builder.cache(Cache(File(cacheDir, "http"), 10L * 1024 * 1024))
+        return builder
+    }
 }
+
+/**
+ * Retries idempotent requests (GET, HEAD, PUT, DELETE) that fail with an I/O error or a 5xx
+ * response, waiting [RetryPolicy.backoffMs] (doubling when exponential) on OkHttp's thread.
+ */
+class RetryInterceptor(private val policy: RetryPolicy) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        if (request.method !in setOf("GET", "HEAD", "PUT", "DELETE")) return chain.proceed(request)
+        var attempt = 0
+        while (true) {
+            val outcome = try {
+                chain.proceed(request)
+            } catch (e: IOException) {
+                if (attempt >= policy.maxRetries) throw e
+                null
+            }
+            if (outcome != null && (outcome.code < 500 || attempt >= policy.maxRetries)) return outcome
+            outcome?.close()
+            val wait = if (policy.exponentialBackoff) policy.backoffMs shl attempt else policy.backoffMs
+            Thread.sleep(wait)
+            attempt++
+        }
+    }
+}
+
+/** Battery and power state of the device. */
+data class BatteryStatus(
+    /** Charge level 0-100, or null if the device doesn't report it. */
+    val levelPercent: Int?,
+    val charging: Boolean,
+    val powerSaveMode: Boolean,
+    /** PowerManager thermal status (API 29+), null if unknown. */
+    val thermalStatus: Int?,
+    /** Whether the app is exempt from battery optimisations (Doze). */
+    val ignoringBatteryOptimizations: Boolean
+)
 
 /**
  * Current performance metrics
@@ -318,7 +419,9 @@ data class PerformanceMetrics(
     val memoryUsagePercent: Float = 0f,
     val maxMemoryMB: Long = 0,
     val cacheSize: Int = 0,
-    val uptimeMs: Long = 0
+    val uptimeMs: Long = 0,
+    /** Battery/power state, null without an Android context. */
+    val battery: BatteryStatus? = null
 )
 
 /**
@@ -395,11 +498,15 @@ data class OptimizationSuggestion(
  * Network optimization strategy
  */
 data class NetworkOptimizationStrategy(
-    val batchRequests: Boolean,
+    /** Responses are gzip-compressed in transit (OkHttp's transparent gzip). */
     val useCompression: Boolean,
+    /** An HTTP response cache is installed. */
     val cacheResponses: Boolean,
+    /** Whole-call timeout. */
     val timeoutMs: Long,
-    val retryPolicy: RetryPolicy
+    val retryPolicy: RetryPolicy,
+    /** The active network is metered. */
+    val meteredConnection: Boolean = false
 )
 
 /**

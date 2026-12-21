@@ -73,6 +73,11 @@
         android:networkSecurityConfig="@xml/network_security_config"
         tools:targetApi="31">
         
+        <!-- Analytics stay on the device: Firebase Analytics collects nothing until the user opts in
+             (AnalyticsMonitoringService.setCloudAnalyticsEnabled), and never the advertising id. -->
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
+        <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
+
         <!-- Main Activity -->
         <activity
             android:name=".MainActivity"

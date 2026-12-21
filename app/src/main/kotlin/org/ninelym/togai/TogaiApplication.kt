@@ -84,10 +84,42 @@ class TogaiApplication : Application() {
                 Log.e(TAG, "Chat service unavailable", e)
             }
         }
+
+        startAccountAndDataServices()
         
         Log.i(TAG, "Togai Application initialized successfully")
     }
     
+    /**
+     * Sign-in, billing, analytics, privacy and sync: restores the saved session, measures
+     * foreground sessions and chat outcomes into local analytics, restores purchases from Google
+     * Play, and starts the offline sync queue (delivered through cloud sync once it is set up).
+     */
+    private fun startAccountAndDataServices() {
+        try {
+            registerActivityLifecycleCallbacks(org.ninelym.layla.analytics.SessionTracker(layla.analyticsService))
+        } catch (e: Exception) {
+            Log.e(TAG, "Session tracking unavailable", e)
+        }
+        applicationScope.launch {
+            runCatching { layla.analyticsService.initialize(privacyRespecting = true) }
+                .onFailure { Log.e(TAG, "Analytics unavailable", it) }
+            runCatching { org.ninelym.layla.analytics.ChatAnalyticsObserver(layla.chatService, layla.analyticsService).start(applicationScope) }
+                .onFailure { Log.e(TAG, "Chat analytics unavailable", it) }
+            layla.authService.initialize().onFailure { Log.e(TAG, "Saved session could not be restored", it) }
+            runCatching { layla.offlineSync?.initialize(layla.cloudSyncService) }
+                .onFailure { Log.e(TAG, "Offline sync queue unavailable", it) }
+            val user = layla.authService.currentUser.value
+            if (layla.cloudSyncService.isEnabled && user != null) {
+                layla.cloudSyncService.initialize(user.id).onFailure { Log.w(TAG, "Cloud sync not connected: ${it.message}") }
+            }
+            runCatching { layla.privacyService.initialize() }.onFailure { Log.e(TAG, "Privacy service unavailable", it) }
+        }
+        applicationScope.launch {
+            layla.billingService.initialize().onFailure { Log.w(TAG, "Google Play Billing unavailable: ${it.message}") }
+        }
+    }
+
     /**
      * Initialize core optimization systems
      */

@@ -1,58 +1,217 @@
 package org.ninelym.layla.analytics
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.Collections
 
 /**
- * Analytics and Monitoring Service for privacy-respecting usage analytics,
- * error tracking, performance metrics, and system health monitoring.
+ * Analytics and Monitoring Service: usage events, errors, performance metrics and foreground
+ * sessions, measured on the device and stored in [AnalyticsDatabase] (when a [dao] is given).
+ *
+ * Everything stays local. Firebase Analytics is bundled but its collection is disabled in the
+ * manifest; it only receives events if the user opts in with [setCloudAnalyticsEnabled], which
+ * calls [cloudCollection] (the app wires it to `FirebaseAnalytics.setAnalyticsCollectionEnabled`)
+ * and forwards events to [cloudLogger].
  */
-class AnalyticsMonitoringService {
-    
+class AnalyticsMonitoringService(
+    private val dao: AnalyticsDao? = null,
+    /** Persists the user's analytics choices; null = memory only. */
+    private val settingsFile: File? = null,
+    /** Turns third-party (Firebase) analytics collection on or off; null = not available. */
+    private val cloudCollection: ((Boolean) -> Unit)? = null,
+    /** Sends an event to the third-party service while opted in. */
+    private val cloudLogger: ((String, Map<String, String>) -> Unit)? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** How long stored analytics are kept. */
+    private val retentionMs: Long = 30L * 24 * 60 * 60 * 1000
+) {
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val json = Json { ignoreUnknownKeys = true }
+
     private val _systemHealth = MutableStateFlow(SystemHealth())
+
+    /** Current health summary. */
     val systemHealth: StateFlow<SystemHealth> = _systemHealth.asStateFlow()
-    
+
     private val _usageMetrics = MutableStateFlow(UsageMetrics())
+
+    /** Current usage summary. */
     val usageMetrics: StateFlow<UsageMetrics> = _usageMetrics.asStateFlow()
-    
-    private val eventLog = mutableListOf<AnalyticsEvent>()
-    private val errorLog = mutableListOf<ErrorEvent>()
-    private val performanceLog = mutableListOf<PerformanceMetric>()
-    
+
+    private val eventLog: MutableList<AnalyticsEvent> = Collections.synchronizedList(mutableListOf())
+    private val errorLog: MutableList<ErrorEvent> = Collections.synchronizedList(mutableListOf())
+    private val performanceLog: MutableList<PerformanceMetric> = Collections.synchronizedList(mutableListOf())
+    private val sessionLog: MutableList<SessionRecord> = Collections.synchronizedList(mutableListOf())
+
+    @Serializable
+    private data class Settings(val localEnabled: Boolean = true, val cloudOptIn: Boolean = false)
+
+    private var settings: Settings = settingsFile?.takeIf { it.isFile }
+        ?.let { runCatching { json.decodeFromString<Settings>(it.readText()) }.getOrNull() } ?: Settings()
+
     private var privacyMode = true  // Privacy-first by default
-    private var startTime = System.currentTimeMillis()
-    
+    private var startTime = clock()
+    private var openSession: SessionRecord? = null
+    private val sessionIdDeferred = Collections.synchronizedMap(mutableMapOf<SessionRecord, CompletableDeferred<Long>>())
+
+    /** Database writes, applied in order by one consumer. */
+    private val writes = Channel<suspend AnalyticsDao.() -> Unit>(Channel.UNLIMITED)
+    private val loaded = CompletableDeferred<Unit>()
+
+    /** Why loading stored analytics failed, or null. */
+    @Volatile
+    var loadError: Throwable? = null
+        private set
+
+    init {
+        if (dao == null) loaded.complete(Unit) else scope.launch {
+            try {
+                loadStored(dao)
+            } catch (e: Exception) {
+                loadError = e
+            } finally {
+                loaded.complete(Unit)
+            }
+            for (write in writes) {
+                try { dao.write() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    android.util.Log.e("Analytics", "Failed to store analytics", e)
+                }
+            }
+        }
+        if (settings.cloudOptIn) runCatching { cloudCollection?.invoke(true) }
+    }
+
+    /** Suspends until stored analytics have been loaded. */
+    suspend fun awaitLoaded() = loaded.await()
+
+    /** Suspends until every change so far has been written. */
+    suspend fun flush() {
+        if (dao == null) return
+        val done = CompletableDeferred<Unit>()
+        writes.send { done.complete(Unit) }
+        done.await()
+    }
+
+    private suspend fun loadStored(dao: AnalyticsDao) {
+        val since = clock() - retentionMs
+        dao.pruneEvents(since); dao.pruneErrors(since); dao.pruneMetrics(since); dao.pruneSessions(since)
+        val events = dao.eventsSince(since, MAX_EVENTS).map {
+            AnalyticsEvent(it.timestamp, EventType.valueOf(it.type), it.name, json.decodeFromString(it.properties))
+        }
+        val errors = dao.errorsSince(since, MAX_ERRORS).map {
+            ErrorEvent(it.timestamp, it.errorType, it.message, it.stackTrace, ErrorSeverity.valueOf(it.severity))
+        }
+        val metrics = dao.metricsSince(since, MAX_METRICS).map {
+            PerformanceMetric(it.timestamp, it.operation, it.durationMs, it.memoryUsageMB, it.success)
+        }
+        // A session left open by a killed process ends at its last recorded event
+        val sessions = dao.sessionsSince(since).map { s ->
+            val end = s.endTime ?: (dao.lastEventAfter(s.startTime) ?: s.startTime).also { dao.endSession(s.id, it) }
+            SessionRecord(s.startTime, end)
+        }
+        synchronized(eventLog) { eventLog.addAll(0, events) }
+        synchronized(errorLog) { errorLog.addAll(0, errors) }
+        synchronized(performanceLog) { performanceLog.addAll(0, metrics) }
+        synchronized(sessionLog) { sessionLog.addAll(0, sessions) }
+        updateUsageMetrics()
+        updateSystemHealth()
+    }
+
+    /** Whether local analytics collection is on (default on; it never leaves the device). */
+    val localAnalyticsEnabled: Boolean get() = settings.localEnabled
+
+    /** Whether the user opted in to third-party (Firebase) analytics. */
+    val cloudAnalyticsEnabled: Boolean get() = settings.cloudOptIn
+
+    /** Turns local analytics collection on or off (persisted). Turning it off stops recording. */
+    fun setLocalAnalyticsEnabled(enabled: Boolean) {
+        settings = settings.copy(localEnabled = enabled)
+        saveSettings()
+    }
+
+    /**
+     * Opts in to (or out of) third-party analytics: enables Firebase Analytics collection through
+     * [cloudCollection] and forwards subsequent events. Fails if no third-party service is wired.
+     */
+    fun setCloudAnalyticsEnabled(enabled: Boolean): Result<Unit> = runCatching {
+        val toggle = cloudCollection ?: throw IllegalStateException("No third-party analytics service is available")
+        toggle(enabled)
+        settings = settings.copy(cloudOptIn = enabled)
+        saveSettings()
+    }
+
+    private fun saveSettings() {
+        settingsFile?.let { it.parentFile?.mkdirs(); it.writeText(json.encodeToString(settings)) }
+    }
+
     /**
      * Initialize analytics and monitoring service
      */
     fun initialize(privacyRespecting: Boolean = true) {
         privacyMode = privacyRespecting
-        startTime = System.currentTimeMillis()
-        
+        startTime = clock()
         recordEvent(AnalyticsEvent(
             eventType = EventType.SYSTEM,
             eventName = "service_initialized",
             properties = mapOf("privacy_mode" to privacyMode.toString())
         ))
-        
         updateSystemHealth()
     }
-    
+
+    /** A foreground session started (the first activity became visible). */
+    fun sessionStarted() {
+        if (!settings.localEnabled || openSession != null) return
+        val session = SessionRecord(clock(), null)
+        openSession = session
+        sessionLog.add(session)
+        val id = CompletableDeferred<Long>()
+        sessionIdDeferred[session] = id
+        writes.trySend { id.complete(insertSession(SessionEntity(startTime = session.startTime))) }
+        recordEvent(AnalyticsEvent(eventType = EventType.SYSTEM, eventName = "session_start"))
+        updateUsageMetrics()
+    }
+
+    /** The foreground session ended (the last visible activity stopped). */
+    fun sessionEnded() {
+        val session = openSession ?: return
+        openSession = null
+        val ended = session.copy(endTime = clock())
+        synchronized(sessionLog) {
+            val index = sessionLog.indexOfFirst { it === session }
+            if (index >= 0) sessionLog[index] = ended
+        }
+        sessionIdDeferred.remove(session)?.let { id -> writes.trySend { endSession(id.await(), ended.endTime!!) } }
+        recordEvent(AnalyticsEvent(eventType = EventType.SYSTEM, eventName = "session_end",
+            properties = mapOf("duration_ms" to (ended.endTime!! - ended.startTime).toString())))
+        updateUsageMetrics()
+    }
+
     /**
      * Track user event (privacy-respecting)
      */
     fun trackEvent(eventName: String, properties: Map<String, String> = emptyMap()) {
-        // Events stay on the device; nothing is sent to an external analytics service
         recordEvent(AnalyticsEvent(
             eventType = EventType.USER_ACTION,
             eventName = eventName,
             properties = if (privacyMode) sanitizeProperties(properties) else properties
         ))
-        
         updateUsageMetrics()
     }
-    
+
     /**
      * Track feature usage
      */
@@ -62,10 +221,9 @@ class AnalyticsMonitoringService {
             eventName = featureName,
             properties = durationMs?.let { mapOf("duration_ms" to it.toString()) } ?: emptyMap()
         ))
-        
         updateUsageMetrics()
     }
-    
+
     /**
      * Track error
      */
@@ -75,24 +233,21 @@ class AnalyticsMonitoringService {
         stackTrace: String? = null,
         severity: ErrorSeverity = ErrorSeverity.MEDIUM
     ) {
+        if (!settings.localEnabled) return
         val errorEvent = ErrorEvent(
-            timestamp = System.currentTimeMillis(),
+            timestamp = clock(),
             errorType = errorType,
             errorMessage = if (privacyMode) sanitizeErrorMessage(errorMessage) else errorMessage,
             stackTrace = if (privacyMode) null else stackTrace,
             severity = severity
         )
-        
         errorLog.add(errorEvent)
-        
-        // Keep only last 500 errors
-        if (errorLog.size > 500) {
-            errorLog.removeAt(0)
-        }
-        
+        trim(errorLog, MAX_ERRORS)
+        writes.trySend { insertError(ErrorEntity(timestamp = errorEvent.timestamp, errorType = errorEvent.errorType,
+            message = errorEvent.errorMessage, stackTrace = errorEvent.stackTrace, severity = errorEvent.severity.name)) }
         updateSystemHealth()
     }
-    
+
     /**
      * Record performance metric
      */
@@ -102,30 +257,52 @@ class AnalyticsMonitoringService {
         memoryUsageMB: Long? = null,
         success: Boolean = true
     ) {
-        val metric = PerformanceMetric(
-            timestamp = System.currentTimeMillis(),
-            operationName = operationName,
-            durationMs = durationMs,
-            memoryUsageMB = memoryUsageMB,
-            success = success
-        )
-        
+        if (!settings.localEnabled) return
+        val metric = PerformanceMetric(clock(), operationName, durationMs, memoryUsageMB, success)
         performanceLog.add(metric)
-        
-        // Keep only last 1000 metrics
-        if (performanceLog.size > 1000) {
-            performanceLog.removeAt(0)
-        }
-        
+        trim(performanceLog, MAX_METRICS)
+        writes.trySend { insertMetric(MetricEntity(timestamp = metric.timestamp, operation = operationName,
+            durationMs = durationMs, memoryUsageMB = memoryUsageMB, success = success)) }
         updateSystemHealth()
     }
-    
+
+    /** Number of stored analytics records (events, errors, metrics, sessions). */
+    suspend fun storedRecordCount(): Int = dao?.rowCount() ?: (eventLog.size + errorLog.size + performanceLog.size + sessionLog.size)
+
+    /** Every recorded event, error and metric as JSON (privacy export). */
+    fun exportJson(): String = buildString {
+        append("{\"events\":")
+        append(json.encodeToString(snapshot(eventLog).map { mapOf("timestamp" to it.timestamp.toString(), "type" to it.eventType.name, "name" to it.eventName) + it.properties }))
+        append(",\"errors\":")
+        append(json.encodeToString(snapshot(errorLog).map { mapOf("timestamp" to it.timestamp.toString(), "type" to it.errorType, "message" to it.errorMessage, "severity" to it.severity.name) }))
+        append(",\"sessions\":")
+        append(json.encodeToString(snapshot(sessionLog).map { mapOf("start" to it.startTime.toString(), "end" to (it.endTime?.toString() ?: "")) }))
+        append("}")
+    }
+
+    /** Deletes every stored analytics record; returns how many there were. */
+    suspend fun clearAll(): Int {
+        val count = storedRecordCount()
+        eventLog.clear(); errorLog.clear(); performanceLog.clear(); sessionLog.clear()
+        openSession = null
+        dao?.let { it.clearEvents(); it.clearErrors(); it.clearMetrics(); it.clearSessions() }
+        updateUsageMetrics()
+        updateSystemHealth()
+        return count
+    }
+
+    /** Stops background work. */
+    fun shutdown() {
+        writes.close()
+        scope.cancel()
+    }
+
     /**
      * Get health monitoring dashboard
      */
     fun getHealthDashboard(): HealthDashboard {
-        val uptime = System.currentTimeMillis() - startTime
-        val recentErrors = errorLog.takeLast(10)
+        val uptime = clock() - startTime
+        val recentErrors = snapshot(errorLog).takeLast(10)
         val errorRate = calculateErrorRate()
         val avgResponseTime = calculateAverageResponseTime()
         
@@ -146,8 +323,8 @@ class AnalyticsMonitoringService {
      * Get usage analytics report
      */
     fun getUsageReport(periodMs: Long = 86400000): UsageReport {  // 24 hours default
-        val cutoff = System.currentTimeMillis() - periodMs
-        val recentEvents = eventLog.filter { it.timestamp >= cutoff }
+        val cutoff = clock() - periodMs
+        val recentEvents = snapshot(eventLog).filter { it.timestamp >= cutoff }
         
         val featureUsage = recentEvents
             .filter { it.eventType == EventType.FEATURE_USAGE }
@@ -161,9 +338,7 @@ class AnalyticsMonitoringService {
             .filter { it.eventType == EventType.USER_ACTION }
             .size
         
-        val totalSessions = recentEvents
-            .filter { it.eventName == "session_start" }
-            .size
+        val totalSessions = snapshot(sessionLog).count { it.startTime >= cutoff }
         
         return UsageReport(
             periodMs = periodMs,
@@ -171,7 +346,7 @@ class AnalyticsMonitoringService {
             totalUserActions = userActions,
             totalSessions = totalSessions,
             topFeatures = featureUsage.associate { it.first to it.second },
-            avgSessionDuration = calculateAvgSessionDuration()
+            avgSessionDuration = calculateAvgSessionDuration(cutoff)
         )
     }
     
@@ -179,8 +354,8 @@ class AnalyticsMonitoringService {
      * Get error report
      */
     fun getErrorReport(periodMs: Long = 86400000): ErrorReport {  // 24 hours default
-        val cutoff = System.currentTimeMillis() - periodMs
-        val recentErrors = errorLog.filter { it.timestamp >= cutoff }
+        val cutoff = clock() - periodMs
+        val recentErrors = snapshot(errorLog).filter { it.timestamp >= cutoff }
         
         val errorsByType = recentErrors
             .groupBy { it.errorType }
@@ -208,8 +383,8 @@ class AnalyticsMonitoringService {
      * Get performance report
      */
     fun getPerformanceReport(periodMs: Long = 86400000): PerformanceReport {  // 24 hours default
-        val cutoff = System.currentTimeMillis() - periodMs
-        val recentMetrics = performanceLog.filter { it.timestamp >= cutoff }
+        val cutoff = clock() - periodMs
+        val recentMetrics = snapshot(performanceLog).filter { it.timestamp >= cutoff }
         
         if (recentMetrics.isEmpty()) {
             return PerformanceReport(
@@ -249,7 +424,7 @@ class AnalyticsMonitoringService {
     fun getHealthTrends(periodsCount: Int = 24): HealthTrends {
         // Analyze trends over time periods (e.g., hourly for 24 hours)
         val periodDuration = 3600000L  // 1 hour
-        val now = System.currentTimeMillis()
+        val now = clock()
         
         val errorRates = mutableListOf<Double>()
         val responseTimeAvgs = mutableListOf<Long>()
@@ -258,8 +433,8 @@ class AnalyticsMonitoringService {
             val periodEnd = now - (i * periodDuration)
             val periodStart = periodEnd - periodDuration
             
-            val periodErrors = errorLog.count { it.timestamp in periodStart..periodEnd }
-            val periodMetrics = performanceLog.filter { it.timestamp in periodStart..periodEnd }
+            val periodErrors = snapshot(errorLog).count { it.timestamp in periodStart..periodEnd }
+            val periodMetrics = snapshot(performanceLog).filter { it.timestamp in periodStart..periodEnd }
             
             errorRates.add(periodErrors.toDouble() / maxOf(1, periodMetrics.size))
             responseTimeAvgs.add(periodMetrics.map { it.durationMs }.average().toLong())
@@ -314,7 +489,7 @@ class AnalyticsMonitoringService {
             avgResponseTime = avgResponseTime,
             memoryHealthy = isMemoryHealthy(),
             performanceHealthy = isPerformanceHealthy(),
-            lastUpdated = System.currentTimeMillis()
+            lastUpdated = clock()
         )
     }
     
@@ -322,7 +497,7 @@ class AnalyticsMonitoringService {
      * Update usage metrics
      */
     private fun updateUsageMetrics() {
-        val recentEvents = eventLog.takeLast(1000)
+        val recentEvents = snapshot(eventLog).takeLast(1000)
         
         _usageMetrics.value = UsageMetrics(
             totalEvents = eventLog.size,
@@ -336,13 +511,18 @@ class AnalyticsMonitoringService {
      * Record analytics event
      */
     private fun recordEvent(event: AnalyticsEvent) {
-        eventLog.add(event.copy(timestamp = System.currentTimeMillis()))
-        
-        // Keep only last 10000 events
-        if (eventLog.size > 10000) {
-            eventLog.removeAt(0)
-        }
+        if (!settings.localEnabled) return
+        val stamped = event.copy(timestamp = clock())
+        eventLog.add(stamped)
+        trim(eventLog, MAX_EVENTS)
+        writes.trySend { insertEvent(EventEntity(timestamp = stamped.timestamp, type = stamped.eventType.name,
+            name = stamped.eventName, properties = json.encodeToString(stamped.properties))) }
+        if (settings.cloudOptIn) runCatching { cloudLogger?.invoke(stamped.eventName, sanitizeProperties(stamped.properties)) }
     }
+
+    private fun <T> trim(list: MutableList<T>, max: Int) = synchronized(list) { while (list.size > max) list.removeAt(0) }
+
+    private fun <T> snapshot(list: MutableList<T>): List<T> = synchronized(list) { list.toList() }
     
     /**
      * Sanitize properties for privacy
@@ -372,9 +552,9 @@ class AnalyticsMonitoringService {
      * Calculate error rate
      */
     private fun calculateErrorRate(): Double {
-        val recentPeriod = System.currentTimeMillis() - 3600000  // Last hour
-        val recentErrors = errorLog.count { it.timestamp >= recentPeriod }
-        val recentEvents = eventLog.count { it.timestamp >= recentPeriod }
+        val recentPeriod = clock() - 3600000  // Last hour
+        val recentErrors = snapshot(errorLog).count { it.timestamp >= recentPeriod }
+        val recentEvents = snapshot(eventLog).count { it.timestamp >= recentPeriod }
         
         return if (recentEvents > 0) {
             recentErrors.toDouble() / recentEvents
@@ -387,8 +567,8 @@ class AnalyticsMonitoringService {
      * Calculate average response time
      */
     private fun calculateAverageResponseTime(): Long {
-        val recentPeriod = System.currentTimeMillis() - 3600000  // Last hour
-        val recentMetrics = performanceLog.filter { it.timestamp >= recentPeriod }
+        val recentPeriod = clock() - 3600000  // Last hour
+        val recentMetrics = snapshot(performanceLog).filter { it.timestamp >= recentPeriod }
         
         return if (recentMetrics.isNotEmpty()) {
             recentMetrics.map { it.durationMs }.average().toLong()
@@ -400,16 +580,16 @@ class AnalyticsMonitoringService {
     /**
      * Calculate average session duration
      */
-    private fun calculateAvgSessionDuration(): Long {
-        // Simplified calculation
-        return 1800000  // 30 minutes average
+    private fun calculateAvgSessionDuration(since: Long): Long? {
+        val finished = snapshot(sessionLog).filter { it.startTime >= since && it.endTime != null }
+        return if (finished.isEmpty()) null else finished.map { it.endTime!! - it.startTime }.average().toLong()
     }
     
     /**
      * Find most used feature
      */
     private fun findMostUsedFeature(): String {
-        val featureUsage = eventLog
+        val featureUsage = snapshot(eventLog)
             .filter { it.eventType == EventType.FEATURE_USAGE }
             .groupBy { it.eventName }
             .mapValues { it.value.size }
@@ -452,6 +632,13 @@ class AnalyticsMonitoringService {
         return avgResponseTime < 500  // < 500ms is healthy
     }
 }
+
+/** A foreground session; [endTime] is null while it is open. */
+data class SessionRecord(val startTime: Long, val endTime: Long?)
+
+private const val MAX_EVENTS = 10_000
+private const val MAX_ERRORS = 500
+private const val MAX_METRICS = 1_000
 
 /**
  * System health information
@@ -531,7 +718,8 @@ data class UsageReport(
     val totalUserActions: Int,
     val totalSessions: Int,
     val topFeatures: Map<String, Int>,
-    val avgSessionDuration: Long
+    /** Mean length of the sessions that ended in the period (measured), null if none did. */
+    val avgSessionDuration: Long?
 )
 
 /**

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Google Play Billing catalog (read by org.ninelym.layla.billing.BillingCatalog.fromResources).
+  The ids must match products created in the Play Console for org.ninelym.togai; ids that Play
+  doesn't know are simply not shown.
+-->
+<resources>
+    <!-- Subscription products; each one unlocks premium. -->
+    <string-array name="billing_subscription_ids" translatable="false">
+        <item>togai_premium_monthly</item>
+        <item>togai_premium_yearly</item>
+    </string-array>
+    <!-- One-time (in-app) products. -->
+    <string-array name="billing_inapp_ids" translatable="false">
+    </string-array>
+    <!-- The in-app ids above that are consumed after purchase (can be bought repeatedly). -->
+    <string-array name="billing_consumable_ids" translatable="false">
+    </string-array>
+    <!--
+      Play Console -> Monetization setup -> Licensing: the app's Base64 RSA public key. When set,
+      purchase signatures are verified on the device and unverifiable purchases are not granted.
+    -->
+    <string name="billing_public_key" translatable="false"></string>
+</resources>

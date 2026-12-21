@@ -2,7 +2,6 @@ package org.ninelym.togai
 
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -32,15 +31,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
 import org.ninelym.togai.ui.AppDestinations
 import org.ninelym.togai.ui.ScreenContext
 
 /**
  * The app's single activity: hosts the navigation shell ([TogaiApp]) whose screens are listed in
- * [AppDestinations].
+ * [AppDestinations]. It is a [FragmentActivity] (a ComponentActivity subclass) so screens can show
+ * `BiometricPrompt`.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
