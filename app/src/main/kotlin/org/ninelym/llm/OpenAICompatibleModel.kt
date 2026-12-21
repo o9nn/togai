@@ -317,12 +317,30 @@ object LanguageModels {
     @Volatile
     private var configured: LanguageModel? = null
 
+    /** The HTTP endpoint last configured, kept for embeddings/audio/images when chat runs on-device. */
+    @Volatile
+    private var endpoint: OpenAICompatibleModel? = null
+
+    /**
+     * Makes [model] the chat model. An on-device model (e.g. [LlamaCppModel]) leaves the HTTP
+     * endpoint configured before in place for the operations only it serves.
+     */
     fun configure(model: LanguageModel) {
         configured = model
+        if (model is OpenAICompatibleModel) endpoint = model
     }
 
+    /** Makes the OpenAI-compatible endpoint [config] the chat model (and the HTTP endpoint). */
     fun configure(config: ModelEndpointConfig) {
-        configured = OpenAICompatibleModel(config)
+        configure(OpenAICompatibleModel(config))
+    }
+
+    /**
+     * Sets the HTTP endpoint for embeddings, audio and images without changing the chat model
+     * (used when chat runs on an on-device model).
+     */
+    fun configureEndpoint(config: ModelEndpointConfig) {
+        endpoint = OpenAICompatibleModel(config)
     }
 
     fun current(): Result<LanguageModel> {
@@ -334,6 +352,7 @@ object LanguageModels {
     /** The configured OpenAI-compatible model, for endpoints beyond chat (embeddings, audio, images). */
     fun currentEndpoint(): Result<OpenAICompatibleModel> = current().mapCatching {
         it as? OpenAICompatibleModel
+            ?: endpoint
             ?: throw IllegalStateException("The configured model (${it.modelId}) has no OpenAI-compatible endpoint for this operation")
     }
 

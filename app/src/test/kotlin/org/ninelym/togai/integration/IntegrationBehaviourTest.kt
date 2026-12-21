@@ -13,7 +13,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.ninelym.jni.LlamaCppEngine
 import org.ninelym.jni.LlamaCppJni
 import org.ninelym.llm.ChatMessage
 import org.ninelym.llm.GenerationOptions
@@ -166,13 +165,13 @@ class LlamaCppGuardTest {
 
     @Test
     fun `native calls fail with a clear error when llama-jni is not packaged`() {
-        assertFalse(LlamaCppJni.loadLibrary())
-        val error = runCatching { LlamaCppJni.isCPUDotProdSupported() }.exceptionOrNull()
-        assertTrue(error is IllegalStateException)
+        val error = runCatching { LlamaCppJni.systemInfo() }.exceptionOrNull()
+        assertTrue(error.toString(), error is IllegalStateException)
         assertTrue(error!!.message!!.contains("llama-jni"))
-        val caps = LlamaCppEngine().getHardwareCapabilities()
-        assertTrue(caps.isFailure)
-        assertTrue(LlamaCppEngine().initialize(LlamaCppEngine.ModelConfig("/nope.gguf")).isFailure)
+        assertFalse(LlamaCppJni.isLoaded())
+        val gguf = java.io.File.createTempFile("model", ".gguf").apply { deleteOnExit() }
+        val load = runBlocking { org.ninelym.llm.LlamaCppModel.load(gguf) }
+        assertTrue(load.exceptionOrNull() is IllegalStateException)
     }
 }
 

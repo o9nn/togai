@@ -13,13 +13,23 @@ data class ChatMessage(val role: Role, val content: String) {
     }
 }
 
+/**
+ * Sampling settings for one request. [topK], [repeatPenalty] and [seed] are applied by on-device
+ * models ([LlamaCppModel]); the OpenAI-compatible HTTP API has no standard fields for them.
+ */
 data class GenerationOptions(
     val temperature: Float = 0.7f,
     val topP: Float = 0.9f,
     val maxTokens: Int = 512,
     val stop: List<String> = emptyList(),
     /** Ask the server for a JSON object response (OpenAI `response_format`). */
-    val jsonObject: Boolean = false
+    val jsonObject: Boolean = false,
+    /** Keep only the k most likely tokens (0: off). */
+    val topK: Int = 40,
+    /** Penalty for repeating recent tokens (1: off). */
+    val repeatPenalty: Float = 1.1f,
+    /** Random seed for reproducible sampling (null: random). */
+    val seed: Long? = null
 )
 
 /**

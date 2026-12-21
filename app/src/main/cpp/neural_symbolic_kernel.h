@@ -1,9 +1,11 @@
 /**
  * Neural-Symbolic Kernel for ggml-based Cognitive Computation
- * 
- * Implements custom ggml kernels for seamless neural-symbolic synthesis
- * using tensor signature: [atoms, confidence, features] mapped to
- * [modality, depth, context, salience, autonomy_index]
+ *
+ * Every operation is built as a ggml compute graph (ggml_mul_mat, ggml_tanh, ggml_soft_max, ...)
+ * and executed on a ggml backend (the ggml CPU backend of the linked llama.cpp/ggml build).
+ * Cognitive tensors use the signature [atoms, confidence, features] mapped to
+ * [modality, depth, context, salience, autonomy_index]; the operations act on those first
+ * NSK_MIN_TENSOR_DIMS (5) values, further values are passed through unless stated otherwise.
  * 
  * @file neural_symbolic_kernel.h
  * @brief Header for neural-symbolic kernel operations
@@ -57,8 +59,8 @@ typedef enum {
 // Kernel context structure
 typedef struct nsk_context {
     nsk_backend_t backend;
-    void* ggml_ctx;
-    void* backend_ctx;
+    void* ggml_ctx;      // ggml_gallocr_t: graph allocator for the backend's buffer type
+    void* backend_ctx;   // ggml_backend_t: the initialised ggml backend
     bool initialized;
     size_t max_tensor_size;
     size_t memory_pool_size;
@@ -79,11 +81,24 @@ typedef struct nsk_batch {
 
 /**
  * Initialize the neural-symbolic kernel
- * 
+ *
+ * Only backends that are registered in the linked ggml build can be initialised (this build has
+ * the CPU backend only); any other backend fails and nsk_last_error() says why.
+ *
  * @param backend Backend type to use (CPU, OpenCL, Vulkan, Hexagon)
  * @return Context pointer on success, NULL on failure
  */
 nsk_context_t* nsk_init(nsk_backend_t backend);
+
+/**
+ * Message describing the last nsk_init failure on the calling thread ("" if none).
+ */
+const char* nsk_last_error(void);
+
+/**
+ * Name of the ggml backend a context runs on (e.g. "CPU"), NULL for an invalid context.
+ */
+const char* nsk_backend_name(const nsk_context_t* ctx);
 
 /**
  * Shutdown and cleanup kernel context
@@ -103,8 +118,8 @@ bool nsk_is_initialized(const nsk_context_t* ctx);
 /**
  * Neural-Symbolic Forward Pass
  * 
- * Implements forward propagation through neural-symbolic fusion layer.
- * Combines symbolic atom representations with neural embeddings.
+ * y[0:5] = tanh(W x[0:5]) with W the 5x5 row-major matrix in weights (zero-padded when
+ * shorter); y[5:] = x[5:].
  * 
  * @param ctx Kernel context
  * @param input Input tensor [atoms, confidence, features]
@@ -122,7 +137,8 @@ int nsk_forward_pass(
 /**
  * Neural-Symbolic Backward Pass
  * 
- * Computes gradients for backpropagation through neural-symbolic layer.
+ * Gradient of sum(tanh(W x[0:5])) with respect to x[0:5]:
+ * g = W^T (1 - tanh^2(W x)); values beyond index 5 have zero gradient.
  * 
  * @param ctx Kernel context
  * @param input Input tensor
@@ -140,8 +156,7 @@ int nsk_backward_pass(
 /**
  * Attention Mechanism
  * 
- * Applies attention-weighted processing to cognitive tensors.
- * Maps salience dimension to attention weights.
+ * y[0:5] = x[0:5] * softmax(W x[0:5] / sqrt(5)); y[5:] = x[5:].
  * 
  * @param ctx Kernel context
  * @param input Input tensor
@@ -159,8 +174,8 @@ int nsk_attention_mechanism(
 /**
  * Symbolic Reasoning
  * 
- * Performs symbolic logic operations on tensors.
- * Preserves symbolic structure while enabling differentiable reasoning.
+ * PLN-style truth/confidence product: y[i] = clamp(x[i] * c[i] * w[i], 0, 1) for i < 5, where
+ * c[i] = x[i+1] (0.5 past the end) and w[i] = weights[i] (1 when missing); y[5:] = x[5:].
  * 
  * @param ctx Kernel context
  * @param input Input tensor
@@ -178,7 +193,7 @@ int nsk_symbolic_reasoning(
 /**
  * Parallel Batch Inference
  * 
- * Processes multiple tensors in parallel using GGML compute graphs.
+ * y_k = tanh(x_k) for every tensor of the batch, all in one ggml graph.
  * 
  * @param ctx Kernel context
  * @param batch Input batch of tensors
@@ -194,7 +209,8 @@ int nsk_parallel_inference(
 /**
  * Sequential Batch Processing
  * 
- * Processes tensors sequentially with state propagation.
+ * Recurrence over the batch: s_0 = 0, y_k[0:5] = tanh(x_k[0:5] + 0.5 s_k), s_{k+1} = y_k[0:5];
+ * y_k[5:] = tanh(x_k[5:]).
  * 
  * @param ctx Kernel context
  * @param batch Input batch of tensors
@@ -210,7 +226,7 @@ int nsk_sequential_processing(
 /**
  * Attention Pooling
  * 
- * Pools batch tensors using attention-weighted aggregation.
+ * a = softmax over the batch of the salience values x_k[3]; y_k = a_k x_k.
  * 
  * @param ctx Kernel context
  * @param batch Input batch of tensors

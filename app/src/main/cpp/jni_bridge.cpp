@@ -1,479 +1,228 @@
 /**
  * JNI Bridge for Neural-Symbolic Kernel
- * 
- * Connects native C++ neural-symbolic kernel implementation to Kotlin/Java.
- * Implements all native methods declared in GgmlNeuralSymbolicKernel.kt
- * 
+ *
+ * Connects the ggml-based neural-symbolic kernel to
+ * org.ninecog.cognitive.neural.GgmlNeuralSymbolicKernel. Failures surface as Java exceptions
+ * (IllegalStateException / IllegalArgumentException) carrying the kernel's error message, never as
+ * a null array.
+ *
  * @file jni_bridge.cpp
  * @brief JNI bridge implementation
  */
 
 #include <jni.h>
-#include <string.h>
-#include <android/log.h>
+
+#include <cstring>
+#include <mutex>
+#include <string>
+
+#include "native_common.h"
 #include "neural_symbolic_kernel.h"
 
-#define LOG_TAG "NSK-JNI"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define TAG "NSK-JNI"
 
-// Global kernel context
-static nsk_context_t* g_nsk_context = NULL;
+namespace {
 
-/**
- * Convert Java backend string to native backend enum
- */
-static nsk_backend_t jstring_to_backend(JNIEnv* env, jstring backend_str) {
-    const char* backend_cstr = env->GetStringUTFChars(backend_str, NULL);
-    nsk_backend_t backend = NSK_BACKEND_CPU;
-    
-    if (strcmp(backend_cstr, "ggml-cpu") == 0) {
-        backend = NSK_BACKEND_CPU;
-    } else if (strcmp(backend_cstr, "ggml-opencl") == 0) {
-        backend = NSK_BACKEND_OPENCL;
-    } else if (strcmp(backend_cstr, "ggml-vulkan") == 0) {
-        backend = NSK_BACKEND_VULKAN;
-    } else if (strcmp(backend_cstr, "ggml-hexagon") == 0) {
-        backend = NSK_BACKEND_HEXAGON;
-    }
-    
-    env->ReleaseStringUTFChars(backend_str, backend_cstr);
-    return backend;
+// One kernel context per process, guarded by a mutex: the Kotlin class has no handle field
+nsk_context_t * g_nsk_context = nullptr;
+std::mutex g_mutex;
+
+const char * const ISE = "java/lang/IllegalStateException";
+const char * const IAE = "java/lang/IllegalArgumentException";
+
+bool backend_from_name(const std::string & name, nsk_backend_t * out) {
+    if (name == "ggml-cpu") { *out = NSK_BACKEND_CPU; return true; }
+    if (name == "ggml-opencl") { *out = NSK_BACKEND_OPENCL; return true; }
+    if (name == "ggml-vulkan") { *out = NSK_BACKEND_VULKAN; return true; }
+    if (name == "ggml-hexagon") { *out = NSK_BACKEND_HEXAGON; return true; }
+    return false;
 }
 
-/**
- * Convert Java float array to native tensor
- */
-static nsk_tensor_t* jfloatarray_to_tensor(JNIEnv* env, jfloatArray array) {
-    if (!array) return NULL;
-    
-    jsize len = env->GetArrayLength(array);
-    nsk_tensor_t* tensor = nsk_tensor_alloc(len, NSK_MIN_TENSOR_DIMS);
-    
-    if (tensor) {
-        jfloat* elements = env->GetFloatArrayElements(array, NULL);
-        if (elements) {
-            memcpy(tensor->data, elements, len * sizeof(float));
-            env->ReleaseFloatArrayElements(array, elements, JNI_ABORT);
-        }
-    }
-    
+struct tensor_holder {
+    nsk_tensor_t * t = nullptr;
+    ~tensor_holder() { nsk_tensor_free(t); }
+};
+
+struct batch_holder {
+    nsk_batch_t * b = nullptr;
+    ~batch_holder() { nsk_batch_free(b); }
+};
+
+nsk_tensor_t * to_tensor(JNIEnv * env, jfloatArray array) {
+    if (array == nullptr) return nullptr;
+    const jsize len = env->GetArrayLength(array);
+    if (len == 0) return nullptr;
+    nsk_tensor_t * tensor = nsk_tensor_alloc(static_cast<size_t>(len), NSK_MIN_TENSOR_DIMS);
+    if (tensor != nullptr) env->GetFloatArrayRegion(array, 0, len, tensor->data);
     return tensor;
 }
 
-/**
- * Convert native tensor to Java float array
- */
-static jfloatArray tensor_to_jfloatarray(JNIEnv* env, const nsk_tensor_t* tensor) {
-    if (!tensor) return NULL;
-    
-    jfloatArray result = env->NewFloatArray(tensor->size);
-    if (result) {
-        env->SetFloatArrayRegion(result, 0, tensor->size, tensor->data);
-    }
-    
+jfloatArray to_array(JNIEnv * env, const nsk_tensor_t * tensor) {
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(tensor->size));
+    if (result != nullptr) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(tensor->size), tensor->data);
     return result;
 }
 
-/**
- * Convert Java 2D array to native batch
- */
-static nsk_batch_t* jobjectarray_to_batch(JNIEnv* env, jobjectArray batch_array) {
-    if (!batch_array) return NULL;
-    
-    jsize count = env->GetArrayLength(batch_array);
-    nsk_batch_t* batch = nsk_batch_alloc(count);
-    
-    if (batch) {
-        for (jsize i = 0; i < count; i++) {
-            jfloatArray item = (jfloatArray)env->GetObjectArrayElement(batch_array, i);
-            batch->tensors[i] = jfloatarray_to_tensor(env, item);
-            env->DeleteLocalRef(item);
-        }
+typedef int (*single_op)(nsk_context_t *, const nsk_tensor_t *, const nsk_tensor_t *, nsk_tensor_t *);
+typedef int (*batch_op)(nsk_context_t *, const nsk_batch_t *, nsk_batch_t *);
+
+jfloatArray run_single(JNIEnv * env, jfloatArray input, jfloatArray weights, single_op op, const char * name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_nsk_context == nullptr) {
+        togai::throw_java(env, ISE, "Neural-symbolic kernel is not initialized");
+        return nullptr;
     }
-    
-    return batch;
+    tensor_holder in, w, out;
+    in.t = to_tensor(env, input);
+    if (in.t == nullptr || in.t->size < NSK_MIN_TENSOR_DIMS) {
+        togai::throw_java(env, IAE, std::string(name) + ": input needs at least 5 values");
+        return nullptr;
+    }
+    w.t = to_tensor(env, weights);
+    nsk_tensor_t empty = {nullptr, 0, NSK_MIN_TENSOR_DIMS};
+    out.t = nsk_tensor_alloc(in.t->size, NSK_MIN_TENSOR_DIMS);
+    if (out.t == nullptr) {
+        togai::throw_java(env, ISE, std::string(name) + ": out of memory");
+        return nullptr;
+    }
+    const int status = op(g_nsk_context, in.t, w.t != nullptr ? w.t : &empty, out.t);
+    if (status != NSK_SUCCESS) {
+        togai::throw_java(env, status == NSK_ERROR_INVALID ? IAE : ISE, std::string(name) + " failed: " + nsk_get_error_string(status));
+        return nullptr;
+    }
+    return to_array(env, out.t);
 }
 
-/**
- * Convert native batch to Java 2D array
- */
-static jobjectArray batch_to_jobjectarray(JNIEnv* env, const nsk_batch_t* batch) {
-    if (!batch) return NULL;
-    
-    jclass floatArrayClass = env->FindClass("[F");
-    jobjectArray result = env->NewObjectArray(batch->count, floatArrayClass, NULL);
-    
-    if (result) {
-        for (size_t i = 0; i < batch->count; i++) {
-            jfloatArray item = tensor_to_jfloatarray(env, batch->tensors[i]);
-            env->SetObjectArrayElement(result, i, item);
-            env->DeleteLocalRef(item);
+jobjectArray run_batch(JNIEnv * env, jobjectArray batch_array, batch_op op, const char * name) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_nsk_context == nullptr) {
+        togai::throw_java(env, ISE, "Neural-symbolic kernel is not initialized");
+        return nullptr;
+    }
+    const jsize count = batch_array != nullptr ? env->GetArrayLength(batch_array) : 0;
+    if (count == 0) {
+        togai::throw_java(env, IAE, std::string(name) + ": empty batch");
+        return nullptr;
+    }
+    batch_holder in, out;
+    in.b = nsk_batch_alloc(static_cast<size_t>(count));
+    out.b = nsk_batch_alloc(static_cast<size_t>(count));
+    if (in.b == nullptr || out.b == nullptr) {
+        togai::throw_java(env, ISE, std::string(name) + ": out of memory");
+        return nullptr;
+    }
+    for (jsize i = 0; i < count; ++i) {
+        auto item = static_cast<jfloatArray>(env->GetObjectArrayElement(batch_array, i));
+        in.b->tensors[i] = to_tensor(env, item);
+        env->DeleteLocalRef(item);
+        if (in.b->tensors[i] == nullptr || in.b->tensors[i]->size < NSK_MIN_TENSOR_DIMS) {
+            togai::throw_java(env, IAE, std::string(name) + ": every tensor needs at least 5 values (item " + std::to_string(i) + ")");
+            return nullptr;
+        }
+        out.b->tensors[i] = nsk_tensor_alloc(in.b->tensors[i]->size, NSK_MIN_TENSOR_DIMS);
+        if (out.b->tensors[i] == nullptr) {
+            togai::throw_java(env, ISE, std::string(name) + ": out of memory");
+            return nullptr;
         }
     }
-    
+    const int status = op(g_nsk_context, in.b, out.b);
+    if (status != NSK_SUCCESS) {
+        togai::throw_java(env, status == NSK_ERROR_INVALID ? IAE : ISE, std::string(name) + " failed: " + nsk_get_error_string(status));
+        return nullptr;
+    }
+    jclass float_array_class = env->FindClass("[F");
+    jobjectArray result = env->NewObjectArray(count, float_array_class, nullptr);
+    env->DeleteLocalRef(float_array_class);
+    if (result == nullptr) return nullptr;
+    for (jsize i = 0; i < count; ++i) {
+        jfloatArray item = to_array(env, out.b->tensors[i]);
+        env->SetObjectArrayElement(result, i, item);
+        env->DeleteLocalRef(item);
+    }
     return result;
 }
 
-// JNI Method Implementations
+} // namespace
 
 extern "C" {
 
 /**
- * Initialize native kernel
- * 
  * Java signature: private external fun initializeNative(backend: String): Boolean
+ * Throws IllegalArgumentException for an unknown backend name and IllegalStateException when the
+ * backend is not part of this ggml build.
  */
 JNIEXPORT jboolean JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative(
-    JNIEnv* env,
-    jobject thiz,
-    jstring backend
-) {
-    LOGI("Initializing neural-symbolic kernel");
-    
-    if (g_nsk_context) {
-        LOGI("Kernel already initialized, reinitializing...");
-        nsk_shutdown(g_nsk_context);
-        g_nsk_context = NULL;
-    }
-    
-    nsk_backend_t backend_type = jstring_to_backend(env, backend);
-    g_nsk_context = nsk_init(backend_type);
-    
-    if (!g_nsk_context) {
-        LOGE("Failed to initialize kernel");
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative(JNIEnv * env, jobject, jstring backend) {
+    const std::string name = togai::to_utf8(env, backend);
+    nsk_backend_t type;
+    if (!backend_from_name(name, &type)) {
+        togai::throw_java(env, IAE, "Unknown ggml backend name: " + name);
         return JNI_FALSE;
     }
-    
-    LOGI("Kernel initialized successfully with backend %d", backend_type);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    nsk_context_t * ctx = nsk_init(type);
+    if (ctx == nullptr) {
+        const std::string reason = nsk_last_error();
+        TOGAI_LOG(TOGAI_ERROR, TAG, "initialisation for %s failed: %s", name.c_str(), reason.c_str());
+        togai::throw_java(env, ISE, "Cannot initialise " + name + ": " + reason);
+        return JNI_FALSE;
+    }
+    if (g_nsk_context != nullptr) nsk_shutdown(g_nsk_context);
+    g_nsk_context = ctx;
     return JNI_TRUE;
 }
 
-/**
- * Forward pass
- * 
- * Java signature: private external fun forwardPass(input: FloatArray, weights: FloatArray): FloatArray
- */
-JNIEXPORT jfloatArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass(
-    JNIEnv* env,
-    jobject thiz,
-    jfloatArray input,
-    jfloatArray weights
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_tensor_t* input_tensor = jfloatarray_to_tensor(env, input);
-    nsk_tensor_t* weight_tensor = jfloatarray_to_tensor(env, weights);
-    nsk_tensor_t* output_tensor = nsk_tensor_alloc(
-        input_tensor ? input_tensor->size : NSK_MIN_TENSOR_DIMS,
-        NSK_MIN_TENSOR_DIMS
-    );
-    
-    jfloatArray result = NULL;
-    
-    if (input_tensor && weight_tensor && output_tensor) {
-        int status = nsk_forward_pass(g_nsk_context, input_tensor, weight_tensor, output_tensor);
-        
-        if (status == NSK_SUCCESS) {
-            result = tensor_to_jfloatarray(env, output_tensor);
-        } else {
-            LOGE("Forward pass failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_tensor_free(input_tensor);
-    nsk_tensor_free(weight_tensor);
-    nsk_tensor_free(output_tensor);
-    
-    return result;
+/** Java signature: private external fun destroyNative() */
+JNIEXPORT void JNICALL
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_destroyNative(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    nsk_shutdown(g_nsk_context);
+    g_nsk_context = nullptr;
 }
 
-/**
- * Backward pass
- * 
- * Java signature: private external fun backwardPass(input: FloatArray, weights: FloatArray): FloatArray
- */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass(
-    JNIEnv* env,
-    jobject thiz,
-    jfloatArray input,
-    jfloatArray weights
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_tensor_t* input_tensor = jfloatarray_to_tensor(env, input);
-    nsk_tensor_t* weight_tensor = jfloatarray_to_tensor(env, weights);
-    nsk_tensor_t* output_tensor = nsk_tensor_alloc(
-        input_tensor ? input_tensor->size : NSK_MIN_TENSOR_DIMS,
-        NSK_MIN_TENSOR_DIMS
-    );
-    
-    jfloatArray result = NULL;
-    
-    if (input_tensor && weight_tensor && output_tensor) {
-        int status = nsk_backward_pass(g_nsk_context, input_tensor, weight_tensor, output_tensor);
-        
-        if (status == NSK_SUCCESS) {
-            result = tensor_to_jfloatarray(env, output_tensor);
-        } else {
-            LOGE("Backward pass failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_tensor_free(input_tensor);
-    nsk_tensor_free(weight_tensor);
-    nsk_tensor_free(output_tensor);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass(JNIEnv * env, jobject, jfloatArray input, jfloatArray weights) {
+    return run_single(env, input, weights, nsk_forward_pass, "forwardPass");
 }
 
-/**
- * Attention mechanism
- * 
- * Java signature: private external fun attentionMechanism(input: FloatArray, weights: FloatArray): FloatArray
- */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism(
-    JNIEnv* env,
-    jobject thiz,
-    jfloatArray input,
-    jfloatArray weights
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_tensor_t* input_tensor = jfloatarray_to_tensor(env, input);
-    nsk_tensor_t* weight_tensor = jfloatarray_to_tensor(env, weights);
-    nsk_tensor_t* output_tensor = nsk_tensor_alloc(
-        input_tensor ? input_tensor->size : NSK_MIN_TENSOR_DIMS,
-        NSK_MIN_TENSOR_DIMS
-    );
-    
-    jfloatArray result = NULL;
-    
-    if (input_tensor && weight_tensor && output_tensor) {
-        int status = nsk_attention_mechanism(g_nsk_context, input_tensor, weight_tensor, output_tensor);
-        
-        if (status == NSK_SUCCESS) {
-            result = tensor_to_jfloatarray(env, output_tensor);
-        } else {
-            LOGE("Attention mechanism failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_tensor_free(input_tensor);
-    nsk_tensor_free(weight_tensor);
-    nsk_tensor_free(output_tensor);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass(JNIEnv * env, jobject, jfloatArray input, jfloatArray weights) {
+    return run_single(env, input, weights, nsk_backward_pass, "backwardPass");
 }
 
-/**
- * Symbolic reasoning
- * 
- * Java signature: private external fun symbolicReasoning(input: FloatArray, weights: FloatArray): FloatArray
- */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning(
-    JNIEnv* env,
-    jobject thiz,
-    jfloatArray input,
-    jfloatArray weights
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_tensor_t* input_tensor = jfloatarray_to_tensor(env, input);
-    nsk_tensor_t* weight_tensor = jfloatarray_to_tensor(env, weights);
-    nsk_tensor_t* output_tensor = nsk_tensor_alloc(
-        input_tensor ? input_tensor->size : NSK_MIN_TENSOR_DIMS,
-        NSK_MIN_TENSOR_DIMS
-    );
-    
-    jfloatArray result = NULL;
-    
-    if (input_tensor && weight_tensor && output_tensor) {
-        int status = nsk_symbolic_reasoning(g_nsk_context, input_tensor, weight_tensor, output_tensor);
-        
-        if (status == NSK_SUCCESS) {
-            result = tensor_to_jfloatarray(env, output_tensor);
-        } else {
-            LOGE("Symbolic reasoning failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_tensor_free(input_tensor);
-    nsk_tensor_free(weight_tensor);
-    nsk_tensor_free(output_tensor);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism(JNIEnv * env, jobject, jfloatArray input, jfloatArray weights) {
+    return run_single(env, input, weights, nsk_attention_mechanism, "attentionMechanism");
 }
 
-/**
- * Parallel inference
- * 
- * Java signature: private external fun parallelInference(batch: Array<FloatArray>): Array<FloatArray>
- */
+JNIEXPORT jfloatArray JNICALL
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning(JNIEnv * env, jobject, jfloatArray input, jfloatArray weights) {
+    return run_single(env, input, weights, nsk_symbolic_reasoning, "symbolicReasoning");
+}
+
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference(
-    JNIEnv* env,
-    jobject thiz,
-    jobjectArray batch
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_batch_t* input_batch = jobjectarray_to_batch(env, batch);
-    nsk_batch_t* output_batch = nsk_batch_alloc(input_batch ? input_batch->count : 0);
-    
-    jobjectArray result = NULL;
-    
-    if (input_batch && output_batch) {
-        // Allocate output tensors
-        for (size_t i = 0; i < output_batch->count; i++) {
-            output_batch->tensors[i] = nsk_tensor_alloc(
-                input_batch->tensors[i]->size,
-                input_batch->tensors[i]->dims
-            );
-        }
-        
-        int status = nsk_parallel_inference(g_nsk_context, input_batch, output_batch);
-        
-        if (status == NSK_SUCCESS) {
-            result = batch_to_jobjectarray(env, output_batch);
-        } else {
-            LOGE("Parallel inference failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_batch_free(input_batch);
-    nsk_batch_free(output_batch);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference(JNIEnv * env, jobject, jobjectArray batch) {
+    return run_batch(env, batch, nsk_parallel_inference, "parallelInference");
 }
 
-/**
- * Sequential processing
- * 
- * Java signature: private external fun sequentialProcessing(batch: Array<FloatArray>): Array<FloatArray>
- */
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing(
-    JNIEnv* env,
-    jobject thiz,
-    jobjectArray batch
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_batch_t* input_batch = jobjectarray_to_batch(env, batch);
-    nsk_batch_t* output_batch = nsk_batch_alloc(input_batch ? input_batch->count : 0);
-    
-    jobjectArray result = NULL;
-    
-    if (input_batch && output_batch) {
-        // Allocate output tensors
-        for (size_t i = 0; i < output_batch->count; i++) {
-            output_batch->tensors[i] = nsk_tensor_alloc(
-                input_batch->tensors[i]->size,
-                input_batch->tensors[i]->dims
-            );
-        }
-        
-        int status = nsk_sequential_processing(g_nsk_context, input_batch, output_batch);
-        
-        if (status == NSK_SUCCESS) {
-            result = batch_to_jobjectarray(env, output_batch);
-        } else {
-            LOGE("Sequential processing failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_batch_free(input_batch);
-    nsk_batch_free(output_batch);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing(JNIEnv * env, jobject, jobjectArray batch) {
+    return run_batch(env, batch, nsk_sequential_processing, "sequentialProcessing");
 }
 
-/**
- * Attention pooling
- * 
- * Java signature: private external fun attentionPooling(batch: Array<FloatArray>): Array<FloatArray>
- */
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling(
-    JNIEnv* env,
-    jobject thiz,
-    jobjectArray batch
-) {
-    if (!g_nsk_context) {
-        LOGE("Kernel not initialized");
-        return NULL;
-    }
-    
-    nsk_batch_t* input_batch = jobjectarray_to_batch(env, batch);
-    nsk_batch_t* output_batch = nsk_batch_alloc(input_batch ? input_batch->count : 0);
-    
-    jobjectArray result = NULL;
-    
-    if (input_batch && output_batch) {
-        // Allocate output tensors
-        for (size_t i = 0; i < output_batch->count; i++) {
-            output_batch->tensors[i] = nsk_tensor_alloc(
-                input_batch->tensors[i]->size,
-                input_batch->tensors[i]->dims
-            );
-        }
-        
-        int status = nsk_attention_pooling(g_nsk_context, input_batch, output_batch);
-        
-        if (status == NSK_SUCCESS) {
-            result = batch_to_jobjectarray(env, output_batch);
-        } else {
-            LOGE("Attention pooling failed: %s", nsk_get_error_string(status));
-        }
-    }
-    
-    nsk_batch_free(input_batch);
-    nsk_batch_free(output_batch);
-    
-    return result;
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling(JNIEnv * env, jobject, jobjectArray batch) {
+    return run_batch(env, batch, nsk_attention_pooling, "attentionPooling");
 }
 
-/**
- * JNI_OnLoad - called when library is loaded
- */
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* reserved) {
-    LOGI("Neural-Symbolic Kernel JNI library loaded");
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *) {
     return JNI_VERSION_1_6;
 }
 
-/**
- * JNI_OnUnload - called when library is unloaded
- */
-JNIEXPORT void JNICALL JNI_OnUnload(JavaVM* vm, void* reserved) {
-    if (g_nsk_context) {
-        nsk_shutdown(g_nsk_context);
-        g_nsk_context = NULL;
-    }
-    LOGI("Neural-Symbolic Kernel JNI library unloaded");
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *, void *) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    nsk_shutdown(g_nsk_context);
+    g_nsk_context = nullptr;
 }
 
 } // extern "C"

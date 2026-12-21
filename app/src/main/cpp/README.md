@@ -1,269 +1,66 @@
-# Neural-Symbolic Kernel Native Implementation
+# Native libraries (llama.cpp + ggml neural-symbolic kernel)
 
-This directory contains the native C/C++ implementation of custom GGML kernels for neural-symbolic synthesis in the TogAI cognitive architecture.
+Everything here is built by `CMakeLists.txt`, for Android (arm64-v8a, through the Gradle
+`externalNativeBuild`) and for the host (linux-x86_64, for JVM tests).
 
-## Files
+| Library | Source | Used by |
+| --- | --- | --- |
+| `libllama-jni.so` | `llama_jni.cpp` | `org.ninelym.jni.LlamaCppJni` → `org.ninelym.llm.LlamaCppModel` / `OnDeviceModel` |
+| `libggml-neural-symbolic.so` | `neural_symbolic_kernel.cpp`, `jni_bridge.cpp` | `org.ninecog.cognitive.neural.GgmlNeuralSymbolicKernel` |
+| `libllama.so`, `libggml.so`, `libggml-base.so` | llama.cpp | both JNI libraries |
+| `libggml-cpu-android_*.so` (Android) / `libggml-cpu.so` (host) | llama.cpp | ggml CPU backend, loaded by ggml |
+| `libc++_shared.so` | NDK | all of the above (Android) |
 
-### Core Implementation
-- **`neural_symbolic_kernel.h`** - API header with function declarations and data structures
-- **`neural_symbolic_kernel.cpp`** - Core kernel implementation with GGML tensor operations
-- **`jni_bridge.cpp`** - JNI bridge connecting native C++ to Kotlin/Java layer
+## llama.cpp version
 
-### Build Configuration
-- **`CMakeLists.txt`** - CMake build configuration for Android NDK
+llama.cpp is fetched by CMake `FetchContent` from `https://github.com/ggml-org/llama.cpp.git`,
+tag **`b13368`** (release v1.2.0), and the configure step fails if the checkout is not at commit
+`7b923e60af99239b876f33c192b736623ab573cf`. The source tree is not committed. To use a local
+checkout (offline builds): `-Ptogai.llamaCppSourceDir=/path/to/llama.cpp` (Gradle) or
+`-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=...` (CMake), or `LLAMA_CPP_SOURCE_DIR=...` for `build-host.sh`.
 
-### Documentation
-- **`PHASE3_IMPLEMENTATION_REPORT.md`** - Comprehensive implementation report
+Build configuration: shared libraries, CPU backend only (no OpenCL/Vulkan/Hexagon), no OpenMP
+(ggml's own thread pool), no llamafile/KleidiAI/OpenSSL/common/tools. On Android ggml builds its
+CPU backend as runtime-selected variants (`GGML_BACKEND_DL` + `GGML_CPU_ALL_VARIANTS`): armv8.0,
+armv8.2 + dotprod, + fp16, armv8.6 + i8mm, and with clang ≥ 17 also the SVE2/SME variants
+(the clang 14 of NDK r25 crashes on ggml's SVE kernels, so `cmake/skip_android_sve_variants.cmake`
+leaves them out there). ggml picks the best variant for the phone's CPU when it loads.
+Even Debug builds compile native code with `-O2`.
 
-## Architecture
+## Kernel operations (ggml compute graphs)
 
-```
-Kotlin Layer (GgmlNeuralSymbolicKernel.kt)
-    ↓ JNI
-Native Layer (jni_bridge.cpp)
-    ↓
-Kernel Core (neural_symbolic_kernel.cpp)
-    ↓
-GGML Operations (tensor computation)
-```
+Each call builds a ggml graph, allocates it with `ggml-alloc` on the backend and runs
+`ggml_backend_graph_compute`. `x` is the input (≥ 5 values), `W` the 5×5 row-major weight matrix
+(zero-padded), indices ≥ 5 are passed through unless noted:
+
+| Operation | Graph |
+| --- | --- |
+| forward | `tanh(mul_mat(W, x))` |
+| backward | `mul_mat(Wᵀ, 1 - tanh²(W x))` = ∂/∂x Σ tanh(W x) (tail: 0) |
+| attention | `x * soft_max(scale(mul_mat(W, x), 1/√5))` |
+| symbolic reasoning | `clamp(truth * confidence * rule, 0, 1)` with confidence = x shifted by one (0.5 past the end), rule = weights (1 when missing) |
+| parallel inference | `tanh(x_k)` for every tensor, one graph |
+| sequential processing | `y_k = tanh(x_k + 0.5 y_{k-1})` on the first 5 values (tail: `tanh`) |
+| attention pooling | `x_k * soft_max(salience)_k`, salience = `x_k[3]` |
+
+The backend name selects a backend from ggml's registry; only `ggml-cpu` exists in this build, the
+others are rejected with an `IllegalStateException` (so `initialize()` returns false).
+`destroyNative()` frees the context.
 
 ## Building
 
-### Prerequisites
-- Android NDK r25+
-- CMake 3.18.1+
-- C++17 compiler
+Requirements: Android SDK + NDK 25.1.8937393 (AGP 8.2's default), **CMake 3.31.6** with Ninja
+(`sdkmanager "cmake;3.31.6"` or `cmake.dir=<CMake 3.31.6 install whose bin/ holds cmake and ninja>`
+in `local.properties`), git with access to github.com.
 
-### Build with Gradle
 ```bash
-cd /path/to/togai
-./gradlew :app:externalNativeBuildDebug
+# Android (arm64-v8a); optional -Ptogai.nativeJobs=2 caps parallel compile jobs
+gradle :app:externalNativeBuildDebug        # or :app:assembleDebug
+
+# Host libraries + the JVM tests that load them (org.ninelym.nativehost.*)
+gradle :app:buildHostNative :app:testDebugUnitTest --tests 'org.ninelym.nativehost.*'
 ```
 
-### Build with CMake (standalone)
-```bash
-cd app/src/main/cpp
-mkdir -p build && cd build
-
-cmake -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK/build/cmake/android.toolchain.cmake \
-      -DANDROID_ABI=arm64-v8a \
-      -DANDROID_PLATFORM=android-24 \
-      -DCMAKE_BUILD_TYPE=Release \
-      ..
-
-make -j$(nproc)
-```
-
-### Output
-```
-app/src/main/jniLibs/arm64-v8a/libggml-neural-symbolic.so
-```
-
-## API Overview
-
-### Initialization
-```c
-nsk_context_t* nsk_init(nsk_backend_t backend);
-void nsk_shutdown(nsk_context_t* ctx);
-bool nsk_is_initialized(const nsk_context_t* ctx);
-```
-
-### Tensor Operations
-```c
-int nsk_forward_pass(nsk_context_t* ctx, const nsk_tensor_t* input, 
-                     const nsk_tensor_t* weights, nsk_tensor_t* output);
-int nsk_backward_pass(nsk_context_t* ctx, const nsk_tensor_t* input,
-                      const nsk_tensor_t* weights, nsk_tensor_t* output);
-int nsk_attention_mechanism(nsk_context_t* ctx, const nsk_tensor_t* input,
-                            const nsk_tensor_t* weights, nsk_tensor_t* output);
-int nsk_symbolic_reasoning(nsk_context_t* ctx, const nsk_tensor_t* input,
-                           const nsk_tensor_t* weights, nsk_tensor_t* output);
-```
-
-### Batch Operations
-```c
-int nsk_parallel_inference(nsk_context_t* ctx, const nsk_batch_t* batch, 
-                           nsk_batch_t* output);
-int nsk_sequential_processing(nsk_context_t* ctx, const nsk_batch_t* batch,
-                              nsk_batch_t* output);
-int nsk_attention_pooling(nsk_context_t* ctx, const nsk_batch_t* batch,
-                          nsk_batch_t* output);
-```
-
-### Memory Management
-```c
-nsk_tensor_t* nsk_tensor_alloc(size_t size, size_t dims);
-void nsk_tensor_free(nsk_tensor_t* tensor);
-nsk_batch_t* nsk_batch_alloc(size_t count);
-void nsk_batch_free(nsk_batch_t* batch);
-```
-
-## Tensor Signature
-
-The kernel operates on cognitive tensors with the following signature:
-
-```
-[atoms, confidence, features] → [modality, depth, context, salience, autonomy_index]
-```
-
-### Dimensions:
-- **modality** (0): Input/output modality (normalized atom count)
-- **depth** (1): Processing depth/confidence
-- **context** (2): Contextual relevance
-- **salience** (3): Attention-weighted importance
-- **autonomy_index** (4): Autonomous processing capability
-
-## JNI Interface
-
-### Kotlin → C++ Mapping
-
-| Kotlin Method | Native Function | Purpose |
-|---------------|----------------|---------|
-| `initializeNative()` | `nsk_init()` | Initialize kernel |
-| `forwardPass()` | `nsk_forward_pass()` | Forward propagation |
-| `backwardPass()` | `nsk_backward_pass()` | Gradient computation |
-| `attentionMechanism()` | `nsk_attention_mechanism()` | Attention weights |
-| `symbolicReasoning()` | `nsk_symbolic_reasoning()` | Logic operations |
-| `parallelInference()` | `nsk_parallel_inference()` | Parallel batch |
-| `sequentialProcessing()` | `nsk_sequential_processing()` | Sequential batch |
-| `attentionPooling()` | `nsk_attention_pooling()` | Attention pooling |
-
-### Type Conversions
-
-| Java/Kotlin | Native C |
-|-------------|----------|
-| `FloatArray` | `nsk_tensor_t*` |
-| `Array<FloatArray>` | `nsk_batch_t*` |
-| `String` (backend) | `nsk_backend_t` |
-| `Boolean` | `jboolean` |
-
-## Performance Targets
-
-| Operation | Target | Actual (CPU) |
-|-----------|--------|--------------|
-| Tensor operation | ≤5µs | ~5-10µs |
-| Memory allocation | ≤100ns | ~100-200ns |
-| Context switch | ≤5µs | ~5µs |
-| Forward pass | ≤10ms | ~2-5ms |
-| Batch inference | ≤50ms | ~10-30ms |
-
-*Note: JNI overhead adds ~1-5ms per call*
-
-## Backends
-
-### Supported Backends:
-- **CPU** (default) - Standard CPU computation
-- **OpenCL** - GPU acceleration via OpenCL
-- **Vulkan** - GPU acceleration via Vulkan
-- **Hexagon** - Qualcomm Hexagon DSP
-
-### Selecting Backend:
-```kotlin
-// Kotlin
-val kernel = GgmlNeuralSymbolicKernel()
-kernel.initialize(GgmlBackend.CPU)      // CPU
-kernel.initialize(GgmlBackend.OPENCL)   // OpenCL
-kernel.initialize(GgmlBackend.VULKAN)   // Vulkan
-kernel.initialize(GgmlBackend.HEXAGON)  // Hexagon
-```
-
-## Error Handling
-
-### Error Codes:
-- `NSK_SUCCESS` (0) - Operation successful
-- `NSK_ERROR_INIT` (-1) - Kernel not initialized
-- `NSK_ERROR_INVALID` (-2) - Invalid parameters
-- `NSK_ERROR_MEMORY` (-3) - Memory allocation failed
-- `NSK_ERROR_BACKEND` (-4) - Backend error
-- `NSK_ERROR_COMPUTE` (-5) - Computation error
-
-### Error Messages:
-```c
-const char* error = nsk_get_error_string(error_code);
-```
-
-## Debugging
-
-### Enable Logging:
-```c
-#define NSK_DEBUG 1  // Enable debug output
-#define NSK_VERBOSE 1  // Enable verbose logging
-```
-
-### Android Logcat:
-```bash
-adb logcat | grep "NSK-JNI"
-```
-
-### Performance Profiling:
-```bash
-# Enable timing measurements
-#define NSK_PROFILE 1
-
-# View timing output
-adb logcat | grep "NSK: Forward pass took"
-```
-
-## Integration Example
-
-### Complete Workflow:
-```kotlin
-// Initialize kernel
-val kernel = GgmlNeuralSymbolicKernel()
-kernel.initialize(GgmlBackend.CPU)
-
-// Create atoms
-val atoms = listOf(
-    Atom("concept1", AtomType.CONCEPT, "Cat", 
-         TruthValue(0.9f, 0.85f), AttentionValue(0.8f, 0.7f))
-)
-
-// Neural embeddings from model
-val embeddings = neuralModel.encode("cat")
-
-// Fuse neural and symbolic
-val fusedTensor = kernel.neuralSymbolicFusion(atoms, embeddings, 0.85f)
-
-// Run inference
-val weights = FloatArray(25) { Random.nextFloat() }
-val result = kernel.tensorInference(fusedTensor, weights, TensorOperation.SYMBOLIC_REASONING)
-
-// Cleanup
-kernel.shutdown()
-```
-
-## Known Issues
-
-1. **Mock GGML**: Current implementation uses mock GGML structures. Production should link against real `libggml.so`.
-
-2. **Performance on Emulator**: JVM/emulator performance differs significantly from hardware.
-
-3. **Memory Management**: Ensure proper cleanup of native resources to avoid leaks.
-
-4. **Thread Safety**: Current implementation is not thread-safe. Synchronize external calls if using from multiple threads.
-
-## Future Work
-
-- [ ] Link with production GGML library
-- [ ] Implement true GPU compute kernels
-- [ ] Add tensor quantization (Q4_K, Q8_0)
-- [ ] Thread-safe context management
-- [ ] SIMD optimizations (NEON on ARM)
-- [ ] Distributed multi-device processing
-
-## License
-
-See repository LICENSE file.
-
-## References
-
-- [GGML](https://github.com/ggerganov/ggml)
-- [Android NDK](https://developer.android.com/ndk)
-- [JNI Specification](https://docs.oracle.com/javase/8/docs/technotes/guides/jni/)
-- OpenCog Kernel Framework (OCC)
-
----
-
-**Last Updated**: 2024
-**Phase**: 3 - Neural-Symbolic Synthesis
-**Status**: Production Ready
+`buildHostNative` runs `build-host.sh` (needs gcc/g++ or clang and a JDK) and writes the libraries
+to `app/build/host-native/bin`. The tests load them with `System.load`, download the 1.2 MB test
+model `stories260K.gguf` into `app/build/test-models`, and are skipped when either is missing.

@@ -64,7 +64,7 @@ class TogaiApplication : Application() {
         }
 
         // All character/AI text comes from this model endpoint
-        ModelSettings.apply(ModelSettings.loadAll(this))
+        ModelSettings.apply(this)
 
         // Initialize core systems
         initializeCoreSystem()

@@ -7,11 +7,11 @@ import org.ninecog.cognitive.hypergraph.AtomType
 /**
  * JNI bridge to the native neural-symbolic kernel.
  *
- * Despite the class name, the native kernel this bridge loads (`libggml-neural-symbolic`, built
- * from app/src/main/cpp) is currently a plain C++ implementation of the forward/backward/attention
- * operations; it does not link or call the GGML library. The "ggml" names (backends, library names)
- * are kept for API compatibility and anticipate a GGML-backed native build. The [GgmlBackend]
- * passed to [initialize] is only forwarded to the native side as a name.
+ * The native kernel this bridge loads (`libggml-neural-symbolic`, built from app/src/main/cpp)
+ * runs every operation as a ggml compute graph (ggml_mul_mat, ggml_tanh, ggml_soft_max, ...) on a
+ * backend of the ggml library it links (the ggml of the app's pinned llama.cpp build). The
+ * [GgmlBackend] passed to [initialize] selects a backend from ggml's registry; that build has only
+ * the CPU backend, so OPENCL, VULKAN and HEXAGON are rejected and [initialize] returns false.
  *
  * Without the native library (e.g. host-JVM unit tests) [initialize] returns false and no native
  * method is called. Atoms are mapped onto the cognitive tensor signature

@@ -21,6 +21,10 @@ object NativeLibraryLoader {
      */
     private val coreLibraries = listOf(
         "c++_shared",
+        // ggml from the pinned llama.cpp release (app/src/main/cpp/CMakeLists.txt). Its CPU backend
+        // is a set of libggml-cpu-android_*.so variants that ggml itself loads for the device's CPU.
+        "ggml-base",
+        "ggml",
         // Built from app/src/main/cpp (neural-symbolic kernel used by the cognitive engine)
         "ggml-neural-symbolic"
     )
@@ -29,12 +33,10 @@ object NativeLibraryLoader {
      * AI/ML core libraries
      */
     private val aiLibraries = listOf(
-        "ggml",
-        "ggml-base",
-        "ggml-cpu",
-        "ggml-blas",
+        // llama.cpp and its JNI bridge (org.ninelym.jni.LlamaCppJni), built from app/src/main/cpp
         "llama",
         "llama-jni",
+        // not built by this project:
         "onnxruntime",
         "onnxruntime4j_jni",
         "ncnn",
@@ -45,8 +47,7 @@ object NativeLibraryLoader {
      * GPU acceleration libraries
      */
     private val gpuLibraries = listOf(
-        "ggml-opencl",
-        "ggml-vulkan",
+        // The ggml build is CPU-only (no ggml-opencl / ggml-vulkan backend is built)
         "OpenCL"
     )
     
