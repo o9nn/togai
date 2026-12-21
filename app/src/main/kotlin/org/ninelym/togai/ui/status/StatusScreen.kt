@@ -32,7 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.material3.TextButton
+import org.ninelym.layla.notification.rememberNotificationPermissionRequest
 import org.ninelym.togai.ui.ScreenContext
+import java.text.DateFormat
+import java.util.Date
 
 /** The status destination: measured state of the model endpoints, native libraries and memory. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +66,7 @@ fun StatusScreen(screen: ScreenContext, viewModel: StatusViewModel = viewModel(f
                     EndpointRow(endpoint)
                 }
             }
+            AppSection(viewModel)
             Section("Native libraries") {
                 Text("Loaded (${state.libraries.loaded.size}): " + state.libraries.loaded.joinToString().ifEmpty { "none" })
                 if (state.libraries.failed.isNotEmpty()) {
@@ -79,6 +84,36 @@ fun StatusScreen(screen: ScreenContext, viewModel: StatusViewModel = viewModel(f
                     if (memory.isLowMemory) Text("The system reports low memory.", color = MaterialTheme.colorScheme.error)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppSection(viewModel: StatusViewModel) {
+    val app by viewModel.app.collectAsState()
+    val requestNotifications = rememberNotificationPermissionRequest { viewModel.refreshNotifications() }
+    Section("App") {
+        when (app.notificationsAllowed) {
+            true -> Text("Notifications: allowed")
+            false -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Notifications: not allowed", color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                TextButton(onClick = requestNotifications) { Text("Allow") }
+            }
+            null -> Unit
+        }
+        app.memories?.let { Text("Saved memories: $it") }
+        app.memoriesError?.let { Text("Memories unavailable: $it", color = MaterialTheme.colorScheme.error) }
+        app.syncState?.let { sync ->
+            Text("Cloud sync: ${sync.name.lowercase().replace('_', ' ')}" +
+                (app.lastSyncTime?.let { ", last ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}" } ?: ""))
+        }
+        app.billingState?.let { Text("Google Play Billing: ${it.name.lowercase()}") }
+        if (app.engineAtoms != null) {
+            val engine = app.engine
+            Text("Cognitive engine: ${app.engineAtoms} atoms, ${app.engineLinks} links" +
+                (engine?.let { ", ${it.cyclesRun} attention cycles this session" } ?: ""))
+            engine?.persistenceError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            engine?.meshUrls?.takeIf { it.isNotEmpty() }?.let { Text("Mesh API at ${it.joinToString()}", style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

@@ -86,6 +86,7 @@ class TogaiApplication : Application() {
         }
 
         startAccountAndDataServices()
+        startCognitiveEngine()
         
         Log.i(TAG, "Togai Application initialized successfully")
     }
@@ -117,6 +118,22 @@ class TogaiApplication : Application() {
         }
         applicationScope.launch {
             layla.billingService.initialize().onFailure { Log.w(TAG, "Google Play Billing unavailable: ${it.message}") }
+        }
+    }
+
+    /**
+     * Restores the cognitive engine's saved state, then feeds it the chat history and saved
+     * memories (live), runs its attention cycle and saves it periodically ([org.ninelym.layla.cognition.CognitionService]).
+     */
+    private fun startCognitiveEngine() {
+        applicationScope.launch {
+            val cognition = layla.cognition
+            cognition.restore().onFailure { Log.e(TAG, "Cognitive engine state not restored", it) }
+            val chats = runCatching { layla.chatService.awaitLoaded() }.isSuccess && layla.chatService.loadError == null
+            val memories = runCatching { layla.memoryStore.observeAll() }
+                .onFailure { Log.e(TAG, "Memories unavailable to the cognitive engine", it) }.getOrNull()
+            // Only feed the chat history once it is loaded, so an empty list never means "deleted"
+            cognition.start(applicationScope, if (chats) layla.chatService.conversations else null, memories)
         }
     }
 
@@ -206,6 +223,11 @@ class TogaiApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         Log.w(TAG, "Trim memory: level=$level")
+
+        // The UI went to the background or memory is short: persist the cognitive engine now
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            applicationScope.launch { layla.cognition.saveIfChanged().onFailure { Log.e(TAG, "Cognitive engine not saved", it) } }
+        }
         
         when (level) {
             TRIM_MEMORY_RUNNING_CRITICAL,

@@ -48,6 +48,7 @@ class MainActivity : FragmentActivity() {
         setContent {
             TogaiTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    org.ninelym.togai.ui.RequestNotificationsOnFirstLaunch()
                     TogaiApp()
                 }
             }

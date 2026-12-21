@@ -11,7 +11,17 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.ninelym.layla.billing.BillingState
+import org.ninelym.layla.cloud.SyncState
+import org.ninelym.layla.cognition.CognitionService
+import org.ninelym.layla.cognition.CognitionStatus
+import org.ninelym.layla.notification.NotificationService
 import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.ModelEndpointConfig
 import org.ninelym.native.NativeLibraryLoader
@@ -52,6 +62,44 @@ data class StatusState(
     val measuredAt: Long? = null
 )
 
+/** Where the status screen reads the app's own state from; every source is optional. */
+class AppStatusSources(
+    /** Saved memories, live. */
+    val memories: Flow<List<*>>? = null,
+    /** Cloud sync state. */
+    val syncState: StateFlow<SyncState>? = null,
+    /** When cloud sync last completed. */
+    val lastSyncTime: StateFlow<Long?>? = null,
+    /** Google Play Billing connection. */
+    val billingState: StateFlow<BillingState>? = null,
+    /** The cognitive engine. */
+    val cognition: CognitionService? = null,
+    /** Whether the app may post notifications right now. */
+    val notificationsAllowed: (() -> Boolean)? = null
+)
+
+/** The app's own state, as read from [AppStatusSources]; null means "not available". */
+data class AppStatus(
+    /** Number of saved memories. */
+    val memories: Int? = null,
+    /** Why the memories could not be counted. */
+    val memoriesError: String? = null,
+    /** Cloud sync state. */
+    val syncState: SyncState? = null,
+    /** When cloud sync last completed. */
+    val lastSyncTime: Long? = null,
+    /** Google Play Billing connection. */
+    val billingState: BillingState? = null,
+    /** Atoms in the cognitive engine. */
+    val engineAtoms: Int? = null,
+    /** Links in the cognitive engine. */
+    val engineLinks: Int? = null,
+    /** Engine persistence/attention status. */
+    val engine: CognitionStatus? = null,
+    /** Whether notifications may be posted. */
+    val notificationsAllowed: Boolean? = null
+)
+
 /**
  * State of the status screen: the endpoints the app is using right now ([LanguageModels]), their
  * reachability measured by `GET /models` requests, and the native libraries [NativeLibraryLoader]
@@ -59,7 +107,9 @@ data class StatusState(
  */
 class StatusViewModel(
     /** Live memory readings, when available. */
-    val memory: StateFlow<MemoryStatistics>?
+    val memory: StateFlow<MemoryStatistics>?,
+    /** The app's own state to report (memories, sync, billing, engine, notifications). */
+    private val sources: AppStatusSources = AppStatusSources()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(StatusState())
@@ -67,14 +117,45 @@ class StatusViewModel(
     /** The latest readings. */
     val state: StateFlow<StatusState> = _state.asStateFlow()
 
+    private val _app = MutableStateFlow(AppStatus())
+
+    /** The app's own state, live. */
+    val app: StateFlow<AppStatus> = _app.asStateFlow()
+
     private var job: Job? = null
 
     init {
+        sources.memories
+            ?.onEach { list -> _app.update { it.copy(memories = list.size, memoriesError = null) } }
+            ?.catch { e -> _app.update { it.copy(memoriesError = e.message ?: e.toString()) } }
+            ?.launchIn(viewModelScope)
+        sources.syncState?.onEach { s -> _app.update { it.copy(syncState = s) } }?.launchIn(viewModelScope)
+        sources.lastSyncTime?.onEach { t -> _app.update { it.copy(lastSyncTime = t) } }?.launchIn(viewModelScope)
+        sources.billingState?.onEach { b -> _app.update { it.copy(billingState = b) } }?.launchIn(viewModelScope)
+        sources.cognition?.status?.onEach { c ->
+            _app.update { it.copy(engine = c) }
+            measureEngine()
+        }?.launchIn(viewModelScope)
         refresh()
+    }
+
+    private fun measureEngine() {
+        val cognition = sources.cognition ?: return
+        viewModelScope.launch {
+            runCatching { cognition.statistics(topCount = 0) }
+                .onSuccess { st -> _app.update { it.copy(engineAtoms = st.atoms, engineLinks = st.links) } }
+        }
+    }
+
+    /** Re-check whether notifications may be posted (e.g. after the permission dialog). */
+    fun refreshNotifications() {
+        _app.update { it.copy(notificationsAllowed = sources.notificationsAllowed?.invoke()) }
     }
 
     /** Reads the configuration and native libraries again and re-measures every endpoint. */
     fun refresh() {
+        refreshNotifications()
+        measureEngine()
         job?.cancel()
         val chat = LanguageModels.currentEndpoint()
         val media = LanguageModels.currentMediaEndpoint()
@@ -113,7 +194,18 @@ class StatusViewModel(
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as TogaiApplication
-                StatusViewModel(app.memoryOptimizer.memoryStats)
+                val layla = app.layla
+                StatusViewModel(
+                    app.memoryOptimizer.memoryStats,
+                    AppStatusSources(
+                        memories = runCatching { layla.memoryStore.observeAll() }.getOrNull(),
+                        syncState = layla.cloudSyncService.syncState,
+                        lastSyncTime = layla.cloudSyncService.lastSyncTime,
+                        billingState = layla.billingService.billingState,
+                        cognition = layla.cognition,
+                        notificationsAllowed = { NotificationService.hasPostPermission(app) }
+                    )
+                )
             }
         }
     }

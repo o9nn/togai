@@ -21,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -316,21 +318,31 @@ class EnhancedTaskManagerService(
      * State of a durable task, or null if WorkManager doesn't know it.
      */
     fun getDurableTaskInfo(id: UUID): Result<DurableTaskInfo?> = runCatching {
-        workManager().getWorkInfoById(id).get()?.let { info ->
-            DurableTaskInfo(
-                id = info.id,
-                status = when (info.state) {
-                    WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> TaskExecutionStatus.QUEUED
-                    WorkInfo.State.RUNNING -> TaskExecutionStatus.RUNNING
-                    WorkInfo.State.SUCCEEDED -> TaskExecutionStatus.COMPLETED
-                    WorkInfo.State.FAILED -> TaskExecutionStatus.FAILED
-                    WorkInfo.State.CANCELLED -> TaskExecutionStatus.CANCELLED
-                },
-                message = info.outputData.getString(DurableTaskWorker.KEY_MESSAGE),
-                runAttempts = info.runAttemptCount
-            )
-        }
+        workManager().getWorkInfoById(id).get()?.let(::durableInfo)
     }
+
+    /**
+     * Every durable task WorkManager knows (scheduled, running and recently finished), updated live.
+     * Fails (when collected) without an Android context.
+     */
+    fun observeDurableTasks(): Flow<List<DurableTaskInfo>> =
+        workManager().getWorkInfosByTagFlow(TAG_DURABLE).map { infos -> infos.map(::durableInfo) }
+
+    private fun durableInfo(info: WorkInfo) = DurableTaskInfo(
+        id = info.id,
+        status = when (info.state) {
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> TaskExecutionStatus.QUEUED
+            WorkInfo.State.RUNNING -> TaskExecutionStatus.RUNNING
+            WorkInfo.State.SUCCEEDED -> TaskExecutionStatus.COMPLETED
+            WorkInfo.State.FAILED -> TaskExecutionStatus.FAILED
+            WorkInfo.State.CANCELLED -> TaskExecutionStatus.CANCELLED
+        },
+        message = info.outputData.getString(DurableTaskWorker.KEY_MESSAGE),
+        runAttempts = info.runAttemptCount,
+        type = info.tags.firstOrNull { it.startsWith(TAG_TYPE_PREFIX) }?.removePrefix(TAG_TYPE_PREFIX),
+        periodicIntervalMs = info.periodicityInfo?.repeatIntervalMillis,
+        nextRunAt = info.nextScheduleTimeMillis.takeIf { info.state == WorkInfo.State.ENQUEUED && it != Long.MAX_VALUE }
+    )
 
     /** Ordering and limits. */
     companion object {
@@ -362,11 +374,20 @@ data class DurableTaskConstraints(
  * State of a durable task.
  */
 data class DurableTaskInfo(
+    /** WorkManager request id. */
     val id: UUID,
+    /** Current state. */
     val status: TaskExecutionStatus,
     /** The handler's result message once finished. */
     val message: String?,
-    val runAttempts: Int
+    /** How many times WorkManager has started it. */
+    val runAttempts: Int,
+    /** The handler type ([DurableTaskRegistry]) the task runs. */
+    val type: String? = null,
+    /** Repeat interval of a periodic task, or null for a one-off task. */
+    val periodicIntervalMs: Long? = null,
+    /** When WorkManager plans to run it next (epoch ms), for an enqueued task. */
+    val nextRunAt: Long? = null
 )
 
 /**
