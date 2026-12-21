@@ -118,7 +118,15 @@ class LaylaAssistant(
     /** "Remember this" / "Chat with text" logic behind the system-wide text actions. */
     val textProcessingService = TextProcessingService(memories = { memoryStore })
     val fileAccessService = FileAccessService(context = context)
-    val authService = AuthenticationService(storageDir = java.io.File(dataDir, "auth"))
+    /** Android Keystore-backed AES-GCM encryption for the account, sync, privacy and queue stores. */
+    val crypto: org.ninelym.togai.security.KeyStoreCrypto = org.ninelym.togai.security.KeyStoreCrypto.default()
+
+    /** Local accounts, Google (Firebase) sign-in and the biometric lock; stored encrypted in dataDir/auth. */
+    val authService = AuthenticationService(
+        storageDir = java.io.File(dataDir, "auth"),
+        crypto = crypto,
+        identity = context?.let { org.ninelym.layla.auth.FirebaseIdentity(it) }
+    )
     val notificationService = NotificationService(context = context)
 
     // Phase 2 Enhancement services
@@ -134,7 +142,13 @@ class LaylaAssistant(
 
     // Phase 3 Integration services
     val documentService = DocumentProcessingService()
-    val billingService = BillingService()
+    /** Google Play Billing for the products in res/values/billing.xml. */
+    val billingService = BillingService(
+        gateway = context?.let { org.ninelym.layla.billing.PlayBillingGateway(it) },
+        catalog = context?.let { org.ninelym.layla.billing.BillingCatalog.fromResources(it) }
+            ?: org.ninelym.layla.billing.BillingCatalog(emptyList(), emptyList()),
+        packageName = context?.packageName ?: "org.ninelym.togai"
+    )
     val sharingService = SharingService(
         conversations = { chatService.getConversation(it) },
         context = context,
@@ -146,13 +160,132 @@ class LaylaAssistant(
         store = context?.let { org.ninelym.layla.tasker.RoomWorkflowStore(org.ninelym.layla.tasker.WorkflowDatabase.get(it).workflowDao()) },
         scheduler = context?.let { org.ninelym.layla.tasker.WorkflowScheduler(it) }
     )
-    val cloudSyncService = CloudSyncService()
+    /** Battery/power/memory measurements and the network settings applied to [httpClient]. */
+    val performanceService = PerformanceOptimizationService(context)
+
+    /** Shared HTTP client for the app's own services, configured by [performanceService]. */
+    val httpClient: okhttp3.OkHttpClient =
+        performanceService.configureHttpClient(okhttp3.OkHttpClient.Builder(), cacheDir).build()
+
+    /** End-to-end encrypted sync (Firestore under the Firebase uid, or a key/value server). */
+    val cloudSyncService = CloudSyncService(
+        http = httpClient,
+        crypto = crypto,
+        storageDir = java.io.File(dataDir, "sync"),
+        firestoreBackend = context?.let { ctx ->
+            {
+                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)
+                    ?.let { Result.failure<org.ninelym.layla.cloud.SyncBackend>(IllegalStateException(it)) }
+                    ?: Result.success(org.ninelym.layla.cloud.FirestoreSyncBackend())
+            }
+        }
+    )
+
+    /** Offline queue of records delivered through [cloudSyncService]; null without a context. */
+    val offlineSync: org.ninelym.togai.sync.OfflineFirstSync? =
+        context?.let { org.ninelym.togai.sync.OfflineFirstSync.getInstance(it) }
 
     // Phase 4 Polish & Scale services
     val uiFramework = ResponsiveUIFramework()
-    val performanceService = PerformanceOptimizationService()
-    val privacyService = PrivacyEnhancementService()
-    val analyticsService = AnalyticsMonitoringService()
+
+    /** The analytics feature's database; null without an Android context. */
+    val analyticsDatabase: org.ninelym.layla.analytics.AnalyticsDatabase? =
+        context?.let { org.ninelym.layla.analytics.AnalyticsDatabase.create(it) }
+    private val analyticsSettingsFile = java.io.File(dataDir, "analytics_settings.json")
+
+    /** Local-only usage analytics (Room); Firebase Analytics only after the user opts in. */
+    val analyticsService = AnalyticsMonitoringService(
+        dao = analyticsDatabase?.analyticsDao(),
+        settingsFile = analyticsSettingsFile,
+        cloudCollection = context?.let { ctx ->
+            { on: Boolean ->
+                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)?.let { if (on) throw IllegalStateException(it) }
+                    ?: com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).setAnalyticsCollectionEnabled(on)
+            }
+        },
+        cloudLogger = context?.let { ctx ->
+            { name: String, props: Map<String, String> ->
+                val bundle = android.os.Bundle().apply {
+                    props.entries.take(25).forEach { (k, v) -> putString(firebaseName(k), v.take(100)) }
+                }
+                com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).logEvent(firebaseName(name), bundle)
+            }
+        }
+    )
+
+    /** Privacy dashboard over the app's real configuration and data stores. */
+    val privacyService = PrivacyEnhancementService(
+        configProvider = { privacyConfig() },
+        auditFile = java.io.File(dataDir, "privacy/audit.enc"),
+        crypto = crypto
+    )
+
+    init {
+        val chatStore = org.ninelym.layla.privacy.ChatDataStore(chatService, context?.getDatabasePath(org.ninelym.layla.chat.ChatDatabase.NAME))
+        val accountStore = org.ninelym.layla.privacy.AccountDataStore(authService)
+        val analyticsStore = org.ninelym.layla.privacy.AnalyticsDataStore(
+            analyticsService, context?.getDatabasePath(org.ninelym.layla.analytics.AnalyticsDatabase.NAME), analyticsSettingsFile
+        )
+        val syncStore = org.ninelym.layla.privacy.SyncDataStore(
+            cloudSyncService,
+            queueFiles = { java.io.File(dataDir, "sync_queue").listFiles()?.toList().orEmpty() },
+            clearQueue = { offlineSync?.clear() ?: 0 }
+        )
+        val known = listOf(chatStore, accountStore, analyticsStore, syncStore)
+        known.forEach { privacyService.registerStore(it) }
+        val databasesDir = context?.getDatabasePath("x")?.parentFile
+        privacyService.registerStore(org.ninelym.layla.privacy.OtherAppFilesStore(
+            roots = listOfNotNull(dataDir, databasesDir),
+            claimed = {
+                known.flatMap { it.files() }.toSet() + listOfNotNull(
+                    java.io.File(dataDir, "privacy"), java.io.File(dataDir, "auth"), java.io.File(dataDir, "sync"),
+                    java.io.File(dataDir, "sync_queue")
+                ) + (databasesDir?.listFiles()?.filter { it.name.startsWith("androidx.work") }.orEmpty())
+            },
+            deleteDatabase = { file -> context?.deleteDatabase(file.name) ?: file.delete() }
+        ))
+    }
+
+    /** The app's privacy-relevant configuration right now (endpoints, external services, toggles). */
+    private fun privacyConfig(): org.ninelym.layla.privacy.PrivacyConfig {
+        val endpoints = buildMap {
+            org.ninelym.llm.LanguageModels.currentEndpoint().getOrNull()?.let { put("chat", it.config.baseUrl) }
+            org.ninelym.llm.LanguageModels.currentMediaEndpoint().getOrNull()?.let { put("speech and image", it.config.baseUrl) }
+            org.ninelym.llm.LanguageModels.currentVisionEndpoint().getOrNull()?.let { put("vision", it.config.baseUrl) }
+        }
+        val firebaseReady = context != null && org.ninelym.layla.auth.FirebaseConfiguration.problem(context) == null
+        val services = buildList {
+            if (authService.currentUser.value?.oauthProvider != null) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Authentication", "Google account sign-in"))
+            }
+            if (cloudSyncService.isEnabled) {
+                add(org.ninelym.layla.privacy.ThirdPartyService(
+                    cloudSyncService.serverUrl?.let { "Sync server $it" } ?: "Firebase Firestore",
+                    "Stores your synced data, end-to-end encrypted"
+                ))
+            }
+            if (analyticsService.cloudAnalyticsEnabled) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Analytics", "Usage events (you opted in)"))
+            }
+            if (firebaseReady) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Cloud Messaging", "Registers this device for push notifications"))
+            }
+            if (billingService.billingState.value == org.ninelym.layla.billing.BillingState.CONNECTED ||
+                billingService.billingState.value == org.ninelym.layla.billing.BillingState.PURCHASING) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Google Play Billing", "Purchases and subscriptions"))
+            }
+        }
+        return org.ninelym.layla.privacy.PrivacyConfig(
+            modelEndpoints = endpoints,
+            externalServices = services,
+            syncEnabled = cloudSyncService.isEnabled,
+            localAnalyticsEnabled = analyticsService.localAnalyticsEnabled
+        )
+    }
+
+    /** A Firebase Analytics event/parameter name: letters, digits and underscores, at most 40 characters. */
+    private fun firebaseName(name: String): String =
+        name.replace(Regex("[^A-Za-z0-9_]"), "_").let { if (it.firstOrNull()?.isLetter() == true) it else "e_$it" }.take(40)
 
     
     private var phase1Initialized = false
@@ -429,8 +562,10 @@ class LaylaAssistant(
         notificationService.shutdown()
         
         // Shutdown Phase 3 services
-        billingService.disconnect()
+        billingService.shutdown()
         cloudSyncService.disconnect()
+        analyticsService.shutdown()
+        analyticsDatabase?.close()
         
         phase1Initialized = false
         phase2Initialized = false

@@ -1,24 +1,56 @@
 package org.ninelym.ai
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import org.ninelym.togai.security.InMemoryJcaKeys
+import org.ninelym.togai.security.KeyStoreCrypto
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.SecretKeySpec
-import java.util.*
 
 /**
- * Privacy Manager for local data handling and encryption
- * Inspired by Layla AI's privacy-first approach where all data stays on device
+ * Privacy Manager for local data handling and encryption.
+ *
+ * Conversation and character fields are encrypted with AES-GCM under a key held by [crypto] (the
+ * Android Keystore on a device). With a [storageDir] the stores are also persisted there (the
+ * whole file encrypted again with the Keystore key) and reloaded by [initialize], so they survive
+ * restarts. Without one they live in memory only.
  */
-class PrivacyManager {
+class PrivacyManager(
+    private val storageDir: File? = null,
+    private val crypto: KeyStoreCrypto = KeyStoreCrypto(InMemoryJcaKeys())
+) {
     
     private val conversationStore = ConcurrentHashMap<String, EncryptedConversation>()
     private val characterStore = ConcurrentHashMap<String, EncryptedCharacter>()
     private val userPreferences = ConcurrentHashMap<String, Any>()
-    private val dataEncryption = DataEncryption()
+    private val dataEncryption = DataEncryption(crypto)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Serializable
+    private data class Snapshot(
+        val conversations: List<EncryptedConversation> = emptyList(),
+        val characters: List<EncryptedCharacter> = emptyList()
+    )
+
+    private val storeFile: File? get() = storageDir?.let { File(it, "privacy_store.enc") }
+
+    /** Loads the persisted stores (if any). */
+    private fun loadPersisted() {
+        val bytes = storeFile?.let { crypto.readEncryptedFile(it, STORE_ALIAS) } ?: return
+        val snapshot = json.decodeFromString<Snapshot>(String(bytes))
+        snapshot.conversations.forEach { conversationStore[it.id] = it }
+        snapshot.characters.forEach { characterStore[it.id] = it }
+    }
+
+    /** Writes the stores to [storageDir], encrypted; no-op without one. */
+    private fun persist() {
+        val file = storeFile ?: return
+        synchronized(this) {
+            crypto.writeEncryptedFile(file, STORE_ALIAS, json.encodeToString(Snapshot(conversationStore.values.toList(), characterStore.values.toList())).toByteArray())
+        }
+    }
     private val auditLog = mutableListOf<PrivacyEvent>()
     
     // Privacy settings
@@ -32,8 +64,8 @@ class PrivacyManager {
      */
     fun initialize(): Boolean {
         return try {
-            // Initialize encryption system
-            dataEncryption.initialize()
+            // Reload what earlier runs stored
+            loadPersisted()
             
             // Set default privacy preferences
             userPreferences["local_processing_only"] = true
@@ -99,6 +131,7 @@ class PrivacyManager {
             }
             
             conversationStore[conversationId] = encryptedEntry
+            persist()
             
             logPrivacyEvent(
                 PrivacyEventType.DATA_STORED,
@@ -145,6 +178,7 @@ class PrivacyManager {
             }
             
             characterStore[character.id] = encryptedCharacter
+            persist()
             
             logPrivacyEvent(
                 PrivacyEventType.DATA_STORED,
@@ -201,6 +235,7 @@ class PrivacyManager {
         return try {
             val removed = conversationStore.remove(conversationId)
             if (removed != null) {
+                persist()
                 logPrivacyEvent(
                     PrivacyEventType.DATA_DELETED,
                     "Conversation deleted permanently from local storage"
@@ -225,6 +260,7 @@ class PrivacyManager {
         return try {
             val count = conversationStore.size
             conversationStore.clear()
+            persist()
             
             logPrivacyEvent(
                 PrivacyEventType.DATA_DELETED,
@@ -248,6 +284,7 @@ class PrivacyManager {
         return try {
             val removed = characterStore.remove(characterId)
             if (removed != null) {
+                persist()
                 logPrivacyEvent(
                     PrivacyEventType.DATA_DELETED,
                     "Character deleted from local storage"
@@ -310,6 +347,7 @@ class PrivacyManager {
             }
             
             if (deletedCount > 0) {
+                persist()
                 logPrivacyEvent(
                     PrivacyEventType.DATA_CLEANUP,
                     "Automatic cleanup removed $deletedCount old conversations"
@@ -470,36 +508,19 @@ class PrivacyManager {
     }
 }
 
-/**
- * Data encryption helper class
- */
-private class DataEncryption {
-    private lateinit var secretKey: SecretKey
-    
-    fun initialize() {
-        // A fresh AES-256 key per process: stored entries can't be read by another process
-        val keyGenerator = KeyGenerator.getInstance("AES")
-        keyGenerator.init(256)
-        secretKey = keyGenerator.generateKey()
-    }
-    
-    /** AES-256-GCM; output is base64(iv || ciphertext). Failures propagate: data is never stored unencrypted. */
-    fun encrypt(data: String): String {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-        return Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(data.toByteArray()))
-    }
-    
-    fun decrypt(encryptedData: String): String {
-        val sealed = Base64.getDecoder().decode(encryptedData)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, javax.crypto.spec.GCMParameterSpec(128, sealed.copyOfRange(0, 12)))
-        return String(cipher.doFinal(sealed.copyOfRange(12, sealed.size)))
-    }
+/** Field encryption with the Keystore-held key [STORE_ALIAS] (AES-256-GCM, Base64 output). */
+private class DataEncryption(private val crypto: KeyStoreCrypto) {
+    /** Failures propagate: data is never stored unencrypted when encryption is on. */
+    fun encrypt(data: String): String = crypto.encryptString(STORE_ALIAS, data)
+
+    fun decrypt(encryptedData: String): String = crypto.decryptString(STORE_ALIAS, encryptedData)
 }
+
+private const val STORE_ALIAS = "togai_privacy_manager"
 
 // Data classes for privacy management
 
+@Serializable
 data class EncryptedConversation(
     val id: String,
     val encryptedUserInput: String,
@@ -509,6 +530,7 @@ data class EncryptedConversation(
     val isEncrypted: Boolean
 )
 
+@Serializable
 data class EncryptedCharacter(
     val id: String,
     val encryptedName: String,
