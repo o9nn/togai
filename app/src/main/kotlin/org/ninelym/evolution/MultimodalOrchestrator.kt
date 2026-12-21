@@ -23,7 +23,7 @@ import java.io.File
  * - Language models (LLaMA via GGML)
  * - Image generation (Stable Diffusion)
  * - Speech processing (Kaldi, Piper)
- * - Quantum neural processing
+ * - Quantum circuit simulation (small state-vector simulator, on request only)
  * - Cognitive reasoning
  */
 class MultimodalOrchestrator(
@@ -61,7 +61,7 @@ class MultimodalOrchestrator(
     suspend fun initialize() = withContext(Dispatchers.Default) {
         Log.i(TAG, "Initializing multimodal AI orchestrator...")
         try {
-            quantumProcessor.initialize(numQubits = 64)
+            quantumProcessor.initialize()
             quantumProcessorInitialized = true
             Log.i(TAG, "Available memory: ${memoryOptimizer.memoryStats.value.availableMemoryMB}MB")
             checkAvailability()
@@ -235,6 +235,7 @@ class MultimodalOrchestrator(
         val tensor = CognitiveTensor.fromArray(FloatArray(dims) { (folded[it] - lo) / span })
         
         val quantumResult = quantumProcessor.processQuantum(tensor)
+        check(quantumResult.success) { "Quantum circuit simulation failed: ${quantumResult.error}" }
         
         return QuantumResult(
             coherence = quantumResult.coherence,
@@ -381,7 +382,8 @@ data class SpeechResult(
 )
 
 /**
- * Quantum processing result
+ * Measurements of the quantum circuit simulation (see [QuantumNeuralProcessor]): normalised
+ * l1 coherence, entanglement entropy in bits and interference (total-variation distance).
  */
 data class QuantumResult(
     val coherence: Float,

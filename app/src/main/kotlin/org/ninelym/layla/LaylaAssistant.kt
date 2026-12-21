@@ -27,7 +27,6 @@ import org.ninelym.layla.sharing.SharingService
 import org.ninelym.layla.tasker.AdvancedTaskerWorkflowService
 import org.ninelym.layla.cloud.CloudSyncService
 // Phase 4 imports
-import org.ninelym.layla.ui.ResponsiveUIFramework
 import org.ninelym.layla.performance.PerformanceOptimizationService
 import org.ninelym.layla.privacy.PrivacyEnhancementService
 import org.ninelym.layla.analytics.AnalyticsMonitoringService
@@ -62,7 +61,6 @@ import kotlinx.coroutines.*
  * - Cloud Sync (Optional, privacy-preserving)
  * 
  * Phase 4 Polish & Scale:
- * - Responsive UI Framework (adaptive layouts, accessibility)
  * - Performance Optimization (memory, battery, network)
  * - Privacy Enhancements (dashboard, audit, differential privacy)
  * - Analytics & Monitoring (privacy-respecting metrics)
@@ -127,7 +125,6 @@ class LaylaAssistant(
     val cloudSyncService = CloudSyncService()
 
     // Phase 4 Polish & Scale services
-    val uiFramework = ResponsiveUIFramework()
     val performanceService = PerformanceOptimizationService()
     val privacyService = PrivacyEnhancementService()
     val analyticsService = AnalyticsMonitoringService()
@@ -302,10 +299,6 @@ class LaylaAssistant(
             
             println("🚀 Initializing Layla AI Assistant - Phase 4 Polish & Scale...")
             
-            // Initialize Responsive UI Framework
-            println("  → Initializing responsive UI framework...")
-            uiFramework.initialize(widthPx = 1080, heightPx = 1920, densityDpi = 420)
-            
             // Initialize Performance Optimization service
             println("  → Initializing performance optimization service...")
             performanceService.initialize()
@@ -437,13 +430,6 @@ class LaylaAssistant(
     
     // ===== Phase 3 Service Accessors =====
     
-    // ===== Phase 4 Service Accessors =====
-    
-    /**
-     * Get Responsive UI Framework
-     */
-    fun getUIFramework(): ResponsiveUIFramework = uiFramework
-    
 }
 
 /**
@@ -477,7 +463,6 @@ suspend fun main() {
     println("║  • Cloud sync (optional)                                      ║")
     println("║                                                                ║")
     println("║  Phase 4 Polish & Scale:                                      ║")
-    println("║  • Responsive UI (adaptive layouts, accessibility)            ║")
     println("║  • Performance optimization (memory, battery)                 ║")
     println("║  • Privacy enhancements (dashboard, audit)                    ║")
     println("║  • Analytics & monitoring (privacy-respecting)                ║")
@@ -844,32 +829,6 @@ suspend fun main() {
         println("  Sync enabled: ${syncStats.enabled}")
         println("  Devices synced: ${syncStats.deviceCount}")
         println("  Pending operations: ${syncStats.pendingOperations}")
-        println()
-        
-        // Phase 18: Responsive UI Demo
-        println("📋 Phase 18: Responsive UI & Accessibility Demo")
-        println("─".repeat(60))
-        
-        val uiFramework = layla.getUIFramework()
-        
-        println("  Screen configuration:")
-        val screenConfig = uiFramework.currentScreenConfig.value
-        println("    Screen size: ${screenConfig.screenSize}")
-        println("    Orientation: ${screenConfig.orientation}")
-        println("    Resolution: ${screenConfig.widthPx}x${screenConfig.heightPx}")
-        
-        val layoutParams = uiFramework.getLayoutParams()
-        println("  Layout parameters:")
-        println("    Columns: ${layoutParams.columnCount}")
-        println("    Content padding: ${layoutParams.contentPadding}dp")
-        println("    Font size: ${layoutParams.fontSize}sp")
-        
-        // Test accessibility features
-        val contrastRatio = uiFramework.getColorContrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
-        println("  Accessibility:")
-        println("    Black/White contrast ratio: ${"%.2f".format(contrastRatio)}:1")
-        println("    Meets WCAG AA: ${uiFramework.meetsWCAGAA(0xFF000000.toInt(), 0xFFFFFFFF.toInt())}")
-        println("    Meets WCAG AAA: ${uiFramework.meetsWCAGAAA(0xFF000000.toInt(), 0xFFFFFFFF.toInt())}")
         println()
         
         // Phase 19: Performance Optimization Demo

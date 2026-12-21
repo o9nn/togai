@@ -20,7 +20,7 @@ import org.ninelym.togai.ai.ModelSettings
  * - Native library loading (only libraries packaged in the APK load; none is fatal)
  * - Memory optimization
  * - Performance monitoring
- * - Quantum neural processing
+ * - Quantum circuit simulation (small state-vector simulator)
  * - Multimodal AI orchestration
  */
 class TogaiApplication : Application() {
@@ -134,7 +134,7 @@ class TogaiApplication : Application() {
             try {
                 // Initialize quantum processor
                 quantumProcessor = QuantumNeuralProcessor()
-                quantumProcessor.initialize(numQubits = 64)
+                quantumProcessor.initialize()
                 Log.i(TAG, "✓ Quantum processor initialized")
                 
                 // Initialize multimodal orchestrator
