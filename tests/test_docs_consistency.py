@@ -112,7 +112,7 @@ class DocsConsistencyTest(unittest.TestCase):
     def test_phase6_signature_table_matches_code(self):
         declared = set()
         for f in self.files:
-            if f.startswith("app/src/main/kotlin/") and f.endswith(".kt"):
+            if f.startswith(("app/src/main/kotlin/", "cognitive/src/main/kotlin/")) and f.endswith(".kt"):
                 declared.update(signature(s) for s in DECLARED_SIGNATURE.findall(read(f)))
         rows = TABLE_ROW.findall(read(PHASE6_DOC))
         self.assertTrue(rows, f"no tensor-signature table found in {PHASE6_DOC}")

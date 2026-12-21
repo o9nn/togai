@@ -90,14 +90,14 @@ nsk_batch_alloc()
 
 #### JNI Bridge Methods:
 ```java
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing()
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing()
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling()
 ```
 
 ### 3.2 Tensor Benchmarking ✅
@@ -329,7 +329,7 @@ val processed = kernel.neuralSymbolicFusion(atoms, embeddings, 0.8f)
 ### Running Tests:
 ```bash
 # Run all Phase 3 tests
-./gradlew :app:testDebugUnitTest --tests "org.ninelym.cognitive.neural.Phase3IntegrationTest"
+./gradlew :cognitive:test --tests "org.ninecog.cognitive.neural.Phase3IntegrationTest"
 
 # Run specific test
 ./gradlew :app:testDebugUnitTest --tests "*.test_3_1_1_kernelInitialization"

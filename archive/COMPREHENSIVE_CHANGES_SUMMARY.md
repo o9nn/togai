@@ -38,15 +38,15 @@
 - JUnit 4.13.2 for testing
 
 ### 2. Code Repairs ✅
-**File**: `src/main/kotlin/org/ninelym/cognitive/ecan/ECANKernel.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANKernel.kt`
 - ✅ Added `runAttentionCycle()` method
 - ✅ Implements full attention allocation cycle
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/Phase6Demo.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase6Demo.kt`
 - ✅ Fixed AtomType.RELATION → AtomType.LINK
 - ✅ Corrected enum usage
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/Phase4Demo.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase4Demo.kt`
 - ✅ Replaced deprecated GlobalScope with CoroutineScope
 - ✅ Added proper coroutine context management
 
@@ -61,7 +61,7 @@
 
 ### 1. Performance Optimizations ✅
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/hypergraph/HypergraphOptimizations.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/HypergraphOptimizations.kt`
 - ✅ Caching system for frequently accessed atoms
 - ✅ Connectivity cache for performance
 - ✅ Batch attention updates
@@ -75,7 +75,7 @@
 
 ### 2. Type Safety Enhancements ✅
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/types/TypeSafeIdentifiers.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/types/TypeSafeIdentifiers.kt`
 - ✅ Inline value classes for zero-overhead type safety
 - ✅ AtomId, TaskId, LinkId, AgentId, SessionId, ClusterId
 - ✅ OperationResult sealed interface for error handling
@@ -90,14 +90,14 @@
 
 ### 3. Testing Infrastructure ✅
 
-**File**: `src/test/kotlin/org/ninelym/cognitive/hypergraph/HypergraphTest.kt`
+**File**: `cognitive/src/test/kotlin/org/ninecog/cognitive/hypergraph/HypergraphTest.kt`
 - ✅ Comprehensive unit tests for Hypergraph
 - ✅ 20+ test cases covering all major operations
 - ✅ Edge case testing
 - ✅ Integration test scenarios
 
 **Existing Tests**:
-- `src/test/kotlin/org/ninelym/cognitive/ecan/ECANTest.kt` (already comprehensive)
+- `cognitive/src/test/kotlin/org/ninecog/cognitive/ecan/ECANTest.kt` (already comprehensive)
 
 ### 4. Documentation ✅
 **File**: `OPTIMIZATION_ROADMAP.md`
@@ -112,7 +112,7 @@
 
 ### 1. Quantum-Inspired Optimization ✅
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/quantum/QuantumInspiredOptimizer.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/quantum/QuantumInspiredOptimizer.kt`
 
 **Features**:
 - Quantum state representation with probability amplitudes
@@ -135,7 +135,7 @@ fun optimizeAttentionAllocation(atoms, importanceScores, resourceBudget): Attent
 
 ### 2. Neuroplasticity Engine ✅
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/neuroplasticity/NeuroplasticityEngine.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/neuroplasticity/NeuroplasticityEngine.kt`
 
 **Features**:
 - Hebbian learning ("fire together, wire together")
@@ -216,16 +216,16 @@ fun applyMetaplasticity(): MetaplasticityResult
 5. `EVOLUTION_ROADMAP.md`
 6. `COMPREHENSIVE_CHANGES_SUMMARY.md`
 7. `apply_repairs.sh`
-8. `src/main/kotlin/org/ninelym/cognitive/hypergraph/HypergraphOptimizations.kt`
-9. `src/main/kotlin/org/ninelym/cognitive/types/TypeSafeIdentifiers.kt`
-10. `src/main/kotlin/org/ninelym/cognitive/quantum/QuantumInspiredOptimizer.kt`
-11. `src/main/kotlin/org/ninelym/cognitive/neuroplasticity/NeuroplasticityEngine.kt`
-12. `src/test/kotlin/org/ninelym/cognitive/hypergraph/HypergraphTest.kt`
+8. `cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/HypergraphOptimizations.kt`
+9. `cognitive/src/main/kotlin/org/ninecog/cognitive/types/TypeSafeIdentifiers.kt`
+10. `cognitive/src/main/kotlin/org/ninecog/cognitive/quantum/QuantumInspiredOptimizer.kt`
+11. `cognitive/src/main/kotlin/org/ninecog/cognitive/neuroplasticity/NeuroplasticityEngine.kt`
+12. `cognitive/src/test/kotlin/org/ninecog/cognitive/hypergraph/HypergraphTest.kt`
 
 ### Modified Files (3)
-1. `src/main/kotlin/org/ninelym/cognitive/ecan/ECANKernel.kt`
-2. `src/main/kotlin/org/ninelym/cognitive/Phase6Demo.kt`
-3. `src/main/kotlin/org/ninelym/cognitive/Phase4Demo.kt`
+1. `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANKernel.kt`
+2. `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase6Demo.kt`
+3. `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase4Demo.kt`
 
 ---
 

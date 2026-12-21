@@ -1,7 +1,7 @@
 package org.ninelym.ai
 
 import kotlinx.coroutines.runBlocking
-import org.ninelym.cognitive.CognitiveEngine
+import org.ninecog.cognitive.CognitiveEngine
 
 /**
  * AI Demo showcasing integrated cognitive-AI capabilities
@@ -10,6 +10,7 @@ import org.ninelym.cognitive.CognitiveEngine
 class AIDemo {
     
     private val cognitiveEngine = CognitiveEngine()
+    private val integration = CognitiveAIIntegration(cognitiveEngine)
     private var isInitialized = false
     
     /**
@@ -22,7 +23,7 @@ class AIDemo {
             
             // Initialize AI capabilities
             println("🤖 Initializing AI Processor...")
-            val aiInitialized = cognitiveEngine.initializeAI()
+            val aiInitialized = integration.initializeAI()
             
             if (aiInitialized) {
                 isInitialized = true
@@ -81,7 +82,7 @@ class AIDemo {
         println("\n👥 Creating demo characters...")
         
         // Create helpful assistant
-        val assistant = cognitiveEngine.createCognitiveCharacter(
+        val assistant = integration.createCognitiveCharacter(
             name = "Layla",
             personality = "Helpful, knowledgeable, and friendly AI assistant",
             traits = mapOf(
@@ -94,7 +95,7 @@ class AIDemo {
         )
         
         // Create creative companion
-        val creative = cognitiveEngine.createCognitiveCharacter(
+        val creative = integration.createCognitiveCharacter(
             name = "Aria",
             personality = "Creative, imaginative, and inspiring artistic companion",
             traits = mapOf(
@@ -115,7 +116,7 @@ class AIDemo {
         
         // Demo conversation with assistant
         println("\n💬 Talking with Layla (Assistant):")
-        val response1 = cognitiveEngine.processNaturalLanguage(
+        val response1 = integration.processNaturalLanguage(
             "Hello! Can you help me understand how this AI system works?",
             context = ConversationContext("demo-session-1", "AI explanation")
         )
@@ -144,7 +145,7 @@ class AIDemo {
             isCustom = false
         )
         
-        val response2 = cognitiveEngine.processNaturalLanguage(
+        val response2 = integration.processNaturalLanguage(
             "I want to create a beautiful digital artwork. Can you inspire me?",
             character = creativeChar,
             context = ConversationContext("demo-session-2", "Art creation")
@@ -176,7 +177,7 @@ class AIDemo {
         prompts.forEach { (prompt, style) ->
             println("\n🎨 Generating: \"$prompt\" (${style.name} style)")
             
-            val result = cognitiveEngine.generateImage(prompt, style)
+            val result = integration.generateImage(prompt, style)
             
             when (result) {
                 is ImageGenerationResult.Success -> {
@@ -211,14 +212,14 @@ class AIDemo {
             val result = cognitiveEngine.processSchemeExpression(expression)
             
             when (result) {
-                is org.ninelym.cognitive.ProcessingResult.Success -> {
+                is org.ninecog.cognitive.ProcessingResult.Success -> {
                     println("✅ Success: ${result.message}")
                     val atomsList = result.atoms as? List<*>
                     if (atomsList != null && atomsList.isNotEmpty()) {
                         println("   🔗 Added ${atomsList.size} atoms to hypergraph")
                     }
                 }
-                is org.ninelym.cognitive.ProcessingResult.Failure -> {
+                is org.ninecog.cognitive.ProcessingResult.Failure -> {
                     println("❌ Failed: ${result.error}")
                 }
             }
@@ -238,7 +239,7 @@ class AIDemo {
         println("\n🔒 DEMO 4: Privacy & Local Data Management")
         println("-".repeat(40))
         
-        val stats = cognitiveEngine.getAIIntegrationStats()
+        val stats = integration.getAIIntegrationStats()
         val aiStats = stats.aiSystemStats
         
         println("📈 Privacy & Data Statistics:")
@@ -262,7 +263,7 @@ class AIDemo {
         println("\n🔄 DEMO 5: Cognitive-AI System Integration")
         println("-".repeat(40))
         
-        val integrationStats = cognitiveEngine.getAIIntegrationStats()
+        val integrationStats = integration.getAIIntegrationStats()
         
         println("📊 Integration Statistics:")
         println("   🔗 Cross-system Connections: ${integrationStats.crossSystemConnections}")
@@ -279,7 +280,7 @@ class AIDemo {
         
         // Demonstrate system optimization
         println("\n⚡ Running System Optimization...")
-        cognitiveEngine.optimizeIntegratedSystem()
+        integration.optimizeIntegratedSystem()
         println("✅ System optimization completed")
         
         // Show ECAN integration
@@ -303,7 +304,7 @@ class AIDemo {
     }
     
     private fun displayFinalStats() {
-        val integrationStats = cognitiveEngine.getAIIntegrationStats()
+        val integrationStats = integration.getAIIntegrationStats()
         val aiStats = integrationStats.aiSystemStats
         val cognitiveStats = integrationStats.cognitiveSystemStats
         

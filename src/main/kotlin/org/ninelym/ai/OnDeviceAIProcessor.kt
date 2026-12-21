@@ -1,8 +1,8 @@
 package org.ninelym.ai
 
-import org.ninelym.cognitive.CognitiveTensor
-import org.ninelym.cognitive.hypergraph.Atom
-import org.ninelym.cognitive.hypergraph.AtomType
+import org.ninecog.cognitive.CognitiveTensor
+import org.ninecog.cognitive.hypergraph.Atom
+import org.ninecog.cognitive.hypergraph.AtomType
 import org.ninelym.llm.LanguageModel
 import org.ninelym.llm.LanguageModels
 import java.util.concurrent.ConcurrentHashMap

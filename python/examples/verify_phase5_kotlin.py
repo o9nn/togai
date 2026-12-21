@@ -94,7 +94,7 @@ def main():
     # Phase 5 implementation files
     phase5_files = {
         "MetaCognitivePathwaySystem": {
-            "path": f"{base_path}/src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt",
+            "path": f"{base_path}/cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt",
             "required_methods": [
                 "performIntrospection",
                 "extractCognitiveRules",
@@ -102,11 +102,11 @@ def main():
             ],
         },
         "EvolutionaryOptimizer": {
-            "path": f"{base_path}/src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt",
+            "path": f"{base_path}/cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt",
             "required_methods": ["evolveSystem", "evaluateFitness", "createOptimizationGenome"],
         },
         "RecursiveVerificationSystem": {
-            "path": f"{base_path}/src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt",
+            "path": f"{base_path}/cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt",
             "required_methods": [
                 "performRecursiveVerification",
                 "applyFeedback",
@@ -117,14 +117,14 @@ def main():
 
     # Test files
     test_files = {
-        "MetaCognitivePathwaySystemTest": f"{base_path}/src/test/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystemTest.kt",
-        "EvolutionaryOptimizerTest": f"{base_path}/src/test/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizerTest.kt",
-        "RecursiveVerificationSystemTest": f"{base_path}/src/test/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystemTest.kt",
+        "MetaCognitivePathwaySystemTest": f"{base_path}/cognitive/src/test/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystemTest.kt",
+        "EvolutionaryOptimizerTest": f"{base_path}/cognitive/src/test/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizerTest.kt",
+        "RecursiveVerificationSystemTest": f"{base_path}/cognitive/src/test/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystemTest.kt",
     }
 
     # Integration file
     cognitive_engine_path = (
-        f"{base_path}/app/src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt"
+        f"{base_path}/cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt"
     )
 
     all_passed = True

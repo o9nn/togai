@@ -101,7 +101,7 @@ fi
 echo ""
 
 echo "=== Directory Structure ==="
-check_dir "app/src/main/kotlin/org/ninelym/cognitive"
+check_dir "cognitive/src/main/kotlin/org/ninecog/cognitive"
 check_dir "app/src/main/kotlin/org/ninelym/evolution"
 check_dir "app/src/main/kotlin/org/ninelym/native"
 check_dir "app/src/main/kotlin/org/ninelym/optimization"

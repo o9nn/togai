@@ -90,7 +90,7 @@ The existing Kotlin implementations were already comprehensive:
 
 ### Test Suite (Phase 3 Integration)
 
-4. **`app/src/test/kotlin/org/ninelym/cognitive/neural/Phase3IntegrationTest.kt`** (139 lines)
+4. **`cognitive/src/test/kotlin/org/ninecog/cognitive/neural/Phase3IntegrationTest.kt`** (139 lines)
    - 3 major test categories
    - Graceful handling of native library absence
    - Complete workflow validation
@@ -248,7 +248,7 @@ cp app/build/.../libggml-neural-symbolic.so app/src/main/jniLibs/arm64-v8a/
 
 4. **Run Tests**:
 ```bash
-./gradlew :app:testDebugUnitTest --tests "org.ninelym.cognitive.neural.Phase3IntegrationTest"
+./gradlew :cognitive:test --tests "org.ninecog.cognitive.neural.Phase3IntegrationTest"
 ```
 
 ---
@@ -288,13 +288,13 @@ cp app/build/.../libggml-neural-symbolic.so app/src/main/jniLibs/arm64-v8a/
 
 ```bash
 # All Phase 3 tests
-./gradlew :app:testDebugUnitTest --tests "*.Phase3IntegrationTest"
+./gradlew :cognitive:test --tests "*.Phase3IntegrationTest"
 
 # Specific test
-./gradlew :app:testDebugUnitTest --tests "*.test_3_1_1_kernelInitialization"
+./gradlew :cognitive:test --tests "*.test_3_1_1_kernelInitialization"
 
 # With verbose output
-./gradlew :app:testDebugUnitTest --tests "*.Phase3*" --info
+./gradlew :cognitive:test --tests "*.Phase3*" --info
 ```
 
 ---

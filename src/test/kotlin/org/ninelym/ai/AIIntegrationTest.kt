@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.ninelym.cognitive.CognitiveEngine
+import org.ninecog.cognitive.CognitiveEngine
 import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.ModelEndpointConfig
 
@@ -27,21 +27,21 @@ class AIIntegrationTest {
         chat?.let { LanguageModels.configure(it) }
     }
 
-    private fun engineWithChatModel(): CognitiveEngine {
+    private fun engineWithChatModel(): CognitiveAIIntegration {
         assumeTrue("no live chat model configured", chat != null)
         LanguageModels.configure(chat!!)
-        return CognitiveEngine().also { assertTrue(it.initializeAI()) }
+        return CognitiveAIIntegration(CognitiveEngine()).also { assertTrue(it.initializeAI()) }
     }
 
-    private fun engineWithImageModel(): CognitiveEngine {
+    private fun engineWithImageModel(): CognitiveAIIntegration {
         assumeTrue("TOGAI_MEDIA_BASE_URL not set", mediaUrl != null)
         LanguageModels.configureMedia(ModelEndpointConfig(mediaUrl!!, "stable-diffusion", timeoutSeconds = 600))
-        return CognitiveEngine().also { assertTrue(it.initializeAI()) }
+        return CognitiveAIIntegration(CognitiveEngine()).also { assertTrue(it.initializeAI()) }
     }
 
     @Test
     fun characterCreation() {
-        val engine = CognitiveEngine()
+        val engine = CognitiveAIIntegration(CognitiveEngine())
         engine.initializeAI()
         val character = engine.createCognitiveCharacter(
             name = "TestBot",
@@ -52,6 +52,9 @@ class AIIntegrationTest {
         assertEquals("TestBot", character.name)
         assertEquals(0.9f, character.traits["helpfulness"]!!, 0.01f)
         assertTrue(Register.values().all { !character.voiceGuide[it].isNullOrBlank() })
+        // The character is recorded in the engine as a concept atom
+        assertEquals(1, engine.engine.findAtoms { it.name == "character-${character.id}" }.size)
+        assertEquals(1, engine.getAIIntegrationStats().crossSystemConnections)
     }
 
     @Test
@@ -61,7 +64,7 @@ class AIIntegrationTest {
         assertTrue("expected success, got $response", response is AIResponse.Success)
         assertTrue((response as AIResponse.Success).text.isNotBlank())
         assertTrue(engine.getAIIntegrationStats().aiSystemStats.loadedModels > 0)
-        assertTrue(engine.getStatistics().totalAtoms > 0)
+        assertTrue(engine.engine.getStatistics().totalAtoms > 0)
     }
 
     @Test
@@ -82,7 +85,7 @@ class AIIntegrationTest {
     @Test
     fun noModelMeansAnErrorNotAReply(): Unit = runBlocking {
         LanguageModels.configure(ModelEndpointConfig("http://127.0.0.1:1/v1", "none", timeoutSeconds = 2))
-        val engine = CognitiveEngine()
+        val engine = CognitiveAIIntegration(CognitiveEngine())
         engine.initializeAI()
         assertTrue(engine.processNaturalLanguage("Hello") is AIResponse.Error)
     }
@@ -99,7 +102,7 @@ class AIIntegrationTest {
 
     @Test
     fun privacyScoringIsInRange() {
-        val engine = CognitiveEngine()
+        val engine = CognitiveAIIntegration(CognitiveEngine())
         engine.initializeAI()
         val score = engine.getAIIntegrationStats().aiSystemStats.privacyScore
         assertTrue(score in 0f..100f)

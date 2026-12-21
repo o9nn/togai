@@ -5,8 +5,8 @@ a pass/fail result that comes from running something, not from this document:
 
 | Part | What exists | How to see the result |
 |------|-------------|-----------------------|
-| 6.1 Deep testing | Unit and integration suites, seeded property-based invariant tests, JaCoCo coverage | `./gradlew :app:createDebugUnitTestCoverageReport` |
-| 6.2 Recursive documentation | Documentation checked against the code; KDoc coverage measured from source at build time | `python -m unittest tests.test_docs_consistency` and `./gradlew :app:generateDocumentationMetrics` |
+| 6.1 Deep testing | Unit and integration suites, seeded property-based invariant tests, JaCoCo coverage | `./gradlew :cognitive:test` (writes the coverage report too) |
+| 6.2 Recursive documentation | Documentation checked against the code; KDoc coverage measured from source at build time | `python -m unittest tests.test_docs_consistency` and `./gradlew :cognitive:generateDocumentationMetrics` |
 | 6.3 Cognitive unification | Unified state monitor, consistency verifier and the measured Phase 6 tensor | `CognitiveEngine.performPhase6ValidationCycle()` or the `Phase6Demo` |
 
 This document does not quote coverage percentages or test counts: they change with every commit,
@@ -16,7 +16,7 @@ and the commands above report the current values.
 
 ### Suites
 
-The suites for the cognitive engine are under `app/src/test/kotlin/org/ninelym/cognitive/`:
+The suites for the cognitive engine are under `cognitive/src/test/kotlin/org/ninecog/cognitive/`:
 
 | Suite | Covers |
 |-------|--------|
@@ -28,10 +28,11 @@ The suites for the cognitive engine are under `app/src/test/kotlin/org/ninelym/c
 | `CognitiveUnificationTest.kt` | Unified state, consistency verification, health reporting |
 | `CognitiveInvariantsTest.kt` | Property-based invariants (below) |
 
-They run with the rest of the app's unit tests:
+The engine is its own Gradle module (`:cognitive`, a plain Kotlin/JVM library), so its suites run
+without the Android toolchain:
 
 ```bash
-./gradlew :app:testDebugUnitTest
+./gradlew :cognitive:test
 ```
 
 ### Property-based invariants
@@ -50,13 +51,15 @@ it can be reproduced exactly. It checks that:
 
 ### Coverage
 
-The debug build type enables unit-test coverage. This command runs the unit tests and writes a
-JaCoCo line and branch report:
+Running the engine's tests also writes a JaCoCo line and branch report for the module:
 
 ```bash
-./gradlew :app:createDebugUnitTestCoverageReport
-# HTML and XML in app/build/reports/coverage/test/debug/
+./gradlew :cognitive:test
+# HTML and XML in cognitive/build/reports/jacoco/test/
 ```
+
+The app's own unit tests have a separate report: `./gradlew :app:createDebugUnitTestCoverageReport`
+(in `app/build/reports/coverage/test/debug/`).
 
 CI uploads that report with the test results of the model-backed test workflow.
 
@@ -77,15 +80,15 @@ as written) are out of scope.
 
 ### Documentation coverage, measured by the build
 
-`:app:generateDocumentationMetrics` runs before every build of the app. It scans
-`org.ninelym.cognitive` for public types, functions and properties, and counts as documented those
+`:cognitive:generateDocumentationMetrics` runs before every build of the app. It scans
+`org.ninecog.cognitive` for public types, functions and properties, and counts as documented those
 with a KDoc comment directly above them or above their annotations. It counts top-level
 declarations and the direct members of top-level classes, objects and interfaces. Private, internal,
 protected and override declarations, locals inside function bodies, members of nested types and
 constructor parameters are not counted. The result is
-compiled in as `org.ninelym.cognitive.DocumentationMetrics`, so the running system can report it.
+compiled in as `org.ninecog.cognitive.DocumentationMetrics`, so the running system can report it.
 The task also lists every undocumented declaration in
-`app/build/reports/docmetrics/undocumented.txt`.
+`cognitive/build/reports/docmetrics/undocumented.txt`.
 
 ### Tensor signatures declared in the code
 

@@ -297,7 +297,7 @@ echo ""
 # Try to compile and run the actual demo
 if [ -f "./gradlew" ]; then
     echo "Compiling ECAN demo..."
-    ./gradlew :compileKotlin --console=plain 2>&1 | grep -E "(BUILD|FAILED|SUCCESS)" || true
+    ./gradlew :cognitive:compileKotlin --console=plain 2>&1 | grep -E "(BUILD|FAILED|SUCCESS)" || true
     echo ""
     
     echo "Running ECAN demo..."
@@ -305,9 +305,9 @@ if [ -f "./gradlew" ]; then
     echo ""
     
     # Try to run the demo if possible
-    if [ -f "build/classes/kotlin/main/org/ninelym/cognitive/ecan/ECANDemoKt.class" ]; then
-        kotlin -classpath "build/classes/kotlin/main:$(./gradlew dependencies --configuration runtimeClasspath | grep -o '/.*\.jar' | tr '\n' ':')" \
-            org.ninelym.cognitive.ecan.ECANDemoKt 2>&1 || echo "Demo execution requires full runtime environment"
+    if [ -f "cognitive/build/classes/kotlin/main/org/ninecog/cognitive/ecan/ECANDemoKt.class" ]; then
+        kotlin -classpath "cognitive/build/classes/kotlin/main:$(./gradlew :cognitive:dependencies --configuration runtimeClasspath | grep -o '/.*\.jar' | tr '\n' ':')" \
+            org.ninecog.cognitive.ecan.ECANDemoKt 2>&1 || echo "Demo execution requires full runtime environment"
     else
         echo "Demo class not found. Run './gradlew build' first."
     fi
@@ -346,10 +346,10 @@ echo "  ✓ System health monitoring"
 echo ""
 
 echo "Files Modified/Created:"
-echo "  • src/main/kotlin/org/ninelym/cognitive/ecan/ECANKernel.kt (313 lines)"
-echo "  • src/main/kotlin/org/ninelym/cognitive/ecan/ECANScheduler.kt (343 lines)"
-echo "  • src/main/kotlin/org/ninelym/cognitive/ecan/ECANDemo.kt (272 lines)"
-echo "  • src/test/kotlin/org/ninelym/cognitive/ecan/ECANTest.kt (288 lines)"
+echo "  • cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANKernel.kt (313 lines)"
+echo "  • cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANScheduler.kt (343 lines)"
+echo "  • cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANDemo.kt (272 lines)"
+echo "  • cognitive/src/test/kotlin/org/ninecog/cognitive/ecan/ECANTest.kt (288 lines)"
 echo "  • Integration with CognitiveEngine.kt"
 echo "  • Integration with Hypergraph.kt"
 echo ""
@@ -369,5 +369,5 @@ echo ""
 echo "For more details, see:"
 echo "  • docs/PHASE2_ECAN_IMPLEMENTATION.md"
 echo "  • PHASE2_IMPLEMENTATION_SUMMARY.md"
-echo "  • src/main/kotlin/org/ninelym/cognitive/ecan/"
+echo "  • cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/"
 echo ""

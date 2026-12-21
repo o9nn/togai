@@ -486,7 +486,7 @@ Legend:
 ## File Structure
 
 ```
-src/main/kotlin/org/ninelym/cognitive/
+cognitive/src/main/kotlin/org/ninecog/cognitive/
 ├── ecan/
 │   ├── ECANKernel.kt           (313 lines) - Core attention allocation
 │   ├── ECANScheduler.kt        (343 lines) - Dynamic task scheduling
@@ -511,7 +511,7 @@ src/main/kotlin/org/ninelym/cognitive/
 │
 └── CognitiveEngine.kt          - Unified API integration
 
-src/test/kotlin/org/ninelym/cognitive/
+cognitive/src/test/kotlin/org/ninecog/cognitive/
 └── ecan/
     └── ECANTest.kt             (288 lines) - Comprehensive tests
 

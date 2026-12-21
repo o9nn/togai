@@ -29,7 +29,7 @@
 -keep class org.ninelym.evolution.** { *; }
 
 # Keep cognitive engine
--keep class org.ninelym.cognitive.** { *; }
+-keep class org.ninecog.cognitive.** { *; }
 
 # React Native
 -keep,allowobfuscation @interface com.facebook.proguard.annotations.DoNotStrip
@@ -60,6 +60,13 @@
     *** Companion;
 }
 -keepclasseswithmembers class org.ninelym.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class org.ninecog.**$$serializer { *; }
+-keepclassmembers class org.ninecog.** {
+    *** Companion;
+}
+-keepclasseswithmembers class org.ninecog.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class kotlinx.serialization.json.** {
