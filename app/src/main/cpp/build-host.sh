@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a host (linux-x86_64) copy of the app's JNI libraries for the JVM tests:
-#   app/build/host-native/bin/{libllama-jni.so,libggml-neural-symbolic.so,libllama.so,libggml*.so}
+#   app/build/host-native/bin/{libllama-jni.so,libggml-neural-symbolic.so,libcubism-jni.so,libllama.so,libggml*.so}
 # from the same sources and the same pinned llama.cpp as the Android build (CMakeLists.txt here).
 #
 # Usually run through Gradle:  gradle :app:buildHostNative
@@ -30,6 +30,6 @@ fi
 if [ ! -f "$BUILD_DIR/CMakeCache.txt" ]; then
     "$CMAKE" "${args[@]}"
 fi
-"$CMAKE" --build "$BUILD_DIR" --target llama-jni ggml-neural-symbolic -j "${JOBS:-2}"
+"$CMAKE" --build "$BUILD_DIR" --target llama-jni ggml-neural-symbolic cubism-jni -j "${JOBS:-2}"
 echo "Host JNI libraries in $BUILD_DIR/bin:"
 ls -1 "$BUILD_DIR/bin"

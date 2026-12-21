@@ -9,6 +9,7 @@ Everything here is built by `CMakeLists.txt`, for Android (arm64-v8a, through th
 | `libggml-neural-symbolic.so` | `neural_symbolic_kernel.cpp`, `jni_bridge.cpp` | `org.ninecog.cognitive.neural.GgmlNeuralSymbolicKernel` |
 | `libllama.so`, `libggml.so`, `libggml-base.so` | llama.cpp | both JNI libraries |
 | `libggml-cpu-android_*.so` (Android) / `libggml-cpu.so` (host) | llama.cpp | ggml CPU backend, loaded by ggml |
+| `libcubism-jni.so` | `cubism_jni.cpp` + `third_party/purism-core` (static) | `org.ninelym.animation.CubismJni` → `CubismCoreModel` / `Live2DAvatar` |
 | `libc++_shared.so` | NDK | all of the above (Android) |
 
 ## llama.cpp version
@@ -64,3 +65,16 @@ gradle :app:buildHostNative :app:testDebugUnitTest --tests 'org.ninelym.nativeho
 `buildHostNative` runs `build-host.sh` (needs gcc/g++ or clang and a JDK) and writes the libraries
 to `app/build/host-native/bin`. The tests load them with `System.load`, download the 1.2 MB test
 model `stories260K.gguf` into `app/build/test-models`, and are skipped when either is missing.
+
+## Live2D (Purism Core)
+
+`libcubism-jni.so` loads Live2D `.moc3` models with [Purism Core](third_party/purism-core/README.md),
+an MIT-licensed, API-compatible reimplementation of the Live2D Cubism Core (version 1.1.0, v6
+ABI), vendored unmodified under `third_party/purism-core` and compiled as a static library. No
+Live2D Inc. code is used. The JNI layer only copies data: it validates and revives the moc in
+64-byte-aligned memory, initializes the model in 16-byte-aligned memory, and exposes parameters,
+parts, canvas info and per-drawable data (flags, blend modes, texture indices, vertex positions,
+UVs, indices, opacities, draw/render orders, masks, multiply/screen colors) as Java arrays.
+Animation and rendering are Kotlin (`org.ninelym.animation`). The host test
+`org.ninelym.nativehost.CubismCoreHostTest` compares the deformed vertices of PurismCore's CC0 test
+model with its reference dumps (`app/src/test/resources/live2d`).

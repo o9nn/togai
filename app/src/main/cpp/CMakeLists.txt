@@ -4,6 +4,8 @@
 #   libggml-neural-symbolic.so neural-symbolic kernel as ggml compute graphs
 #                              (org.ninecog.cognitive.neural.GgmlNeuralSymbolicKernel)
 #   libllama.so, libggml.so, libggml-base.so and the ggml CPU backend(s), built from llama.cpp
+#   libcubism-jni.so           Live2D models (org.ninelym.animation.CubismJni) on Purism Core, the
+#                              MIT-licensed Cubism Core reimplementation in third_party/purism-core
 #
 # llama.cpp (with its ggml) is fetched at configure time with FetchContent, pinned to a release tag
 # whose commit is verified below. To build from an existing checkout instead (offline builds, or to
@@ -168,6 +170,29 @@ target_link_libraries(ggml-neural-symbolic PRIVATE ggml ggml-base)
 if(NOT ANDROID)
     target_link_libraries(ggml-neural-symbolic PRIVATE dl)
 endif()
+
+# ---------------------------------------------------------------------------------------------
+# Live2D: Purism Core (vendored, MIT) and its JNI layer
+# ---------------------------------------------------------------------------------------------
+
+set(PURISM_CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/purism-core)
+set(PURISM_CORE_SOURCES)
+foreach(unit core debug arena math2 moc3 verify model update param part deformer artmesh glue
+             offscreen blendshape interpolate render)
+    list(APPEND PURISM_CORE_SOURCES ${PURISM_CORE_DIR}/src/${unit}.c)
+endforeach()
+# Static, so libcubism-jni.so is self-contained (BUILD_SHARED_LIBS is ON for llama.cpp above)
+add_library(purism-core STATIC ${PURISM_CORE_SOURCES})
+set_target_properties(purism-core PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
+                                             C_VISIBILITY_PRESET hidden)
+target_include_directories(purism-core PUBLIC ${PURISM_CORE_DIR}/include PRIVATE ${PURISM_CORE_DIR}/src)
+# Upstream generates this header from git (cmake/GitHash.cmake); the vendored copy pins it
+set_source_files_properties(${PURISM_CORE_DIR}/src/core.c PROPERTIES
+    COMPILE_OPTIONS "-include;${PURISM_CORE_DIR}/purism_core_githash.h")
+target_link_libraries(purism-core PUBLIC m)
+
+togai_jni_library(cubism-jni cubism_jni.cpp)
+target_link_libraries(cubism-jni PRIVATE purism-core)
 
 message(STATUS "Togai native: llama.cpp ${LLAMA_CPP_GIT_TAG} (${LLAMA_CPP_GIT_COMMIT}), "
                "ABI ${ANDROID_ABI}, build type ${CMAKE_BUILD_TYPE}, backend DL ${GGML_BACKEND_DL}")
