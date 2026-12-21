@@ -5,8 +5,6 @@ import org.ninelym.layla.inference.InferenceConfig
 import org.ninelym.layla.inference.InferenceParameters
 import org.ninelym.layla.chat.ChatService
 import org.ninelym.layla.text.TextProcessingService
-import org.ninelym.layla.text.RememberActivity
-import org.ninelym.layla.text.ChatActivity
 import org.ninelym.layla.file.FileAccessService
 import org.ninelym.layla.file.Permission
 import org.ninelym.layla.auth.AuthenticationService
@@ -94,7 +92,27 @@ class LaylaAssistant(
             }
         }
     )
-    val textProcessingService = TextProcessingService(inferenceService, chatService)
+
+    /**
+     * The memories feature's Room database. Opened on first use; it needs an Android [context]
+     * (accessing it without one fails with a clear error).
+     */
+    val memoryDatabase: org.ninelym.layla.memory.MemoryDatabase by lazy {
+        org.ninelym.layla.memory.MemoryDatabase.create(
+            context ?: throw IllegalStateException("The memory store needs an Android Context for its Room database")
+        )
+    }
+
+    /**
+     * Saved memories with semantic search; [org.ninelym.layla.memory.MemoryStore.memoryContextFor]
+     * gives the relevant memories for a chat prompt.
+     */
+    val memoryStore: org.ninelym.layla.memory.MemoryStore by lazy {
+        org.ninelym.layla.memory.MemoryStore(memoryDatabase.memoryDao(), org.ninelym.layla.memory.EndpointMemoryEmbedder())
+    }
+
+    /** "Remember this" / "Chat with text" logic behind the system-wide text actions. */
+    val textProcessingService = TextProcessingService(memories = { memoryStore })
     val fileAccessService = FileAccessService(context = context)
     val authService = AuthenticationService(storageDir = java.io.File(dataDir, "auth"))
     val notificationService = NotificationService(context = context)
@@ -127,9 +145,6 @@ class LaylaAssistant(
     val privacyService = PrivacyEnhancementService()
     val analyticsService = AnalyticsMonitoringService()
 
-    // Activities
-    private val rememberActivity = RememberActivity()
-    private val chatActivity = ChatActivity()
     
     private var phase1Initialized = false
     private var phase2Initialized = false
@@ -366,20 +381,12 @@ class LaylaAssistant(
      * Remember text (text processing feature); returns the id of the stored memory
      */
     suspend fun rememberText(text: String, source: String? = null): Result<String> =
-        textProcessingService.rememberText(text, source).map { it.id }
-    
+        textProcessingService.rememberText(text, sourceLabel = source).map { it.entry.id }
+
     /**
-     * Chat with selected text
+     * Ask the model about selected [text]; returns the model's answer.
      */
-    suspend fun chatWithText(text: String): Result<String> {
-        val result = textProcessingService.chatWithText(text)
-        return if (result.isSuccess) {
-            val context = result.getOrThrow()
-            Result.success(context.conversationId)
-        } else {
-            Result.failure(result.exceptionOrNull() ?: Exception("Failed to start chat"))
-        }
-    }
+    suspend fun chatWithText(text: String): Result<String> = textProcessingService.askAboutText(text)
     
     /**
      * Sign in user
@@ -537,7 +544,9 @@ suspend fun main() {
         val selectedText = "Machine learning is a subset of artificial intelligence."
         val chatTextResult = layla.chatWithText(selectedText)
         if (chatTextResult.isSuccess) {
-            println("  ✅ Chat started with conversation ID: ${chatTextResult.getOrThrow()}")
+            println("  ✅ Layla: ${chatTextResult.getOrThrow()}")
+        } else {
+            println("  ❌ Chat with text failed: ${chatTextResult.exceptionOrNull()?.message}")
         }
         println()
         
