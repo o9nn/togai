@@ -2,8 +2,6 @@ package org.ninelym.bridge
 
 import kotlinx.coroutines.*
 import org.ninelym.jni.LlamaCppEngine
-import org.ninelym.jni.StableDiffusionEngine
-import org.ninelym.jni.CTranslate2Engine
 import org.ninelym.db.VectorDatabase
 import org.ninelym.db.VectorDatabaseFactory
 import org.ninelym.mlc.MLCChatEngine
@@ -169,13 +167,15 @@ class LlamaCppModule : ReactNativeModule {
 // ============================================================================
 
 /**
- * Stable Diffusion React Native Module
+ * Stable Diffusion React Native Module, backed by the served diffusion model
+ * ([org.ninelym.layla.sd.StableDiffusionService]); there is no on-device diffusion runtime.
  */
-class StableDiffusionModule : ReactNativeModule {
+class StableDiffusionModule(
+    private val service: org.ninelym.layla.sd.StableDiffusionService = org.ninelym.layla.sd.StableDiffusionService()
+) : ReactNativeModule {
 
     override val name = "StableDiffusion"
 
-    private val engine = StableDiffusionEngine()
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var listenerCount = 0
 
@@ -183,72 +183,43 @@ class StableDiffusionModule : ReactNativeModule {
 
     override fun destroy() {
         scope.cancel()
-        engine.shutdown()
     }
 
     override fun addListener(eventName: String) { listenerCount++ }
     override fun removeListeners(count: Int) { listenerCount = maxOf(0, listenerCount - count) }
 
     /**
-     * Load model
+     * Selects the served image model [modelPath] (its id on the image server).
      */
-    fun loadModel(modelPath: String, options: Map<String, Any>, promise: Promise) {
+    fun loadModel(modelPath: String, @Suppress("UNUSED_PARAMETER") options: Map<String, Any>, promise: Promise) {
         scope.launch {
-            try {
-                val config = StableDiffusionEngine.ModelConfig(
-                    modelPath = modelPath,
-                    vaePath = options["vaePath"] as? String ?: "",
-                    loraPath = options["loraPath"] as? String ?: "",
-                    useGpu = options["useGpu"] as? Boolean ?: true
-                )
-
-                val result = engine.initialize(config)
-                if (result.isSuccess) {
-                    promise.resolve(mapOf("success" to true))
-                } else {
-                    promise.reject("LOAD_ERROR", result.exceptionOrNull()?.message ?: "Load failed")
-                }
-            } catch (e: Exception) {
-                promise.reject("LOAD_ERROR", e.message ?: "Unknown error", e)
-            }
+            val result = service.initialize().mapCatching { service.loadModel(modelPath).getOrThrow() }
+            if (result.isSuccess) promise.resolve(mapOf("success" to true))
+            else promise.reject("LOAD_ERROR", result.exceptionOrNull()?.message ?: "Load failed")
         }
     }
 
     /**
-     * Generate image
+     * Generates an image and copies it to [outputPath].
      */
     fun generateImage(prompt: String, outputPath: String, options: Map<String, Any>, promise: Promise) {
         scope.launch {
             try {
-                val config = StableDiffusionEngine.GenerationConfig(
+                service.initialize().getOrThrow()
+                val image = service.generateImage(
                     prompt = prompt,
-                    negativePrompt = options["negativePrompt"] as? String ?: "",
-                    width = (options["width"] as? Number)?.toInt() ?: 512,
-                    height = (options["height"] as? Number)?.toInt() ?: 512,
+                    negativePrompt = options["negativePrompt"] as? String,
                     steps = (options["steps"] as? Number)?.toInt() ?: 20,
                     guidanceScale = (options["guidanceScale"] as? Number)?.toFloat() ?: 7.5f,
-                    seed = (options["seed"] as? Number)?.toLong() ?: -1
-                )
-
-                val result = engine.generateImage(config, outputPath) { step, total ->
-                    emitEvent("onProgress", mapOf("step" to step, "total" to total))
-                }
-
-                when (result) {
-                    is StableDiffusionEngine.GenerationResult.Success -> {
-                        promise.resolve(mapOf("imagePath" to result.imagePath))
-                    }
-                    is StableDiffusionEngine.GenerationResult.Error -> {
-                        promise.reject("GENERATE_ERROR", result.message)
-                    }
-                }
+                    seed = (options["seed"] as? Number)?.toLong()?.takeIf { it >= 0 }
+                ).getOrThrow()
+                java.io.File(image.imagePath).copyTo(java.io.File(outputPath), overwrite = true)
+                promise.resolve(mapOf("imagePath" to outputPath))
             } catch (e: Exception) {
                 promise.reject("GENERATE_ERROR", e.message ?: "Unknown error", e)
             }
         }
     }
-
-    private fun emitEvent(eventName: String, params: Map<String, Any>) {}
 }
 
 // ============================================================================

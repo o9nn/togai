@@ -28,6 +28,10 @@ import org.ninelym.togai.service.AIInferenceService
  */
 class ChatViewModel(
     private val chat: ChatService,
+    /** Exports and shares conversations; null hides nothing but makes sharing fail. */
+    private val sharing: org.ninelym.layla.sharing.SharingService? = null,
+    /** Speech-to-text for the microphone button; null makes voice input fail. */
+    private val voice: org.ninelym.layla.voice.VoiceInputService? = null,
     private val keepAlive: () -> Unit
 ) : ViewModel() {
 
@@ -58,6 +62,63 @@ class ChatViewModel(
 
     /** Ids of conversations whose reply is being generated. */
     val generating: StateFlow<Set<String>> = chat.generating
+
+    private val _notice = MutableStateFlow<String?>(null)
+
+    /** A failure of sharing or voice input, or null. */
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    private val _recording = MutableStateFlow<String?>(null)
+
+    /** Id of the voice recording in progress, or null. */
+    val recording: StateFlow<String?> = _recording.asStateFlow()
+
+    private val _transcribing = MutableStateFlow(false)
+
+    /** True while a recording is being transcribed. */
+    val transcribing: StateFlow<Boolean> = _transcribing.asStateFlow()
+
+    /** Exports [conversationId] as [format] and opens the share sheet with it. */
+    fun share(conversationId: String, format: org.ninelym.layla.sharing.ExportFormat) {
+        viewModelScope.launch {
+            val service = sharing ?: return@launch run { _notice.value = "Sharing is not available" }
+            service.shareConversation(conversationId, format).onFailure { _notice.value = "Sharing failed: ${it.message}" }
+        }
+    }
+
+    /** Starts recording the microphone (needs RECORD_AUDIO). */
+    fun startVoice() {
+        if (_recording.value != null || _transcribing.value) return
+        viewModelScope.launch {
+            val service = voice ?: return@launch run { _notice.value = "Voice input is not available" }
+            service.initialize()
+                .mapCatching { service.startRecording(java.util.Locale.getDefault().toLanguageTag()).getOrThrow() }
+                .onSuccess { _recording.value = it }
+                .onFailure { _notice.value = "Voice input failed: ${it.message}" }
+        }
+    }
+
+    /** Stops recording and passes the transcription to [onText]. */
+    fun stopVoice(onText: (String) -> Unit) {
+        val session = _recording.value ?: return
+        val service = voice ?: return
+        _recording.value = null
+        _transcribing.value = true
+        viewModelScope.launch {
+            try {
+                service.stopRecording(session)
+                    .onSuccess { onText(it.text) }
+                    .onFailure { _notice.value = "Voice input failed: ${it.message}" }
+            } finally {
+                _transcribing.value = false
+            }
+        }
+    }
+
+    /** Clears [notice]. */
+    fun dismissNotice() {
+        _notice.value = null
+    }
 
     /** Characters a conversation can be held with. */
     val characters: List<ChatCharacter> get() = chat.characters
@@ -124,7 +185,7 @@ class ChatViewModel(
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 val app = this[APPLICATION_KEY] as TogaiApplication
-                ChatViewModel(app.layla.chatService) { AIInferenceService.start(app) }
+                ChatViewModel(app.layla.chatService, app.layla.sharingService, app.layla.voiceInputService) { AIInferenceService.start(app) }
             }
         }
     }

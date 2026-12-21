@@ -88,11 +88,8 @@ class LaylaAssistant(
     val chatService: ChatService = ChatService(
         inferenceService,
         dao = chatDatabase?.chatDao(),
-        characterCatalog = {
-            characterService.getAvailableCharacters().map {
-                org.ninelym.layla.chat.ChatCharacter.from(it, characterService.getPersonalityTraits(it.id))
-            }
-        }
+        // The characters (with their current mood, and Toga's ethical check) from the character service
+        characterCatalog = { characterService.chatCharacters() }
     )
     val textProcessingService = TextProcessingService(inferenceService, chatService)
     val fileAccessService = FileAccessService(context = context)
@@ -100,21 +97,61 @@ class LaylaAssistant(
     val notificationService = NotificationService(context = context)
 
     // Phase 2 Enhancement services
-    val sdService = StableDiffusionService(outputDir = java.io.File(cacheDir, "sd"))
-    val voiceInputService = VoiceInputService()
-    val voiceOutputService = VoiceOutputService()
-    val characterService = EnhancedCharacterService()
+
+    /** The image feature's database (generation history); null without an Android context. */
+    val imageDatabase: org.ninelym.layla.sd.ImageDatabase? = context?.let { org.ninelym.layla.sd.ImageDatabase.create(it) }
+
+    /** Image generation with the served diffusion model; images and history are kept. */
+    val sdService = StableDiffusionService(
+        outputDir = java.io.File(dataDir, "images"),
+        historyDao = imageDatabase?.historyDao()
+    )
+
+    /** Speech-to-text (served Whisper model, or the device's recognizer). */
+    val voiceInputService = VoiceInputService(context)
+
+    /** Text-to-speech (served TTS model, or the device's engine); voice profiles are stored. */
+    val voiceOutputService = VoiceOutputService(context, profileFile = java.io.File(dataDir, "voice_profiles.preferences_pb"))
+
+    /** State of the app's drawn avatar (expressions, lip sync), fed by [characterService]. */
+    val avatarAnimator = org.ninelym.layla.character.AvatarAnimator()
+
+    /** The character feature's database (traits, emotional states); null without an Android context. */
+    val characterDatabase: org.ninelym.layla.character.CharacterDatabase? =
+        context?.let { org.ninelym.layla.character.CharacterDatabase.create(it) }
+
+    /** Characters, their personality engines and avatars. */
+    val characterService = EnhancedCharacterService(
+        characterAssetsRoot = java.io.File(dataDir, "characters"),
+        animationSink = avatarAnimator,
+        stateDao = characterDatabase?.stateDao()
+    )
     val taskerService = TaskerPluginService(inferenceService, outputDir = java.io.File(cacheDir, "tasker"))
     val calendarService = CalendarService()
     val taskManagerService = EnhancedTaskManagerService()
 
     // Phase 3 Integration services
-    val documentService = DocumentProcessingService()
+
+    /** The document feature's database (library, annotations); null without an Android context. */
+    val documentDatabase: org.ninelym.layla.document.DocumentDatabase? =
+        context?.let { org.ninelym.layla.document.DocumentDatabase.create(it) }
+
+    /** Documents: PDF/text/DOCX reading, summaries and Q&A with the model. */
+    val documentService = DocumentProcessingService(
+        context = context,
+        dao = documentDatabase?.documentDao(),
+        storageDir = java.io.File(dataDir, "documents")
+    )
+
+    /** The sharing feature's database (share history, templates); null without an Android context. */
+    val sharingDatabase: org.ninelym.layla.sharing.SharingDatabase? =
+        context?.let { org.ninelym.layla.sharing.SharingDatabase.create(it) }
     val billingService = BillingService()
     val sharingService = SharingService(
         conversations = { chatService.getConversation(it) },
         context = context,
-        exportDir = java.io.File(cacheDir, "exports")
+        exportDir = java.io.File(cacheDir, "exports"),
+        dao = sharingDatabase?.sharingDao()
     )
     val advancedWorkflowService = AdvancedTaskerWorkflowService(
         notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") }
@@ -408,8 +445,14 @@ class LaylaAssistant(
         fileAccessService.shutdown()
         authService.shutdown()
         notificationService.shutdown()
+
+        // Shutdown Phase 2 services
+        voiceOutputService.shutdown()
+        characterService.shutdown()
         
         // Shutdown Phase 3 services
+        documentService.shutdown()
+        sharingService.shutdown()
         billingService.disconnect()
         cloudSyncService.disconnect()
         

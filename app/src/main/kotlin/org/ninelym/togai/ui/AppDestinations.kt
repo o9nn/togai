@@ -4,9 +4,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import org.ninelym.togai.ui.avatar.AvatarScreen
 import org.ninelym.togai.ui.chat.ChatScreen
+import org.ninelym.togai.ui.documents.DocumentsScreen
+import org.ninelym.togai.ui.image.ImageScreen
 import org.ninelym.togai.ui.settings.ModelSettingsScreen
 import org.ninelym.togai.ui.status.StatusScreen
 
@@ -47,8 +53,17 @@ object AppDestinations {
     /** Measured state of the app's models and native libraries. */
     val Status = AppDestination("status", "Status", Icons.Filled.Info) { StatusScreen(it) }
 
+    /** Documents: open a PDF, text or Word file, read it, summarize it and ask about it. */
+    val Documents = AppDestination("documents", "Documents", Icons.AutoMirrored.Filled.List) { DocumentsScreen(it) }
+
+    /** Image generation with the served diffusion model. */
+    val Images = AppDestination("images", "Images", Icons.Filled.Star) { ImageScreen(it) }
+
+    /** The characters' animated avatars. */
+    val Avatar = AppDestination("avatar", "Characters", Icons.Filled.Face) { AvatarScreen(it) }
+
     /** Every destination, in drawer order. */
-    val all: List<AppDestination> = listOf(Chat, Models, Status)
+    val all: List<AppDestination> = listOf(Chat, Avatar, Documents, Images, Models, Status)
 
     /** The screen the app opens on. */
     val start: AppDestination get() = all.first()

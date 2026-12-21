@@ -44,6 +44,23 @@
         <package android:name="com.ghisler.tcplugins.OneDrive" />
         <package android:name="com.ghisler.tcplugins.WebDAV" />
         <package android:name="com.ghisler.tcplugins.SFTP" />
+        <!-- Voice: the device's speech recognizer and text-to-speech engine -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- Sharing to a specific app (SharingService.shareToplatform) and by email -->
+        <package android:name="com.twitter.android" />
+        <package android:name="com.facebook.katana" />
+        <package android:name="com.linkedin.android" />
+        <package android:name="com.whatsapp" />
+        <package android:name="org.telegram.messenger" />
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
     </queries>
     
     <!-- Hardware features -->

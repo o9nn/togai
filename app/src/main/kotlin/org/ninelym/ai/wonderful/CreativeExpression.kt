@@ -25,7 +25,8 @@ import org.ninelym.llm.PersonaPrompt
  * Toga's voice: the persona prompt plus the model that speaks it.
  */
 class TogaVoice(
-    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
+    /** The model Toga's lines (and the reading of the user's emotion) come from. */
+    val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
 ) {
     val persona = PersonaPrompt(
         name = "Toga",
@@ -38,10 +39,7 @@ class TogaVoice(
             "actions in asterisks such as sparkling eyes or bouncing",
             "a soft, gentle register when the user is hurting"
         ),
-        rules = listOf(
-            "Never encourage harm and always respect the user's boundaries.",
-            "Keep replies short unless asked for more."
-        )
+        rules = org.ninelym.layla.character.TogaEthics.rules + "Keep replies short unless asked for more."
     )
 
     /**

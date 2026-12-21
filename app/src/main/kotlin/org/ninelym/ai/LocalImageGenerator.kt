@@ -50,16 +50,17 @@ class LocalImageGenerator(
     suspend fun generateImage(
         prompt: String,
         style: ImageStyle = ImageStyle.DEFAULT,
-        character: Character? = null
+        character: Character? = null,
+        sampler: SamplerSettings = SamplerSettings()
     ): ImageGenerationResult {
         
         if (!isInitialized) {
             return ImageGenerationResult.error("Image generator not initialized")
         }
         
-        // Check cache first
-        val cacheKey = generateCacheKey(prompt, style, character?.id)
-        generationCache[cacheKey]?.let { cached ->
+        // Only a seeded render is reproducible, so only seeded results are served from the cache
+        val cacheKey = generateCacheKey(prompt, style, character?.id, sampler)
+        if (sampler.seed != null) generationCache[cacheKey]?.let { cached ->
             return ImageGenerationResult.success(
                 image = cached,
                 fromCache = true,
@@ -82,7 +83,7 @@ class LocalImageGenerator(
             }
             
             // Generate image using mobile-optimized inference
-            val generatedImage = runMobileInference(enhancedPrompt, style, model)
+            val generatedImage = runMobileInference(enhancedPrompt, style, model, sampler)
             
             val processingTime = System.currentTimeMillis() - startTime
             
@@ -99,6 +100,9 @@ class LocalImageGenerator(
                 prompt = enhancedPrompt
             )
             
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Cancelling the caller cancels the HTTP call; don't turn that into a result
+            throw e
         } catch (e: Exception) {
             ImageGenerationResult.error("Image generation failed: ${e.message}")
         }
@@ -285,7 +289,8 @@ class LocalImageGenerator(
     private suspend fun runMobileInference(
         prompt: String,
         style: ImageStyle,
-        model: StableDiffusionModel
+        model: StableDiffusionModel,
+        sampler: SamplerSettings
     ): GeneratedImage {
         
         val imageSize = when (defaultImageSize) {
@@ -295,25 +300,32 @@ class LocalImageGenerator(
             ImageSize.EXTRA_LARGE -> Pair(1024, 1024)
         }
         
-        // Steps/guidance are recorded for reference; the server applies its own sampler settings
+        // Sent to the server with the request (see OpenAICompatibleModel.generateImage for the fields)
         val inferenceParams = MobileInferenceParams(
             width = imageSize.first,
             height = imageSize.second,
-            steps = when (qualityLevel) {
+            steps = sampler.steps ?: when (qualityLevel) {
                 QualityLevel.DRAFT -> 10
                 QualityLevel.BALANCED -> 20
                 QualityLevel.HIGH -> 35
                 QualityLevel.ULTRA -> 50
             },
-            guidanceScale = 7.5f,
-            seed = System.currentTimeMillis(),
-            enableMemoryOptimizations = true,
-            useMobileOptimizedScheduler = true
+            guidanceScale = sampler.guidanceScale,
+            seed = sampler.seed,
+            negativePrompt = sampler.negativePrompt?.takeIf { it.isNotBlank() }
         )
         
         // The served model renders the image (PNG bytes)
         val imageData = endpointProvider().getOrThrow()
-            .generateImage(prompt, "${inferenceParams.width}x${inferenceParams.height}", model.id)
+            .generateImage(
+                prompt = prompt,
+                size = "${inferenceParams.width}x${inferenceParams.height}",
+                model = model.id,
+                seed = inferenceParams.seed,
+                negativePrompt = inferenceParams.negativePrompt,
+                steps = inferenceParams.steps,
+                guidanceScale = inferenceParams.guidanceScale
+            )
             .getOrThrow()
         
         return GeneratedImage(
@@ -341,8 +353,8 @@ class LocalImageGenerator(
         return variations.getOrNull(variationIndex) ?: "$basePrompt, variation ${variationIndex + 1}"
     }
     
-    private fun generateCacheKey(prompt: String, style: ImageStyle, characterId: String?): String {
-        val data = "${prompt}${style}${characterId ?: ""}".toByteArray()
+    private fun generateCacheKey(prompt: String, style: ImageStyle, characterId: String?, sampler: SamplerSettings): String {
+        val data = "${prompt}${style}${characterId ?: ""}$sampler$qualityLevel".toByteArray()
         val digest = MessageDigest.getInstance("MD5").digest(data)
         return digest.fold("") { str, byte -> str + "%02x".format(byte) }
     }
@@ -417,14 +429,35 @@ data class GeneratedImage(
     }
 }
 
+/** The sampler settings a render was requested with (all of them are sent to the server). */
 data class MobileInferenceParams(
+    /** Image width in pixels. */
     val width: Int,
+    /** Image height in pixels. */
     val height: Int,
+    /** Sampling steps. */
     val steps: Int,
-    val guidanceScale: Float,
-    val seed: Long,
-    val enableMemoryOptimizations: Boolean,
-    val useMobileOptimizedScheduler: Boolean
+    /** Classifier-free guidance scale, or null for the server's default. */
+    val guidanceScale: Float?,
+    /** Seed, or null for a random one chosen by the server. */
+    val seed: Long?,
+    /** What the image should not contain, or null. */
+    val negativePrompt: String? = null
+)
+
+/**
+ * Sampler settings for one render; null fields use the server's default (steps default to the
+ * generator's quality level).
+ */
+data class SamplerSettings(
+    /** What the image should not contain. */
+    val negativePrompt: String? = null,
+    /** Sampling steps. */
+    val steps: Int? = null,
+    /** Classifier-free guidance scale (CFG). */
+    val guidanceScale: Float? = null,
+    /** Seed for a reproducible render. */
+    val seed: Long? = null
 )
 
 data class ImageGenerationRequest(

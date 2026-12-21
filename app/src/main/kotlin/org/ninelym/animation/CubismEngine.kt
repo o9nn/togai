@@ -10,10 +10,23 @@ import org.ninelym.llm.ask
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Cubism Engine for Live2D Character Animation
+ * Cubism Engine for Live2D Character Animation: the integration point for the Live2D Cubism SDK.
  *
- * Provides Live2D Cubism SDK integration for character animations.
- * Supports model loading, motion playback, expressions, and parameter control.
+ * The Cubism runtime is proprietary and is not part of this repository or the APK. To use Live2D
+ * avatars:
+ * 1. Obtain the Cubism SDK for Native from Live2D (licence required) and build a JNI wrapper
+ *    library named `libcubism-jni.so` exporting the functions declared in [CubismJni]
+ *    (`Java_org_ninelym_animation_CubismJni_cubism_1init`, ...), linked against the Cubism Core and
+ *    Framework and rendering with OpenGL ES into the current context.
+ * 2. Package it under `app/src/main/jniLibs/arm64-v8a/`, and put each character's model in the
+ *    character assets directory (`<characterId>/model.moc3`, `motions/`, `textures/`).
+ * 3. Create a [CubismAnimationSink] (it returns null while the library is missing) and add it next
+ *    to the Compose avatar with `CompositeAnimationSink` on `EnhancedCharacterService.animationSink`.
+ *
+ * Until then the library is never loaded blindly: [CubismJni.loadLibrary] goes through
+ * [org.ninelym.native.NativeLibraryLoader.requireLibrary], [CubismEngine.initialize] fails with a
+ * clear message, and the app shows its own Compose avatar
+ * ([org.ninelym.layla.character.AvatarAnimator]).
  */
 
 /**
@@ -103,14 +116,23 @@ object CubismJni {
 
     private var isLoaded = false
 
+    /** Name of the JNI wrapper library (`libcubism-jni.so`). */
+    const val LIBRARY = "cubism-jni"
+
+    /** Why the library could not be loaded, if it couldn't. */
+    @Volatile
+    var loadError: String? = null
+        private set
+
+    /** Loads `libcubism-jni.so` if it is packaged; false (with [loadError]) if it isn't. */
     fun loadLibrary(): Boolean {
+        if (isLoaded) return true
         return try {
-            if (!isLoaded) {
-                System.loadLibrary("cubism-jni")
-                isLoaded = true
-            }
+            org.ninelym.native.NativeLibraryLoader.requireLibrary(LIBRARY)
+            isLoaded = true
             true
-        } catch (e: UnsatisfiedLinkError) {
+        } catch (e: Throwable) {
+            loadError = e.message ?: e.javaClass.simpleName
             false
         }
     }
@@ -446,7 +468,7 @@ class CubismEngine {
     fun initialize(): Result<Unit> {
         return try {
             if (!CubismJni.loadLibrary()) {
-                return Result.failure(Exception("Cubism native runtime is not packaged in this build"))
+                return Result.failure(Exception("The Live2D Cubism runtime is not packaged in this build: ${CubismJni.loadError}"))
             }
             if (!CubismJni.cubism_init()) {
                 return Result.failure(Exception("Cubism runtime failed to initialize"))
@@ -573,4 +595,39 @@ object CubismParameters {
 
     // Breath
     const val PARAM_BREATH = "ParamBreath"
+}
+
+/**
+ * Forwards character animation to Live2D models in a [CubismEngine]: expressions by name (the
+ * model's expression files named after [org.ninelym.layla.character.Expression], lower case),
+ * motions, and lip sync on `ParamMouthOpenY`. Rendering the models to the screen is the job of the
+ * Cubism renderer in the native library.
+ */
+class CubismAnimationSink private constructor(private val engine: CubismEngine) : org.ninelym.layla.character.CharacterAnimationSink {
+
+    override fun showExpression(characterId: String, expression: org.ninelym.layla.character.Expression) {
+        engine.getModel(characterId)?.setExpression(expression.name.lowercase())
+    }
+
+    override fun playMotion(characterId: String, motionFile: String) {
+        val model = engine.getModel(characterId) ?: return
+        model.getMotionGroups().forEach { group ->
+            val index = model.getMotionsInGroup(group).indexOfFirst { File(it.file).name == File(motionFile).name }
+            if (index >= 0) model.startMotion(group, index)
+        }
+    }
+
+    override fun playLipSync(characterId: String, keyframes: List<org.ninelym.layla.character.Phoneme>) {
+        val model = engine.getModel(characterId) ?: return
+        model.setLipSync(if (keyframes.isEmpty()) 0f else org.ninelym.layla.character.AvatarAnimator.mouthOpening(keyframes.first().sound))
+    }
+
+    companion object {
+        /**
+         * A sink over [engine] once it is initialized, or null when the Cubism runtime is not
+         * packaged (the usual case: the app then uses its Compose avatar only).
+         */
+        fun create(engine: CubismEngine = CubismEngine()): CubismAnimationSink? =
+            if (engine.initialize().isSuccess) CubismAnimationSink(engine) else null
+    }
 }
