@@ -5,6 +5,8 @@ import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertNotNull
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.delay
 
 /**
  * Comprehensive tests for Federated Learning Engine
@@ -382,5 +384,93 @@ class FederatedLearningEngineTest {
         }
 
         assertTrue(exceptionThrown, "Should throw exception for insufficient participants")
+    }
+
+    private val goodCapabilities = FederatedLearningEngine.ParticipantCapabilities(
+        computePower = 0.8f,
+        bandwidthMbps = 50f,
+        batteryLevel = 0.9f,
+        isPluggedIn = true,
+        availableMemoryMb = 2048
+    )
+
+    private suspend fun engineWithParticipants(
+        config: FederatedLearningEngine.FederatedConfig = FederatedLearningEngine.FederatedConfig(),
+        dimensions: Int = 4
+    ): FederatedLearningEngine {
+        val engine = FederatedLearningEngine(config)
+        repeat(3) { i -> engine.registerParticipant("Device$i", 100, goodCapabilities) }
+        engine.initializeGlobalModel(dimensions)
+        return engine
+    }
+
+    @Test
+    fun `round with no participant updates is marked FAILED and counted`(): Unit = runBlocking {
+        val engine = engineWithParticipants()
+
+        val error = assertFailsWith<IllegalStateException> {
+            engine.runFederatedRound { _, _ -> throw RuntimeException("device offline") }
+        }
+        assertTrue(error.message!!.contains("no participant updates"))
+
+        assertEquals(FederatedLearningEngine.RoundStatus.FAILED, engine.getRoundStatus(0))
+        val stats = engine.getTrainingStats()
+        assertEquals(1, stats.totalRounds)
+        assertEquals(1, stats.failedRounds)
+        assertEquals(0, stats.completedRounds)
+        assertEquals(0, engine.getGlobalModelVersion())
+    }
+
+    @Test
+    fun `round with mismatched gradient dimension is marked FAILED`(): Unit = runBlocking {
+        val engine = engineWithParticipants(dimensions = 4)
+
+        assertFailsWith<IllegalStateException> {
+            engine.runFederatedRound { _, _ -> FloatArray(2) { 0.1f } to 0.5f }
+        }
+
+        assertEquals(FederatedLearningEngine.RoundStatus.FAILED, engine.getRoundStatus(0))
+        assertEquals(1, engine.getTrainingStats().failedRounds)
+    }
+
+    @Test
+    fun `round that exceeds the timeout is marked FAILED`(): Unit = runBlocking {
+        val engine = engineWithParticipants(
+            FederatedLearningEngine.FederatedConfig(roundTimeoutMs = 50)
+        )
+
+        val error = assertFailsWith<IllegalStateException> {
+            engine.runFederatedRound { weights, _ ->
+                delay(5_000)
+                FloatArray(weights.size) to 0.5f
+            }
+        }
+        assertTrue(error.message!!.contains("within 50ms"))
+        assertEquals(FederatedLearningEngine.RoundStatus.FAILED, engine.getRoundStatus(0))
+    }
+
+    @Test
+    fun `average loss covers all completed rounds and skips failed ones`(): Unit = runBlocking {
+        val engine = engineWithParticipants()
+        val losses = (1..12).map { it.toFloat() }
+
+        losses.forEach { loss ->
+            val result = engine.runFederatedRound { weights, _ -> FloatArray(weights.size) to loss }
+            assertEquals(loss, result.aggregatedLoss, 0.001f)
+        }
+        assertFailsWith<IllegalStateException> {
+            engine.runFederatedRound { _, _ -> throw RuntimeException("all devices failed") }
+        }
+
+        val stats = engine.getTrainingStats()
+        assertEquals(13, stats.totalRounds)
+        assertEquals(12, stats.completedRounds)
+        assertEquals(1, stats.failedRounds)
+        // Mean of 1..12 is 6.5; the last 10 rounds alone would give 7.5, and counting the
+        // failed round's zero loss would pull it down
+        assertEquals(6.5f, stats.averageLoss, 0.001f)
+        assertEquals(FederatedLearningEngine.RoundStatus.COMPLETED, engine.getRoundStatus(11))
+        assertEquals(FederatedLearningEngine.RoundStatus.FAILED, engine.getRoundStatus(12))
+        assertEquals(12f, engine.exportModel().finalLoss, 0.001f)
     }
 }

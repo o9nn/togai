@@ -10,12 +10,20 @@ import kotlin.random.Random
 /**
  * Evolutionary Optimizer for Phase 5.2: Adaptive Optimization
  * 
- * Implements genetic algorithms and evolutionary strategies to optimize
- * cognitive rules, attention patterns, and processing efficiency.
+ * Runs a genetic algorithm over candidate parameter sets for two things the optimizer can really
+ * change: how short-term importance (STI) is redistributed across the hypergraph's atoms, and the
+ * confidence threshold below which the [MetaCognitivePathwaySystem] rule base is pruned.
+ *
+ * Fitness is computed by simulating each candidate on a snapshot of the measured state (atom
+ * attention values, links and the stored rule base) and scoring the change in attention coherence
+ * and rule-base quality. The best candidate of each generation is then applied to the live system;
+ * each area's metric is measured before and after, and a change that did not improve its metric is
+ * undone. Link repairs (dangling and self-referential links) are applied whenever any are found.
  */
 class EvolutionaryOptimizer(
     private val hypergraph: Hypergraph,
-    private val ecanKernel: ECANKernel,
+    // Kept for API compatibility; attention is read and written through the hypergraph directly.
+    @Suppress("unused") private val ecanKernel: ECANKernel,
     private val metaCognitiveSystem: MetaCognitivePathwaySystem
 ) {
     
@@ -26,32 +34,31 @@ class EvolutionaryOptimizer(
     
     private var generation = 0
     private val evolutionHistory = mutableListOf<EvolutionGeneration>()
-    private val fitnessCache = mutableMapOf<String, Float>()
     
     /**
-     * Run one complete evolutionary optimization cycle
+     * Run one complete evolutionary optimization cycle: refresh the rule base with an introspection,
+     * snapshot the state, evolve and score the population, and apply the best individual.
      */
     fun evolveSystem(): EvolutionResult {
         generation++
         val startTime = System.currentTimeMillis()
         
+        // One introspection per generation keeps the rule base current
+        metaCognitiveSystem.performIntrospection()
+        val snapshot = takeSnapshot()
+        
         // Initialize population if first generation
-        val population = if (generation == 1) {
-            initializePopulation()
-        } else {
-            evolvePopulation(getCurrentPopulation())
-        }
+        val population = evolutionHistory.lastOrNull()?.let { evolvePopulation(it.population, snapshot) }
+            ?: initializePopulation()
         
         // Evaluate fitness for all individuals
-        val fitnessScores = population.map { individual ->
-            individual to evaluateFitness(individual)
-        }.toMap()
+        val fitnessScores = population.associateWith { evaluateFitness(it, snapshot) }
         
         // Select best individuals
         val elite = selectElite(fitnessScores)
         
-        // Apply optimizations from best individuals
-        val appliedOptimizations = applyOptimizations(elite)
+        // Apply the best individual's optimizations and measure their effect
+        val appliedOptimizations = applyOptimizations(elite.first(), snapshot)
         
         val executionTime = System.currentTimeMillis() - startTime
         
@@ -82,35 +89,29 @@ class EvolutionaryOptimizer(
      * Initialize the first population of cognitive optimization candidates
      */
     private fun initializePopulation(): List<OptimizationIndividual> {
-        val population = mutableListOf<OptimizationIndividual>()
-        
-        repeat(populationSize) {
-            val individual = OptimizationIndividual(
+        return List(populationSize) {
+            OptimizationIndividual(
                 id = "gen${generation}_ind${it}",
                 attentionOptimization = generateRandomAttentionOptimization(),
-                ruleOptimization = generateRandomRuleOptimization(),
-                structureOptimization = generateRandomStructureOptimization(),
-                processingOptimization = generateRandomProcessingOptimization()
+                ruleOptimization = generateRandomRuleOptimization()
             )
-            population.add(individual)
         }
-        
-        return population
     }
     
     /**
      * Evolve the population through selection, crossover, and mutation
      */
-    private fun evolvePopulation(currentPopulation: List<OptimizationIndividual>): List<OptimizationIndividual> {
+    private fun evolvePopulation(
+        currentPopulation: List<OptimizationIndividual>,
+        snapshot: StateSnapshot
+    ): List<OptimizationIndividual> {
         val newPopulation = mutableListOf<OptimizationIndividual>()
         
-        // Evaluate current population fitness
-        val fitnessScores = currentPopulation.associateWith { evaluateFitness(it) }
+        // Evaluate current population fitness against the current state
+        val fitnessScores = currentPopulation.associateWith { evaluateFitness(it, snapshot) }
         
         // Select elite individuals (best performers)
-        val eliteCount = (populationSize * elitismRate).toInt()
-        val elite = fitnessScores.toList().sortedByDescending { it.second }.take(eliteCount).map { it.first }
-        newPopulation.addAll(elite)
+        newPopulation.addAll(selectElite(fitnessScores))
         
         // Generate offspring through crossover and mutation
         while (newPopulation.size < populationSize) {
@@ -137,42 +138,28 @@ class EvolutionaryOptimizer(
     }
     
     /**
-     * Evaluate the fitness of an optimization individual
+     * Fitness of an individual: the simulated change in the system metrics if its parameters were
+     * applied to [snapshot], combined by [calculateFitnessScore]. Nothing is changed here.
      */
-    private fun evaluateFitness(individual: OptimizationIndividual): Float {
-        // Check cache first
-        fitnessCache[individual.id]?.let { return it }
-        
-        // Estimate the effect of the optimizations (analytical fitness model; nothing is applied here)
-        val baselineMetrics = getCurrentSystemMetrics()
-        val estimatedMetrics = estimateOptimizationEffects(individual, baselineMetrics)
-        
-        val fitness = calculateFitnessScore(baselineMetrics, estimatedMetrics)
-        
-        // Cache result
-        fitnessCache[individual.id] = fitness
-        
-        return fitness
+    private fun evaluateFitness(individual: OptimizationIndividual, snapshot: StateSnapshot): Float {
+        val baseline = snapshot.metrics
+        val redistributed = redistributeAttention(snapshot.atoms, snapshot.neighbours, individual.attentionOptimization)
+        val estimated = SystemMetrics(
+            attentionCoherence = redistributed?.let { MetaCognitivePathwaySystem.attentionCoherence(it.values.toList()) }
+                ?: baseline.attentionCoherence,
+            ruleQuality = ruleQuality(snapshot.rules, individual.ruleOptimization.pruningThreshold, snapshot.totalRuleUsage)
+        )
+        return calculateFitnessScore(baseline, estimated)
     }
     
     /**
-     * Calculate fitness score based on system improvement metrics
+     * Equal-weight sum of the absolute changes in attention coherence (0..1) and rule quality (-1..1),
+     * clamped at zero: 0 means the candidate does no better than leaving the system unchanged.
      */
     private fun calculateFitnessScore(baseline: SystemMetrics, optimized: SystemMetrics): Float {
-        // Relative change, or the absolute change when the baseline is zero (avoids NaN/infinity)
-        fun relative(new: Float, old: Float) = if (old == 0f) new - old else (new - old) / old
-        val attentionImprovement = relative(optimized.attentionCoherence, baseline.attentionCoherence)
-        val efficiencyImprovement = relative(optimized.processingEfficiency, baseline.processingEfficiency)
-        val complexityOptimization = -relative(optimized.systemComplexity, baseline.systemComplexity)
-        val stabilityImprovement = relative(optimized.systemStability, baseline.systemStability)
-        
-        // Weighted combination of improvements
-        val fitness = (attentionImprovement * 0.3f +
-                      efficiencyImprovement * 0.3f +
-                      complexityOptimization * 0.2f +
-                      stabilityImprovement * 0.2f)
-        
-        return Math.max(0.0f, fitness)
+        val attentionImprovement = optimized.attentionCoherence - baseline.attentionCoherence
+        val ruleImprovement = optimized.ruleQuality - baseline.ruleQuality
+        return Math.max(0.0f, attentionImprovement * 0.5f + ruleImprovement * 0.5f)
     }
     
     /**
@@ -191,17 +178,13 @@ class EvolutionaryOptimizer(
         val child1 = OptimizationIndividual(
             id = "gen${generation}_cross${Random.nextInt(1000)}",
             attentionOptimization = crossoverAttentionOptimization(parent1.attentionOptimization, parent2.attentionOptimization),
-            ruleOptimization = if (Random.nextBoolean()) parent1.ruleOptimization else parent2.ruleOptimization,
-            structureOptimization = crossoverStructureOptimization(parent1.structureOptimization, parent2.structureOptimization),
-            processingOptimization = if (Random.nextBoolean()) parent1.processingOptimization else parent2.processingOptimization
+            ruleOptimization = if (Random.nextBoolean()) parent1.ruleOptimization else parent2.ruleOptimization
         )
         
         val child2 = OptimizationIndividual(
             id = "gen${generation}_cross${Random.nextInt(1000)}",
             attentionOptimization = crossoverAttentionOptimization(parent2.attentionOptimization, parent1.attentionOptimization),
-            ruleOptimization = if (Random.nextBoolean()) parent2.ruleOptimization else parent1.ruleOptimization,
-            structureOptimization = crossoverStructureOptimization(parent2.structureOptimization, parent1.structureOptimization),
-            processingOptimization = if (Random.nextBoolean()) parent2.processingOptimization else parent1.processingOptimization
+            ruleOptimization = if (Random.nextBoolean()) parent2.ruleOptimization else parent1.ruleOptimization
         )
         
         return listOf(child1, child2)
@@ -214,69 +197,23 @@ class EvolutionaryOptimizer(
         return individual.copy(
             id = "gen${generation}_mut${Random.nextInt(1000)}",
             attentionOptimization = mutateAttentionOptimization(individual.attentionOptimization),
-            ruleOptimization = mutateRuleOptimization(individual.ruleOptimization),
-            structureOptimization = mutateStructureOptimization(individual.structureOptimization),
-            processingOptimization = mutateProcessingOptimization(individual.processingOptimization)
+            ruleOptimization = mutateRuleOptimization(individual.ruleOptimization)
         )
     }
     
     /**
-     * Apply optimizations from elite individuals to the actual system
+     * Apply [best]'s optimizations to the live system, measuring each area's metric before and after.
+     * Only changes that improved their metric are kept and reported; the rest are undone.
      */
-    private fun applyOptimizations(elite: List<OptimizationIndividual>): List<AppliedOptimization> {
-        val appliedOptimizations = mutableListOf<AppliedOptimization>()
-        
-        elite.forEach { individual ->
-            // Apply attention optimizations
-            val attentionResult = applyAttentionOptimization(individual.attentionOptimization)
-            if (attentionResult.successful) {
-                appliedOptimizations.add(
-                    AppliedOptimization(
-                        type = OptimizationType.ATTENTION,
-                        description = attentionResult.description,
-                        improvement = attentionResult.improvement
-                    )
-                )
-            }
-            
-            // Apply rule optimizations
-            val ruleResult = applyRuleOptimization(individual.ruleOptimization)
-            if (ruleResult.successful) {
-                appliedOptimizations.add(
-                    AppliedOptimization(
-                        type = OptimizationType.RULES,
-                        description = ruleResult.description,
-                        improvement = ruleResult.improvement
-                    )
-                )
-            }
-            
-            // Apply structure optimizations
-            val structureResult = applyStructureOptimization(individual.structureOptimization)
-            if (structureResult.successful) {
-                appliedOptimizations.add(
-                    AppliedOptimization(
-                        type = OptimizationType.STRUCTURE,
-                        description = structureResult.description,
-                        improvement = structureResult.improvement
-                    )
-                )
-            }
-            
-            // Apply processing optimizations
-            val processingResult = applyProcessingOptimization(individual.processingOptimization)
-            if (processingResult.successful) {
-                appliedOptimizations.add(
-                    AppliedOptimization(
-                        type = OptimizationType.PROCESSING,
-                        description = processingResult.description,
-                        improvement = processingResult.improvement
-                    )
-                )
-            }
+    private fun applyOptimizations(best: OptimizationIndividual, snapshot: StateSnapshot): List<AppliedOptimization> {
+        val results = listOf(
+            OptimizationType.ATTENTION to applyAttentionOptimization(best.attentionOptimization, snapshot),
+            OptimizationType.RULES to applyRuleOptimization(best.ruleOptimization),
+            OptimizationType.STRUCTURE to applyStructureRepair()
+        )
+        return results.filter { it.second.successful }.map { (type, result) ->
+            AppliedOptimization(type = type, description = result.description, improvement = result.improvement)
         }
-        
-        return appliedOptimizations
     }
     
     // Generation methods for random optimizations
@@ -290,30 +227,7 @@ class EvolutionaryOptimizer(
     }
     
     private fun generateRandomRuleOptimization(): RuleOptimization {
-        return RuleOptimization(
-            pruningThreshold = Random.nextFloat() * 0.3f + 0.1f,
-            reinforcementFactor = Random.nextFloat() * 0.5f + 0.5f,
-            conflictResolution = ConflictResolutionStrategy.values().random(),
-            learningRate = Random.nextFloat() * 0.2f + 0.01f
-        )
-    }
-    
-    private fun generateRandomStructureOptimization(): StructureOptimization {
-        return StructureOptimization(
-            compressionRatio = Random.nextFloat() * 0.4f + 0.1f,
-            clusteringThreshold = Random.nextFloat() * 0.5f + 0.3f,
-            linkPruningFactor = Random.nextFloat() * 0.3f + 0.05f,
-            reorganizationStrategy = ReorganizationStrategy.values().random()
-        )
-    }
-    
-    private fun generateRandomProcessingOptimization(): ProcessingOptimization {
-        return ProcessingOptimization(
-            batchSize = Random.nextInt(5, 20),
-            parallelization = Random.nextBoolean(),
-            cachingStrategy = CachingStrategy.values().random(),
-            priorityWeighting = Random.nextFloat() * 0.5f + 0.25f
-        )
+        return RuleOptimization(pruningThreshold = Random.nextFloat() * MAX_PRUNING_THRESHOLD)
     }
     
     // Crossover methods
@@ -326,166 +240,211 @@ class EvolutionaryOptimizer(
         )
     }
     
-    private fun crossoverStructureOptimization(parent1: StructureOptimization, parent2: StructureOptimization): StructureOptimization {
-        return StructureOptimization(
-            compressionRatio = (parent1.compressionRatio + parent2.compressionRatio) / 2.0f,
-            clusteringThreshold = if (Random.nextBoolean()) parent1.clusteringThreshold else parent2.clusteringThreshold,
-            linkPruningFactor = (parent1.linkPruningFactor + parent2.linkPruningFactor) / 2.0f,
-            reorganizationStrategy = if (Random.nextBoolean()) parent1.reorganizationStrategy else parent2.reorganizationStrategy
-        )
-    }
-    
-    // Mutation methods
+    // Mutation methods (results are kept inside each parameter's valid range)
     private fun mutateAttentionOptimization(optimization: AttentionOptimization): AttentionOptimization {
         return optimization.copy(
-            focusThreshold = optimization.focusThreshold + (Random.nextFloat() - 0.5f) * 0.1f,
-            spreadingDecay = optimization.spreadingDecay + (Random.nextFloat() - 0.5f) * 0.05f,
-            consolidationFactor = optimization.consolidationFactor + (Random.nextFloat() - 0.5f) * 0.1f
+            focusThreshold = (optimization.focusThreshold + (Random.nextFloat() - 0.5f) * 0.1f).coerceIn(0f, 1f),
+            spreadingDecay = (optimization.spreadingDecay + (Random.nextFloat() - 0.5f) * 0.05f).coerceIn(0f, 1f),
+            consolidationFactor = (optimization.consolidationFactor + (Random.nextFloat() - 0.5f) * 0.1f).coerceIn(0f, 1f)
         )
     }
     
     private fun mutateRuleOptimization(optimization: RuleOptimization): RuleOptimization {
         return optimization.copy(
-            pruningThreshold = optimization.pruningThreshold + (Random.nextFloat() - 0.5f) * 0.05f,
-            reinforcementFactor = optimization.reinforcementFactor + (Random.nextFloat() - 0.5f) * 0.1f,
-            learningRate = optimization.learningRate + (Random.nextFloat() - 0.5f) * 0.01f
-        )
-    }
-    
-    private fun mutateStructureOptimization(optimization: StructureOptimization): StructureOptimization {
-        return optimization.copy(
-            compressionRatio = optimization.compressionRatio + (Random.nextFloat() - 0.5f) * 0.1f,
-            clusteringThreshold = optimization.clusteringThreshold + (Random.nextFloat() - 0.5f) * 0.1f,
-            linkPruningFactor = optimization.linkPruningFactor + (Random.nextFloat() - 0.5f) * 0.05f
-        )
-    }
-    
-    private fun mutateProcessingOptimization(optimization: ProcessingOptimization): ProcessingOptimization {
-        return optimization.copy(
-            batchSize = optimization.batchSize + Random.nextInt(-3, 4),
-            priorityWeighting = optimization.priorityWeighting + (Random.nextFloat() - 0.5f) * 0.1f
+            pruningThreshold = (optimization.pruningThreshold + (Random.nextFloat() - 0.5f) * 0.05f)
+                .coerceIn(0f, MAX_PRUNING_THRESHOLD)
         )
     }
     
     // Helper methods
-    private fun getCurrentPopulation(): List<OptimizationIndividual> {
-        return evolutionHistory.lastOrNull()?.population ?: initializePopulation()
-    }
-    
     private fun selectElite(fitnessScores: Map<OptimizationIndividual, Float>): List<OptimizationIndividual> {
         val eliteCount = (populationSize * elitismRate).toInt()
         return fitnessScores.toList().sortedByDescending { it.second }.take(eliteCount).map { it.first }
     }
     
-    private fun getCurrentSystemMetrics(): SystemMetrics {
-        val introspection = metaCognitiveSystem.performIntrospection()
-        val stats = hypergraph.getStats()
-        
-        return SystemMetrics(
-            attentionCoherence = introspection.attentionCoherence,
-            processingEfficiency = introspection.processingEfficiency,
-            systemComplexity = introspection.hypergraphComplexity,
-            systemStability = calculateSystemStability()
+    /** The measured state every candidate in a generation is scored against. */
+    private class StateSnapshot(
+        val atoms: List<Atom>,
+        val neighbours: Map<String, List<String>>,
+        val rules: List<CognitiveRule>,
+        val totalRuleUsage: Int,
+        val metrics: SystemMetrics
+    )
+    
+    private fun takeSnapshot(): StateSnapshot {
+        val atoms = hypergraph.getAllAtoms()
+        val neighbours = atoms.associate { atom -> atom.id to hypergraph.getConnectedAtoms(atom.id).map { it.id } }
+        val rules = metaCognitiveSystem.getCognitiveRules()
+        val totalUsage = rules.sumOf { it.usage }
+        return StateSnapshot(
+            atoms = atoms,
+            neighbours = neighbours,
+            rules = rules,
+            totalRuleUsage = totalUsage,
+            metrics = SystemMetrics(
+                attentionCoherence = MetaCognitivePathwaySystem.attentionCoherence(atoms.map { it.attentionValue.sti }),
+                ruleQuality = ruleQuality(rules, 0.0f, totalUsage)
+            )
         )
     }
     
-    private fun estimateOptimizationEffects(individual: OptimizationIndividual, baseline: SystemMetrics): SystemMetrics {
-        // Analytical estimate of each optimization's effect
-        var estimated = baseline.copy()
+    /**
+     * New STI per atom id after applying [optimization] to [atoms], or null when the STI values are not
+     * all finite (nothing sensible can be redistributed). The total STI is conserved: the step only
+     * moves importance between atoms.
+     *
+     * 1. Each atom's STI moves [AttentionOptimization.consolidationFactor] of the way toward a target set
+     *    by the [AttentionAllocationStrategy]: the mean STI (UNIFORM), the atom's own LTI (PRIORITY_BASED),
+     *    the mean STI of the atom and its linked neighbours (CLUSTER_FOCUSED), or, for atoms outside the
+     *    focus, the mean STI while focus atoms keep theirs (ADAPTIVE).
+     * 2. Atoms outside the focus (STI below [AttentionOptimization.focusThreshold] times the largest STI)
+     *    give up [AttentionOptimization.spreadingDecay] of their STI, which is shared among focus atoms in
+     *    proportion to their STI.
+     * 3. All values are rescaled so their sum equals the original total.
+     */
+    private fun redistributeAttention(
+        atoms: List<Atom>,
+        neighbours: Map<String, List<String>>,
+        optimization: AttentionOptimization
+    ): Map<String, Float>? {
+        if (atoms.isEmpty()) return emptyMap()
+        if (atoms.any { !it.attentionValue.sti.isFinite() || !it.attentionValue.lti.isFinite() }) return null
         
-        // Attention optimization effects
-        val attentionImprovement = estimateAttentionImpact(individual.attentionOptimization)
-        estimated = estimated.copy(attentionCoherence = estimated.attentionCoherence * (1.0f + attentionImprovement))
+        val sti = atoms.associate { it.id to it.attentionValue.sti.coerceAtLeast(0f) }
+        val total = sti.values.sum()
+        val mean = total / sti.size
+        val focusCut = optimization.focusThreshold.coerceIn(0f, 1f) * (sti.values.maxOrNull() ?: 0f)
+        val consolidation = optimization.consolidationFactor.coerceIn(0f, 1f)
+        val decay = optimization.spreadingDecay.coerceIn(0f, 1f)
+        fun inFocus(id: String) = (sti[id] ?: 0f) >= focusCut
         
-        // Processing optimization effects
-        val processingImprovement = estimateProcessingImpact(individual.processingOptimization)
-        estimated = estimated.copy(processingEfficiency = estimated.processingEfficiency * (1.0f + processingImprovement))
+        val consolidated = atoms.associate { atom ->
+            val current = sti.getValue(atom.id)
+            val target = when (optimization.allocationStrategy) {
+                AttentionAllocationStrategy.UNIFORM -> mean
+                AttentionAllocationStrategy.PRIORITY_BASED -> atom.attentionValue.lti.coerceAtLeast(0f)
+                AttentionAllocationStrategy.CLUSTER_FOCUSED -> {
+                    val group = listOf(atom.id) + neighbours[atom.id].orEmpty()
+                    group.map { sti[it] ?: 0f }.average().toFloat()
+                }
+                AttentionAllocationStrategy.ADAPTIVE -> if (inFocus(atom.id)) current else mean
+            }
+            atom.id to current + consolidation * (target - current)
+        }.toMutableMap()
         
-        // Structure optimization effects
-        val complexityReduction = estimateStructureImpact(individual.structureOptimization)
-        estimated = estimated.copy(systemComplexity = estimated.systemComplexity * (1.0f - complexityReduction))
-        
-        return estimated
-    }
-    
-    private fun estimateAttentionImpact(optimization: AttentionOptimization): Float {
-        // Calculate expected improvement based on optimization parameters
-        val focusBenefit = optimization.focusThreshold * 0.15f
-        val consolidationBenefit = optimization.consolidationFactor * 0.12f
-        val strategyBenefit = when (optimization.allocationStrategy) {
-            AttentionAllocationStrategy.ADAPTIVE -> 0.20f
-            AttentionAllocationStrategy.PRIORITY_BASED -> 0.15f
-            AttentionAllocationStrategy.CLUSTER_FOCUSED -> 0.10f
-            AttentionAllocationStrategy.UNIFORM -> 0.05f
+        val focusIds = consolidated.keys.filter { inFocus(it) }
+        val outsideIds = consolidated.keys.filterNot { inFocus(it) }
+        if (focusIds.isNotEmpty() && outsideIds.isNotEmpty() && decay > 0f) {
+            var pool = 0f
+            outsideIds.forEach { id ->
+                val released = consolidated.getValue(id) * decay
+                consolidated[id] = consolidated.getValue(id) - released
+                pool += released
+            }
+            val focusTotal = focusIds.sumOf { consolidated.getValue(it).toDouble() }.toFloat()
+            focusIds.forEach { id ->
+                val share = if (focusTotal > 0f) consolidated.getValue(id) / focusTotal else 1f / focusIds.size
+                consolidated[id] = consolidated.getValue(id) + pool * share
+            }
         }
-        val decayPenalty = optimization.spreadingDecay * 0.05f
         
-        return focusBenefit + consolidationBenefit + strategyBenefit - decayPenalty
-    }
-    
-    private fun estimateProcessingImpact(optimization: ProcessingOptimization): Float {
-        val batchingBenefit = if (optimization.batchSize > 10) 0.1f else 0.0f
-        val parallelBenefit = if (optimization.parallelization) 0.15f else 0.0f
-        val cachingBenefit = when (optimization.cachingStrategy) {
-            CachingStrategy.AGGRESSIVE -> 0.2f
-            CachingStrategy.MODERATE -> 0.1f
-            CachingStrategy.MINIMAL -> 0.05f
+        val newTotal = consolidated.values.sum()
+        if (newTotal > 0f && total > 0f) {
+            val scale = total / newTotal
+            consolidated.keys.forEach { id -> consolidated[id] = consolidated.getValue(id) * scale }
         }
-        return batchingBenefit + parallelBenefit + cachingBenefit
+        return consolidated
     }
     
-    private fun estimateStructureImpact(optimization: StructureOptimization): Float {
-        return optimization.compressionRatio * 0.5f + optimization.linkPruningFactor * 0.3f
+    /**
+     * Quality of a rule base if rules below [threshold] were pruned: the usage-weighted net reliability
+     * sum((2 * confidence - 1) * usage) over the retained rules, divided by [totalUsage] (the usage of the
+     * whole rule base before pruning). A rule with confidence c is treated as right with probability c,
+     * so rules under 0.5 confidence lower the score and pruning them raises it; pruning a rule above 0.5
+     * always lowers it. Ranges from -1 to 1; 0 for an empty rule base.
+     */
+    private fun ruleQuality(rules: List<CognitiveRule>, threshold: Float, totalUsage: Int): Float {
+        if (totalUsage <= 0) return 0.0f
+        val net = rules.filter { it.confidence >= threshold }
+            .sumOf { ((2f * it.confidence.coerceIn(0f, 1f) - 1f) * it.usage).toDouble() }
+        return (net / totalUsage).toFloat()
     }
     
-    private fun calculateSystemStability(): Float {
-        val stats = hypergraph.getStats()
-        val ecanStats = ecanKernel.getECANStats()
+    /** Redistributes STI on the live hypergraph and keeps the change only if measured coherence rose. */
+    private fun applyAttentionOptimization(optimization: AttentionOptimization, snapshot: StateSnapshot): OptimizationResult {
+        val atoms = hypergraph.getAllAtoms()
+        val before = MetaCognitivePathwaySystem.attentionCoherence(atoms.map { it.attentionValue.sti })
+        val newSti = redistributeAttention(atoms, snapshot.neighbours, optimization)
+            ?: return OptimizationResult(false, "Attention not redistributed: non-finite attention values", 0.0f)
         
-        // Calculate stability based on multiple factors
-        val attentionStability = Math.max(0.0f, 1.0f - (ecanStats.averageAttention * 2.0f))
-        val structuralStability = Math.min(1.0f, stats.atomCount.toFloat() / Math.max(1, stats.linkCount))
-        val processingStability = if (ecanStats.averageAttention > 0.2f) 0.8f else 0.4f
+        atoms.forEach { atom ->
+            newSti[atom.id]?.let { hypergraph.updateAtomAttention(atom.id, atom.attentionValue.copy(sti = it)) }
+        }
+        val after = MetaCognitivePathwaySystem.attentionCoherence(hypergraph.getAllAtoms().map { it.attentionValue.sti })
+        val improvement = after - before
+        val settings = "${optimization.allocationStrategy}, focus ${fmt(optimization.focusThreshold)}, " +
+            "consolidation ${fmt(optimization.consolidationFactor)}, decay ${fmt(optimization.spreadingDecay)}"
         
-        // Weighted combination
-        return (attentionStability * 0.4f + structuralStability * 0.3f + processingStability * 0.3f)
-    }
-    
-    private fun applyAttentionOptimization(optimization: AttentionOptimization): OptimizationResult {
-        // Apply actual attention optimization to the system
+        if (improvement <= 0f) {
+            atoms.forEach { hypergraph.updateAtomAttention(it.id, it.attentionValue) }
+            return OptimizationResult(false, "Attention redistribution ($settings) undone: coherence ${fmt(before)} -> ${fmt(after)}", improvement)
+        }
         return OptimizationResult(
             successful = true,
-            description = "Applied attention optimization with focus threshold ${optimization.focusThreshold}",
-            improvement = 0.1f
+            description = "Redistributed STI across ${atoms.size} atoms ($settings): coherence ${fmt(before)} -> ${fmt(after)}",
+            improvement = improvement
         )
     }
     
+    /** Prunes the rule base at the candidate threshold and keeps the change only if measured rule quality rose. */
     private fun applyRuleOptimization(optimization: RuleOptimization): OptimizationResult {
-        // Apply actual rule optimization to the system
+        val rules = metaCognitiveSystem.getCognitiveRules()
+        val totalUsage = rules.sumOf { it.usage }
+        val before = ruleQuality(rules, 0.0f, totalUsage)
+        val previousThreshold = metaCognitiveSystem.ruleRetentionThreshold
+        
+        val removed = metaCognitiveSystem.applyRuleRetentionThreshold(optimization.pruningThreshold)
+        val after = ruleQuality(metaCognitiveSystem.getCognitiveRules(), 0.0f, totalUsage)
+        val improvement = after - before
+        
+        if (improvement <= 0f) {
+            metaCognitiveSystem.restoreRuleRetention(previousThreshold, removed)
+            return OptimizationResult(false, "Rule pruning at ${fmt(optimization.pruningThreshold)} undone: quality ${fmt(before)} -> ${fmt(after)}", improvement)
+        }
         return OptimizationResult(
             successful = true,
-            description = "Applied rule optimization with pruning threshold ${optimization.pruningThreshold}",
-            improvement = 0.08f
+            description = "Pruned ${removed.size} of ${rules.size} rules below confidence ${fmt(optimization.pruningThreshold)}: " +
+                "quality ${fmt(before)} -> ${fmt(after)}",
+            improvement = improvement
         )
     }
     
-    private fun applyStructureOptimization(optimization: StructureOptimization): OptimizationResult {
-        // Apply actual structure optimization to the system
+    /**
+     * Removes dangling links and de-duplicates self-referential ones. The metric is link integrity,
+     * 1 - broken links / links, measured before and after; reports failure when nothing was broken.
+     */
+    private fun applyStructureRepair(): OptimizationResult {
+        fun integrity(): Float {
+            val links = hypergraph.getStats().linkCount
+            if (links == 0) return 1.0f
+            val broken = (hypergraph.findDanglingLinks() + hypergraph.findSelfReferentialLinks()).toSet().size
+            return 1.0f - broken.toFloat() / links
+        }
+        val before = integrity()
+        if (before >= 1.0f) return OptimizationResult(false, "No broken links to repair", 0.0f)
+        
+        val dangling = hypergraph.removeDanglingLinks()
+        val selfReferential = hypergraph.repairSelfReferentialLinks()
+        val after = integrity()
         return OptimizationResult(
-            successful = true,
-            description = "Applied structure optimization with compression ratio ${optimization.compressionRatio}",
-            improvement = 0.12f
+            successful = after > before,
+            description = "Removed $dangling dangling links and repaired $selfReferential self-referential links: " +
+                "link integrity ${fmt(before)} -> ${fmt(after)}",
+            improvement = after - before
         )
     }
     
-    private fun applyProcessingOptimization(optimization: ProcessingOptimization): OptimizationResult {
-        // Apply actual processing optimization to the system
-        return OptimizationResult(
-            successful = true,
-            description = "Applied processing optimization with batch size ${optimization.batchSize}",
-            improvement = 0.07f
-        )
-    }
+    private fun fmt(value: Float) = String.format(java.util.Locale.ROOT, "%.3f", value)
     
     /**
      * Get evolution statistics and insights
@@ -514,19 +473,26 @@ class EvolutionaryOptimizer(
         
         return Math.max(0.0f, recentImprovement)
     }
+    
+    private companion object {
+        /** Rules at or above 0.5 confidence never lower rule quality, so a higher threshold cannot help. */
+        const val MAX_PRUNING_THRESHOLD = 0.5f
+    }
 }
 
 // Data classes for evolutionary optimization
-/** One candidate in the [EvolutionaryOptimizer] population, bundling a randomly generated parameter set for each of the four optimization areas. */
+/** One candidate in the [EvolutionaryOptimizer] population: a parameter set for each optimizable area. */
 data class OptimizationIndividual(
     val id: String,
     val attentionOptimization: AttentionOptimization,
-    val ruleOptimization: RuleOptimization,
-    val structureOptimization: StructureOptimization,
-    val processingOptimization: ProcessingOptimization
+    val ruleOptimization: RuleOptimization
 )
 
-/** Attention parameters for an [OptimizationIndividual]; used only to estimate fitness and to build a description string, not applied to the ECAN kernel. */
+/**
+ * How to redistribute short-term importance across atoms (see the optimizer's attention step): every
+ * field changes the simulated and applied result. [focusThreshold] is a fraction of the largest STI;
+ * [consolidationFactor] and [spreadingDecay] are fractions in 0..1.
+ */
 data class AttentionOptimization(
     val focusThreshold: Float,
     val spreadingDecay: Float,
@@ -534,36 +500,15 @@ data class AttentionOptimization(
     val consolidationFactor: Float
 )
 
-/** Rule parameters for an [OptimizationIndividual]; they do not feed into the fitness estimate and are only echoed in a description string. */
+/** Rule-base pruning for an [OptimizationIndividual]: stored rules with confidence below [pruningThreshold] (0..0.5) are removed and no longer extracted. */
 data class RuleOptimization(
-    val pruningThreshold: Float,
-    val reinforcementFactor: Float,
-    val conflictResolution: ConflictResolutionStrategy,
-    val learningRate: Float
+    val pruningThreshold: Float
 )
 
-/** Structure parameters for an [OptimizationIndividual]; [compressionRatio] and [linkPruningFactor] lower the estimated complexity, while the other fields are not used in scoring. */
-data class StructureOptimization(
-    val compressionRatio: Float,
-    val clusteringThreshold: Float,
-    val linkPruningFactor: Float,
-    val reorganizationStrategy: ReorganizationStrategy
-)
-
-/** Processing parameters for an [OptimizationIndividual]; batch size, parallelization and caching strategy raise the estimated processing efficiency by fixed amounts. */
-data class ProcessingOptimization(
-    val batchSize: Int,
-    val parallelization: Boolean,
-    val cachingStrategy: CachingStrategy,
-    val priorityWeighting: Float
-)
-
-/** Snapshot of system-level metrics used as the baseline and estimated outcome when scoring an [OptimizationIndividual]. */
+/** Metrics a candidate is scored on: [attentionCoherence] (0..1, see [MetaCognitivePathwaySystem.attentionCoherence]) and [ruleQuality] (-1..1, usage-weighted net reliability of the rule base). */
 data class SystemMetrics(
     val attentionCoherence: Float,
-    val processingEfficiency: Float,
-    val systemComplexity: Float,
-    val systemStability: Float
+    val ruleQuality: Float
 )
 
 /** Summary of one [EvolutionaryOptimizer.evolveSystem] run: generation number, population size, best and mean fitness, applied optimizations and elapsed time in milliseconds. */
@@ -585,14 +530,14 @@ data class EvolutionGeneration(
     val result: EvolutionResult
 )
 
-/** An optimization reported as applied for an elite individual; [improvement] is a fixed constant per [OptimizationType], not a measured change. */
+/** A change the optimizer made and kept; [improvement] is the measured after-minus-before change in the metric of its [type] (attention coherence, rule quality or link integrity), always positive. */
 data class AppliedOptimization(
     val type: OptimizationType,
     val description: String,
     val improvement: Float
 )
 
-/** Result returned by the optimizer's apply step; the current implementation always reports success with a fixed improvement and does not modify the system. */
+/** Result of one apply step: [successful] is true when the change improved its measured metric and was kept; [improvement] is the measured after-minus-before change (zero or negative when undone or not attempted). */
 data class OptimizationResult(
     val successful: Boolean,
     val description: String,
@@ -608,27 +553,12 @@ data class EvolutionStats(
     val totalOptimizationsApplied: Int
 )
 
-/** Attention allocation strategy candidates; each value adds a fixed amount to the estimated attention improvement. */
+/** Target each atom's STI is consolidated toward: the mean STI (UNIFORM), the atom's LTI (PRIORITY_BASED), the mean of the atom and its linked neighbours (CLUSTER_FOCUSED), or the mean for atoms outside the focus only (ADAPTIVE). */
 enum class AttentionAllocationStrategy {
     UNIFORM, PRIORITY_BASED, CLUSTER_FOCUSED, ADAPTIVE
 }
 
-/** Rule conflict resolution strategy candidates; chosen at random but not used anywhere in fitness scoring. */
-enum class ConflictResolutionStrategy {
-    HIGHEST_CONFIDENCE, MOST_RECENT, WEIGHTED_AVERAGE, VOTING
-}
-
-/** Structural reorganization strategy candidates; chosen at random but not used anywhere in fitness scoring. */
-enum class ReorganizationStrategy {
-    HIERARCHICAL, MODULAR, FLAT, DYNAMIC
-}
-
-/** Caching strategy candidates; each value adds a fixed amount to the estimated processing improvement. */
-enum class CachingStrategy {
-    AGGRESSIVE, MODERATE, MINIMAL
-}
-
-/** Area an [AppliedOptimization] belongs to. */
+/** Area an [AppliedOptimization] belongs to: STI redistribution, rule-base pruning, or link repair. */
 enum class OptimizationType {
-    ATTENTION, RULES, STRUCTURE, PROCESSING
+    ATTENTION, RULES, STRUCTURE
 }

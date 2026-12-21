@@ -285,4 +285,27 @@ class ECANTest {
         assertEquals("Salience should match", originalTensor.salience, reconstructedTensor.salience, 0.01f)
         assertEquals("AutonomyIndex should match", originalTensor.autonomyIndex, reconstructedTensor.autonomyIndex, 0.01f)
     }
+
+    @Test
+    fun testTopAttentionAtomIdsRanksBySti() {
+        val engine = CognitiveEngine()
+        val stis = mapOf("a" to 0.1f, "b" to 0.9f, "c" to 0.4f, "d" to 0.7f, "e" to 0.2f)
+        stis.forEach { (id, sti) ->
+            engine.addAtom(id, AtomType.CONCEPT, id, 0.5f, 0.5f, sti, 0.1f)
+        }
+
+        // Candidate order deliberately differs from STI order
+        val top = topAttentionAtomIds(engine, listOf("a", "e", "c", "b", "d"))
+
+        assertEquals(listOf("b", "d", "c"), top)
+    }
+
+    @Test
+    fun testTopAttentionAtomIdsOnlyConsidersCandidates() {
+        val engine = CognitiveEngine()
+        engine.addAtom("x", AtomType.CONCEPT, "x", 0.5f, 0.5f, 0.95f, 0.1f)
+        engine.addAtom("y", AtomType.CONCEPT, "y", 0.5f, 0.5f, 0.3f, 0.1f)
+
+        assertEquals(listOf("y"), topAttentionAtomIds(engine, listOf("y", "missing")))
+    }
 }

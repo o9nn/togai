@@ -139,8 +139,8 @@ fun main() {
                 "cohesion=${String.format("%.3f", cluster.cohesionStrength)}")
     }
     
-    // Perform activation spreading
-    val highAttentionAtoms = initialMesh.connectivityMatrix.keys.take(3).toList()
+    // Perform activation spreading from the three mesh atoms with the highest STI
+    val highAttentionAtoms = topAttentionAtomIds(engine, initialMesh.connectivityMatrix.keys)
     if (highAttentionAtoms.isNotEmpty()) {
         println("\nPerforming activation spreading from high-attention atoms...")
         val spreadingResult = engine.performActivationSpreading(
@@ -253,6 +253,22 @@ fun main() {
     println()
     println("🎯 Phase 2 ECAN Demo completed successfully!")
     println("All attention allocation and resource kernel systems operational.")
+}
+
+/**
+ * Ids of the [count] atoms among [candidateIds] with the highest short-term importance (STI),
+ * highest first. Ties are broken by id so the order is deterministic.
+ */
+internal fun topAttentionAtomIds(
+    engine: CognitiveEngine,
+    candidateIds: Collection<String>,
+    count: Int = 3
+): List<String> {
+    val candidates = candidateIds.toSet()
+    return engine.findAtoms { it.id in candidates }
+        .sortedWith(compareByDescending<Atom> { it.attentionValue.sti }.thenBy { it.id })
+        .take(count)
+        .map { it.id }
 }
 
 /**

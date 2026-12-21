@@ -244,15 +244,16 @@ class CognitiveEngine(
      */
     fun findAtoms(predicate: (Atom) -> Boolean): List<Atom> = hypergraph.getAllAtoms().filter(predicate)
     
-    /** Renders atoms as a Scheme-style expression: all atoms of [atomType] when given, otherwise the first CONCEPT atom repeated once per active tensor above 0.3 (a placeholder lookup, not a real tensor-to-atom mapping). */
+    /**
+     * Renders atoms as a Scheme-style expression: all atoms of [atomType] when given, otherwise
+     * the atoms whose attention is active (total importance >= 0.3, the same set
+     * Hypergraph.getActiveTensors(0.3f) builds its tensors from), one entry per active tensor.
+     */
     fun generateSchemeExpression(atomType: AtomType? = null): String {
         val atoms = if (atomType != null) {
             hypergraph.getAtomsByType(atomType)
         } else {
-            hypergraph.getActiveTensors(0.3f).mapNotNull { tensor ->
-                // Find corresponding atom (simplified approach)
-                hypergraph.getAtomsByType(AtomType.CONCEPT).firstOrNull()
-            }
+            hypergraph.getActiveAtoms(0.3f)
         }
         
         return schemeGrammar.atomsToExpression(atoms)

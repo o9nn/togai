@@ -194,4 +194,78 @@ class RecursiveVerificationSystemTest {
         assertTrue("Should verify evolution results",
                    result.subVerifications.any { it.layerName == "Evolutionary Verification" })
     }
+
+    @Test
+    fun testLayerExceptionSetsErrorStatus() {
+        verificationSystem.beforeLayer = { name -> if (name == "Evolutionary Verification") throw IllegalStateException("boom") }
+        
+        val result = verificationSystem.performRecursiveVerification()
+        
+        assertEquals(VerificationStatus.ERROR, result.verificationStatus)
+        assertNull("An errored pass does not recurse", result.nextLevel)
+        val failed = result.subVerifications.single { it.layerName == "Evolutionary Verification" }
+        assertEquals(0.0f, failed.confidence, 0f)
+        assertTrue(failed.issues.single().contains("IllegalStateException: boom"))
+    }
+    
+    @Test
+    fun testLayerConfidenceReflectsData() {
+        val first = verificationSystem.performRecursiveVerification()
+        // No generations had run before the first pass and there was no verification history
+        assertEquals(0.0f, first.subVerifications.single { it.layerName == "Meta-Meta Verification" }.confidence, 0f)
+        val basic = first.subVerifications.single { it.layerName == "Basic System Verification" }
+        val atoms = hypergraph.getStats().atomCount
+        assertTrue("Basic confidence grows with atoms checked", basic.confidence > 0.5f && atoms > 10)
+        
+        val later = verificationSystem.performRecursiveVerification()
+        assertTrue("History accumulates, so meta-meta confidence rises",
+                   later.subVerifications.single { it.layerName == "Meta-Meta Verification" }.confidence > 0f)
+    }
+    
+    @Test
+    fun testFeedbackImpactIsMeasured() {
+        // A dangling link lowers measured health; the repair feedback should raise it back
+        hypergraph.addAtom(Atom("gone", AtomType.CONCEPT, "gone"))
+        hypergraph.addLink(HyperLink("dangling", LinkType.SIMILARITY, listOf("verify_atom_1", "gone")))
+        hypergraph.removeAtom("gone")
+        val before = verificationSystem.measureSystemHealth()
+        
+        val result = verificationSystem.performRecursiveVerification()
+        val all = levels(result).flatMap { it.feedbackActions }
+        
+        assertTrue("The dangling link was repaired", hypergraph.findDanglingLinks().isEmpty())
+        assertTrue(verificationSystem.measureSystemHealth() > before)
+        val repair = all.first { it.impact > 0f }
+        assertTrue(repair.successful)
+        assertTrue("Impact and description come from measured health: ${repair.description}", repair.description.contains("health"))
+        // Recommendations with no automated remedy say so rather than claiming success
+        all.filter { it.description.startsWith("No automated remedy") }.forEach {
+            assertFalse(it.successful)
+            assertEquals(0.0f, it.impact, 0f)
+        }
+    }
+    
+    @Test
+    fun testFeedbackLoopsCloseWhenObserved() {
+        verificationSystem.performRecursiveVerification()
+        val loops = verificationSystem.getFeedbackLoops()
+        assertTrue(loops.isNotEmpty())
+        // Only the loops from the deepest pass are still waiting for a follow-up reading
+        val open = loops.filter { it.monitored }
+        assertEquals(verificationSystem.getRecursiveVerificationStats().activeFeedbackLoops, open.size)
+        assertTrue(loops.filterNot { it.monitored }.all { it.followUpHealth != null })
+        
+        verificationSystem.performRecursiveVerification()
+        assertTrue("The next pass observed the earlier loops", open.all { !it.monitored && it.followUpHealth != null })
+    }
+    
+    @Test
+    fun testFiredRulesReportFindings() {
+        // On the first pass the meta-meta and (possibly) evolutionary layers have no data, so mean confidence is low
+        val result = verificationSystem.performRecursiveVerification()
+        val confidence = result.subVerifications.map { it.confidence }.average()
+        if (confidence < 0.5) {
+            assertTrue(result.insights.any { it.startsWith("Rule confidence_validation:") && it.contains("Meta-Meta Verification") })
+        }
+    }
 }

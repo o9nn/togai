@@ -48,7 +48,9 @@ class FederatedLearningEngine(
         val differentialPrivacyDelta: Float = 1e-5f,
         val noiseMultiplier: Float = 1.1f,
         val clipNorm: Float = 1.0f,
-        val secureAggregationEnabled: Boolean = true
+        val secureAggregationEnabled: Boolean = true,
+        /** Maximum time to wait for participant updates in a round; 0 or less means no limit. */
+        val roundTimeoutMs: Long = 0L
     )
 
     /**
@@ -112,7 +114,12 @@ class FederatedLearningEngine(
         var status: RoundStatus = RoundStatus.IN_PROGRESS
     )
 
-    /** Lifecycle state of a training round; the engine sets IN_PROGRESS, AGGREGATING and COMPLETED, but never FAILED. */
+    /**
+     * Lifecycle state of a training round. A round starts IN_PROGRESS, moves to AGGREGATING once
+     * participant updates are in, and ends COMPLETED when the global model was updated, or FAILED
+     * when it could not complete (no participant updates, collection timed out, or aggregation
+     * error such as mismatched gradient dimensions).
+     */
     enum class RoundStatus {
         IN_PROGRESS,
         AGGREGATING,
@@ -305,12 +312,32 @@ class FederatedLearningEngine(
         roundHistory.add(round)
 
         // Collect updates from participants (simulated local training)
-        val updates = collectLocalUpdates(selectedParticipants, localTrainingFn)
+        val updates = if (config.roundTimeoutMs > 0) {
+            withTimeoutOrNull(config.roundTimeoutMs) {
+                collectLocalUpdates(selectedParticipants, localTrainingFn)
+            } ?: failRound(round, "participant updates not received within ${config.roundTimeoutMs}ms")
+        } else {
+            collectLocalUpdates(selectedParticipants, localTrainingFn)
+        }
         round.updates.addAll(updates)
+        if (updates.isEmpty()) {
+            failRound(round, "no participant updates")
+        }
 
         // Aggregate updates
         round.status = RoundStatus.AGGREGATING
-        val aggregatedResult = aggregateUpdates(updates)
+        val aggregatedResult = try {
+            aggregateUpdates(updates).also { result ->
+                val modelSize = globalModel.weights.size
+                if (result.gradients.size != modelSize) {
+                    throw IllegalArgumentException(
+                        "gradient dimension ${result.gradients.size} does not match model dimension $modelSize"
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            failRound(round, "aggregation error: ${e.message}")
+        }
 
         // Apply aggregated gradients to global model
         mutex.withLock {
@@ -338,6 +365,20 @@ class FederatedLearningEngine(
             privacyBudgetUsed = calculatePrivacyBudgetUsed()
         )
     }
+
+    /**
+     * Mark [round] FAILED, record its end time and throw an IllegalStateException naming [reason].
+     */
+    private fun failRound(round: FederatedRound, reason: String): Nothing {
+        round.status = RoundStatus.FAILED
+        round.endTime = System.currentTimeMillis()
+        throw IllegalStateException("Round ${round.roundId} failed: $reason")
+    }
+
+    /**
+     * Status of the round with [roundId], or null when no such round has started
+     */
+    fun getRoundStatus(roundId: Int): RoundStatus? = roundHistory.getOrNull(roundId)?.status
 
     /**
      * Collect local updates from selected participants
@@ -391,6 +432,9 @@ class FederatedLearningEngine(
 
         val totalSamples = updates.sumOf { it.datasetSize }
         val dimensions = updates.first().gradients.size
+        require(updates.all { it.gradients.size == dimensions }) {
+            "participant gradients have differing dimensions"
+        }
 
         // Weighted averaging of gradients
         val aggregatedGradients = FloatArray(dimensions)
@@ -509,7 +553,7 @@ class FederatedLearningEngine(
     private fun calculateConvergence(): Float {
         if (roundHistory.size < 2) return 1.0f
 
-        val recentLosses = roundHistory.takeLast(5).map { it.globalLoss }
+        val recentLosses = completedRounds().takeLast(5).map { it.globalLoss }
         if (recentLosses.size < 2) return 1.0f
 
         val mean = recentLosses.average().toFloat()
@@ -621,19 +665,31 @@ class FederatedLearningEngine(
      * Get training statistics
      */
     fun getTrainingStats(): TrainingStats {
+        val completed = completedRounds()
         return TrainingStats(
             totalRounds = roundHistory.size,
             activeParticipants = participants.values.count { it.isActive },
             totalParticipants = participants.size,
             globalModelVersion = globalModel.version,
-            averageLoss = roundHistory.takeLast(10).map { it.globalLoss }.average().toFloat(),
+            averageLoss = if (completed.isEmpty()) 0f else completed.map { it.globalLoss }.average().toFloat(),
             convergenceMetric = calculateConvergence(),
             privacyBudgetUsed = calculatePrivacyBudgetUsed(),
-            privacyBudgetRemaining = config.differentialPrivacyEpsilon - calculatePrivacyBudgetUsed()
+            privacyBudgetRemaining = config.differentialPrivacyEpsilon - calculatePrivacyBudgetUsed(),
+            completedRounds = completed.size,
+            failedRounds = roundHistory.count { it.status == RoundStatus.FAILED }
         )
     }
 
-    /** Snapshot returned by [getTrainingStats]; [averageLoss] covers only the last 10 rounds. */
+    /** Rounds that finished with status COMPLETED, in order. */
+    private fun completedRounds(): List<FederatedRound> =
+        roundHistory.filter { it.status == RoundStatus.COMPLETED }
+
+    /**
+     * Snapshot returned by [getTrainingStats]. [totalRounds] counts every round started, including
+     * FAILED ones ([failedRounds]); [averageLoss] is the mean global loss over all COMPLETED rounds
+     * (0 when none has completed), and [convergenceMetric] is the standard deviation of the last
+     * five completed rounds' losses.
+     */
     data class TrainingStats(
         val totalRounds: Int,
         val activeParticipants: Int,
@@ -642,7 +698,9 @@ class FederatedLearningEngine(
         val averageLoss: Float,
         val convergenceMetric: Float,
         val privacyBudgetUsed: Float,
-        val privacyBudgetRemaining: Float
+        val privacyBudgetRemaining: Float,
+        val completedRounds: Int = 0,
+        val failedRounds: Int = 0
     )
 
     /**
@@ -654,12 +712,12 @@ class FederatedLearningEngine(
             version = globalModel.version,
             trainingRounds = roundHistory.size,
             participants = participants.values.count { it.roundsParticipated > 0 },
-            finalLoss = roundHistory.lastOrNull()?.globalLoss ?: Float.MAX_VALUE,
+            finalLoss = completedRounds().lastOrNull()?.globalLoss ?: Float.MAX_VALUE,
             exportTime = System.currentTimeMillis()
         )
     }
 
-    /** Copy of the global weights plus version, round and participant counts; [finalLoss] is Float.MAX_VALUE when no round has run. */
+    /** Copy of the global weights plus version, round and participant counts; [finalLoss] is the last completed round's loss, or Float.MAX_VALUE when no round has completed. */
     data class ExportedModel(
         val weights: FloatArray,
         val version: Int,

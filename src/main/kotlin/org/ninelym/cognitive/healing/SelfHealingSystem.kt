@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.ninelym.cognitive.CognitiveEngine
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.*
@@ -22,9 +23,14 @@ import kotlin.math.*
  * - Self-optimization triggers
  *
  * Ensures system stability and continuous operation even under adverse conditions.
+ *
+ * [engine] is the cognitive engine whose attention and caches the REDUCE_LOAD, REBALANCE_RESOURCES
+ * and CLEAR_CACHE recovery actions act on; without one, REDUCE_LOAD and REBALANCE_RESOURCES fail
+ * and CLEAR_CACHE clears only this system's own per-component metric history.
  */
 class SelfHealingSystem(
-    private val config: HealingConfig = HealingConfig()
+    private val config: HealingConfig = HealingConfig(),
+    private val engine: CognitiveEngine? = null
 ) {
 
     private val healthMetrics = ConcurrentHashMap<String, ComponentHealth>()
@@ -32,6 +38,13 @@ class SelfHealingSystem(
     private val recoveryActions = ConcurrentLinkedQueue<RecoveryAction>()
     private val circuitBreakers = ConcurrentHashMap<String, CircuitBreaker>()
     private val checkpoints = ConcurrentHashMap<String, SystemCheckpoint>()
+    private val performanceBaselines = ConcurrentHashMap<String, PerformanceBaseline>()
+
+    /** Recent health-check readings of one component, used to detect performance drops. */
+    private class PerformanceBaseline {
+        val healthScores = MetricHistory("healthScore", PERFORMANCE_BASELINE_WINDOW)
+        val latencies = MetricHistory("latencyMs", PERFORMANCE_BASELINE_WINDOW)
+    }
 
     private val _alertFlow = MutableSharedFlow<HealthAlert>(replay = 10)
     /**
@@ -170,17 +183,26 @@ class SelfHealingSystem(
     )
 
     /**
-     * Kinds of recovery action. Only RESTART_COMPONENT (resets this system's tracked health and
-     * circuit state), ROLLBACK_STATE (restores the checkpoint health score) and GARBAGE_COLLECT
-     * (calls System.gc) do anything; the rest only wait for a fixed delay.
+     * Kinds of recovery action. Each one acts on real state and the action is COMPLETED only when
+     * the measured after-state shows the effect, otherwise FAILED with the reason in its result:
+     * - RESTART_COMPONENT: resets this system's tracked health, error/anomaly counts and circuit
+     *   breaker for the component; succeeds when its health is back to 1.0 with a closed circuit.
+     * - CLEAR_CACHE: clears the component's metric history held here and, with an [engine], the
+     *   ECAN scheduler's completed-task history; succeeds when both are empty afterwards.
+     * - ROLLBACK_STATE: restores the health score of the component's last checkpoint; fails when
+     *   there is no checkpoint, succeeds when health is at least the checkpoint's afterwards.
+     * - REDUCE_LOAD: decays by half the STI of atoms above the mean active STI in the [engine];
+     *   succeeds when the total STI of those atoms fell (or none was above the mean).
+     * - GARBAGE_COLLECT: requests a JVM garbage collection; succeeds when used heap fell.
+     * - REBALANCE_RESOURCES: clamps out-of-range truth/attention values, then runs one ECAN
+     *   attention allocation cycle in the [engine]; succeeds when no atom is left with invalid
+     *   (non-finite or negative) attention.
      */
     enum class RecoveryActionType {
         RESTART_COMPONENT,
         CLEAR_CACHE,
         ROLLBACK_STATE,
         REDUCE_LOAD,
-        FAILOVER,
-        RESET_CONNECTION,
         GARBAGE_COLLECT,
         REBALANCE_RESOURCES
     }
@@ -246,8 +268,10 @@ class SelfHealingSystem(
     )
 
     /**
-     * Reason a [HealthAlert] was emitted; PERFORMANCE_DROP is defined but never emitted by this
-     * class.
+     * Reason a [HealthAlert] was emitted. PERFORMANCE_DROP is emitted by [reportHealthCheck] when
+     * the reported health score falls, or latency rises, by more than
+     * [HealingConfig.degradationThreshold] relative to the component's recent baseline (mean of its
+     * previous health checks, once at least [PERFORMANCE_BASELINE_MIN_SAMPLES] exist).
      */
     enum class AlertType {
         ANOMALY_DETECTED,
@@ -271,6 +295,7 @@ class SelfHealingSystem(
     suspend fun registerComponent(componentId: String, name: String) = mutex.withLock {
         healthMetrics[componentId] = ComponentHealth(componentId, name)
         circuitBreakers[componentId] = CircuitBreaker(componentId)
+        performanceBaselines[componentId] = PerformanceBaseline()
     }
 
     /**
@@ -316,6 +341,8 @@ class SelfHealingSystem(
     ) = mutex.withLock {
         val health = healthMetrics[componentId] ?: return
 
+        checkPerformanceDrop(componentId, health.name, healthScore, latencyMs)
+
         health.healthScore = healthScore
         health.latencyMs = latencyMs
         health.lastCheck = System.currentTimeMillis()
@@ -352,6 +379,61 @@ class SelfHealingSystem(
                 message = "Component ${health.name} health degraded to ${health.status}"
             )
         }
+    }
+
+    /**
+     * Compare a health check with the component's baseline (mean of its previous checks) and emit
+     * PERFORMANCE_DROP when health score fell, or latency rose, by more than the degradation
+     * threshold; then add the reading to the baseline.
+     */
+    private suspend fun checkPerformanceDrop(
+        componentId: String,
+        name: String,
+        healthScore: Float,
+        latencyMs: Long
+    ) {
+        val baseline = performanceBaselines.getOrPut(componentId) { PerformanceBaseline() }
+        val threshold = config.degradationThreshold
+
+        if (baseline.healthScores.getValues().size >= PERFORMANCE_BASELINE_MIN_SAMPLES) {
+            val drops = mutableMapOf<String, Any>()
+            var worstDrop = 0f
+
+            val baseScore = baseline.healthScores.getMean()
+            if (baseScore > 0f) {
+                val scoreDrop = (baseScore - healthScore) / baseScore
+                if (scoreDrop > threshold) {
+                    drops["healthScoreBaseline"] = baseScore
+                    drops["healthScore"] = healthScore
+                    worstDrop = max(worstDrop, scoreDrop)
+                }
+            }
+
+            val baseLatency = baseline.latencies.getMean()
+            if (baseLatency > 0f) {
+                // Throughput falls by 1 - base/current when latency rises from base to current
+                val throughputDrop = 1f - baseLatency / max(latencyMs.toFloat(), baseLatency)
+                if (throughputDrop > threshold) {
+                    drops["latencyBaselineMs"] = baseLatency
+                    drops["latencyMs"] = latencyMs
+                    worstDrop = max(worstDrop, throughputDrop)
+                }
+            }
+
+            if (drops.isNotEmpty()) {
+                emitAlert(
+                    componentId = componentId,
+                    alertType = AlertType.PERFORMANCE_DROP,
+                    severity = if (worstDrop >= 2 * threshold) AnomalySeverity.HIGH else AnomalySeverity.MEDIUM,
+                    message = "Component $name performance dropped ${(worstDrop * 100).roundToInt()}% " +
+                            "below its recent baseline",
+                    metadata = drops
+                )
+            }
+        }
+
+        baseline.healthScores.add(healthScore)
+        baseline.latencies.add(latencyMs.toFloat())
     }
 
     /**
@@ -578,6 +660,9 @@ class SelfHealingSystem(
         action
     }
 
+    /** Outcome of one recovery action, measured after it ran. */
+    private data class RecoveryOutcome(val success: Boolean, val detail: String)
+
     /**
      * Execute recovery action
      */
@@ -585,49 +670,25 @@ class SelfHealingSystem(
         val startTime = System.currentTimeMillis()
         action.status = RecoveryStatus.IN_PROGRESS
 
-        try {
+        val outcome = try {
             when (action.actionType) {
-                RecoveryActionType.RESTART_COMPONENT -> {
-                    // Simulate component restart
-                    delay(1000)
-                    resetComponentState(action.componentId)
-                }
-                RecoveryActionType.CLEAR_CACHE -> {
-                    // Clear component cache
-                    delay(500)
-                }
-                RecoveryActionType.ROLLBACK_STATE -> {
-                    // Rollback to last checkpoint
-                    rollbackToCheckpoint(action.componentId)
-                }
-                RecoveryActionType.REDUCE_LOAD -> {
-                    // Trigger load reduction
-                    delay(500)
-                }
-                RecoveryActionType.FAILOVER -> {
-                    // Switch to backup
-                    delay(2000)
-                }
-                RecoveryActionType.RESET_CONNECTION -> {
-                    // Reset network connections
-                    delay(1000)
-                }
-                RecoveryActionType.GARBAGE_COLLECT -> {
-                    // Force GC
-                    System.gc()
-                    delay(500)
-                }
-                RecoveryActionType.REBALANCE_RESOURCES -> {
-                    // Rebalance system resources
-                    delay(1000)
-                }
+                RecoveryActionType.RESTART_COMPONENT -> restartComponent(action.componentId)
+                RecoveryActionType.CLEAR_CACHE -> clearCaches(action.componentId)
+                RecoveryActionType.ROLLBACK_STATE -> rollbackState(action.componentId)
+                RecoveryActionType.REDUCE_LOAD -> reduceLoad()
+                RecoveryActionType.GARBAGE_COLLECT -> collectGarbage()
+                RecoveryActionType.REBALANCE_RESOURCES -> rebalanceResources()
             }
+        } catch (e: Exception) {
+            RecoveryOutcome(false, "Recovery failed: ${e.message}")
+        }
+        action.executionTimeMs = System.currentTimeMillis() - startTime
+        action.result = outcome.detail
 
+        if (outcome.success) {
             action.status = RecoveryStatus.COMPLETED
-            action.result = "Recovery completed successfully"
-            action.executionTimeMs = System.currentTimeMillis() - startTime
 
-            // Reset circuit breaker
+            // Let the circuit breaker test the recovered component
             circuitBreakers[action.componentId]?.let {
                 it.state = CircuitBreaker.CircuitState.HALF_OPEN
                 it.successCount = 0
@@ -638,20 +699,121 @@ class SelfHealingSystem(
                 componentId = action.componentId,
                 alertType = AlertType.RECOVERY_COMPLETED,
                 severity = AnomalySeverity.LOW,
-                message = "Recovery completed in ${action.executionTimeMs}ms"
+                message = "Recovery completed in ${action.executionTimeMs}ms: ${outcome.detail}"
             )
-
-        } catch (e: Exception) {
+        } else {
             action.status = RecoveryStatus.FAILED
-            action.result = "Recovery failed: ${e.message}"
-            action.executionTimeMs = System.currentTimeMillis() - startTime
 
             emitAlert(
                 componentId = action.componentId,
                 alertType = AlertType.RECOVERY_FAILED,
                 severity = AnomalySeverity.HIGH,
-                message = "Recovery failed: ${e.message}"
+                message = "Recovery failed: ${outcome.detail}"
             )
+        }
+    }
+
+    private suspend fun restartComponent(componentId: String): RecoveryOutcome {
+        if (healthMetrics[componentId] == null) {
+            return RecoveryOutcome(false, "Component $componentId is not registered")
+        }
+        resetComponentState(componentId)
+        val health = healthMetrics[componentId]
+        val breaker = circuitBreakers[componentId]
+        val restarted = health != null && health.healthScore == 1.0f && health.errorCount == 0 &&
+                (breaker == null || breaker.state == CircuitBreaker.CircuitState.CLOSED)
+        return if (restarted) {
+            RecoveryOutcome(true, "Component state reset: health 1.0, circuit closed")
+        } else {
+            RecoveryOutcome(false, "Component state not reset")
+        }
+    }
+
+    private fun clearCaches(componentId: String): RecoveryOutcome {
+        val health = healthMetrics[componentId]
+            ?: return RecoveryOutcome(false, "Component $componentId is not registered")
+        val metricsCleared = health.metrics.size
+        health.metrics.clear()
+
+        val engineDetail = engine?.let {
+            val before = it.getECANSchedulerStats().completedTasks
+            it.clearCaches()
+            val after = it.getECANSchedulerStats().completedTasks
+            if (after != 0) {
+                return RecoveryOutcome(false, "Scheduler still holds $after completed tasks")
+            }
+            ", $before completed scheduler tasks"
+        } ?: ""
+
+        return if (health.metrics.isEmpty()) {
+            RecoveryOutcome(true, "Cleared $metricsCleared metric histories$engineDetail")
+        } else {
+            RecoveryOutcome(false, "Metric history not empty after clearing")
+        }
+    }
+
+    private suspend fun rollbackState(componentId: String): RecoveryOutcome {
+        val checkpoint = checkpoints[componentId]
+            ?: return RecoveryOutcome(false, "No checkpoint for $componentId")
+        val restored = rollbackToCheckpoint(componentId)
+        val healthAfter = healthMetrics[componentId]?.healthScore ?: 0f
+        return when {
+            healthAfter < checkpoint.healthScore ->
+                RecoveryOutcome(false, "Health $healthAfter still below checkpoint ${checkpoint.healthScore}")
+            restored != null ->
+                RecoveryOutcome(true, "Rolled back to ${checkpoint.id} (health ${checkpoint.healthScore})")
+            else ->
+                RecoveryOutcome(true, "Health $healthAfter already at or above checkpoint ${checkpoint.id}")
+        }
+    }
+
+    private fun reduceLoad(): RecoveryOutcome {
+        val engine = engine ?: return RecoveryOutcome(false, "No cognitive engine attached")
+        val active = engine.findAtoms { it.attentionValue.totalImportance() >= ACTIVE_ATTENTION }
+        if (active.isEmpty()) return RecoveryOutcome(true, "No active atoms; no attention load to reduce")
+
+        val threshold = active.map { it.attentionValue.sti }.average().toFloat()
+        val loadedIds = active.filter { it.attentionValue.sti > threshold }.map { it.id }.toSet()
+        if (loadedIds.isEmpty()) return RecoveryOutcome(true, "No atom above mean STI $threshold")
+
+        fun loadOf() = engine.findAtoms { it.id in loadedIds }.sumOf { it.attentionValue.sti.toDouble() }
+        val before = loadOf()
+        val decayed = engine.decayHighAttention(LOAD_DECAY_RATE, threshold)
+        val after = loadOf()
+        return if (after < before) {
+            RecoveryOutcome(true, "Decayed $decayed high-attention atoms: STI load ${"%.3f".format(before)} -> ${"%.3f".format(after)}")
+        } else {
+            RecoveryOutcome(false, "STI load did not fall (${"%.3f".format(before)} -> ${"%.3f".format(after)})")
+        }
+    }
+
+    private fun collectGarbage(): RecoveryOutcome {
+        val runtime = Runtime.getRuntime()
+        fun used() = runtime.totalMemory() - runtime.freeMemory()
+        val before = used()
+        System.gc()
+        val after = used()
+        return if (after < before) {
+            RecoveryOutcome(true, "Freed ${(before - after) / 1024} KB of heap")
+        } else {
+            RecoveryOutcome(false, "Garbage collection reclaimed no heap")
+        }
+    }
+
+    private fun rebalanceResources(): RecoveryOutcome {
+        val engine = engine ?: return RecoveryOutcome(false, "No cognitive engine attached")
+        val clamped = engine.clampAllTensors()
+        val cycle = engine.runAttentionCycle()
+        val invalid = engine.findAtoms {
+            val av = it.attentionValue
+            !av.sti.isFinite() || !av.lti.isFinite() || av.sti < 0f || av.lti < 0f
+        }.size
+        val detail = "Clamped $clamped atoms; ECAN cycle collected ${"%.3f".format(cycle.rentCollected)} rent, " +
+                "distributed ${"%.3f".format(cycle.fundsDistributed)}, ${cycle.focusAtoms.size} atoms in focus"
+        return if (invalid == 0) {
+            RecoveryOutcome(true, detail)
+        } else {
+            RecoveryOutcome(false, "$detail; $invalid atoms still have invalid attention")
         }
     }
 
@@ -764,7 +926,7 @@ class SelfHealingSystem(
                 )
             }
 
-            // Check for memory pressure (simulated)
+            // Check for memory pressure (JVM heap in use / max heap)
             val memoryUsage = Runtime.getRuntime().let {
                 (it.totalMemory() - it.freeMemory()).toFloat() / it.maxMemory()
             }
@@ -908,5 +1070,21 @@ class SelfHealingSystem(
         recoveryActions.clear()
         circuitBreakers.clear()
         checkpoints.clear()
+        performanceBaselines.clear()
+    }
+
+    /** Performance-drop detection settings. */
+    companion object {
+        /** Health checks kept as a component's performance baseline. */
+        const val PERFORMANCE_BASELINE_WINDOW = 20
+
+        /** Previous health checks needed before PERFORMANCE_DROP can be emitted. */
+        const val PERFORMANCE_BASELINE_MIN_SAMPLES = 5
+
+        /** Minimum total importance for an atom to count as active (matches CognitiveEngine). */
+        private const val ACTIVE_ATTENTION = 0.1f
+
+        /** Fraction of STI removed from high-attention atoms by REDUCE_LOAD. */
+        private const val LOAD_DECAY_RATE = 0.5f
     }
 }

@@ -2,6 +2,8 @@ package org.ninelym.cognitive.metacognition
 
 import org.ninelym.cognitive.hypergraph.Hypergraph
 import org.ninelym.cognitive.hypergraph.Atom
+import org.ninelym.cognitive.hypergraph.AttentionValue
+import org.ninelym.cognitive.hypergraph.TruthValue
 import org.ninelym.cognitive.CognitiveTensor
 import org.ninelym.cognitive.verification.CognitiveVerificationSystem
 import org.ninelym.cognitive.ecan.ECANKernel
@@ -11,6 +13,11 @@ import org.ninelym.cognitive.ecan.ECANKernel
  * 
  * Implements recursive self-verification loops that continuously validate
  * and improve the system's cognitive processes and meta-cognitive insights.
+ *
+ * Each pass runs four verification layers, combines them by confidence (each layer's confidence
+ * grows with the amount of data it saw), runs the meta-verification rules that fire, and applies
+ * feedback actions that act on the real subsystems (hypergraph repair, ECAN cycles, evolution,
+ * introspection). Every action's impact is the measured change in [measureSystemHealth].
  */
 class RecursiveVerificationSystem(
     private val hypergraph: Hypergraph,
@@ -25,6 +32,10 @@ class RecursiveVerificationSystem(
     private val verificationHistory = mutableListOf<RecursiveVerificationResult>()
     private val feedbackLoops = mutableListOf<FeedbackLoop>()
     private val metaVerificationRules = mutableListOf<MetaVerificationRule>()
+    /** Test hook called with each layer's name just before it runs; an exception it throws is handled like one from the layer. */
+    internal var beforeLayer: ((String) -> Unit)? = null
+    /** Remedy for each recommendation text produced by this system's layers. */
+    private val recommendationRemedies = mutableMapOf<String, FeedbackRemedy>()
     
     init {
         initializeMetaVerificationRules()
@@ -55,17 +66,33 @@ class RecursiveVerificationSystem(
             )
         }
         
+        // A layer that throws is recorded as failed (health 0, confidence 0) and the pass ends in ERROR
+        val failedLayers = mutableListOf<String>()
+        fun runLayer(name: String, verify: () -> VerificationLayer): VerificationLayer = try {
+            beforeLayer?.invoke(name)
+            verify()
+        } catch (e: Exception) {
+            failedLayers.add(name)
+            VerificationLayer(
+                layerName = name,
+                health = 0.0f,
+                issues = listOf("$name threw ${e::class.java.simpleName}: ${e.message}"),
+                recommendations = emptyList(),
+                confidence = 0.0f
+            )
+        }
+        
         // Level 0: Basic system verification
-        val basicVerification = performBasicVerification()
+        val basicVerification = runLayer(BASIC_LAYER) { performBasicVerification() }
         
         // Level 1: Meta-cognitive verification
-        val metaVerification = performMetaCognitiveVerification()
+        val metaVerification = runLayer(META_LAYER) { performMetaCognitiveVerification() }
         
         // Level 2: Evolutionary verification
-        val evolutionaryVerification = performEvolutionaryVerification()
+        val evolutionaryVerification = runLayer(EVOLUTIONARY_LAYER) { performEvolutionaryVerification() }
         
         // Level 3: Meta-meta verification (verify the verification process itself)
-        val metaMetaVerification = performMetaMetaVerification(depth)
+        val metaMetaVerification = runLayer(META_META_LAYER) { performMetaMetaVerification(depth) }
         
         // Analyze verification results
         val verificationAnalysis = analyzeVerificationResults(
@@ -75,20 +102,32 @@ class RecursiveVerificationSystem(
             metaMetaVerification
         )
         
+        // This pass observes the outcome of earlier feedback, closing those loops
+        observeFeedbackLoops(verificationAnalysis.overallHealth)
+        
+        // Run the action of every meta-verification rule whose condition holds
+        val ruleFindings = metaVerificationRules
+            .filter { rule -> rule.condition(verificationAnalysis) }
+            .map { rule -> "Rule ${rule.id}: ${rule.action(verificationAnalysis)}" }
+        
         // Generate feedback actions
         val feedbackActions = generateFeedbackActions(verificationAnalysis)
         
         // Apply feedback if necessary
         val appliedFeedback = applyFeedback(feedbackActions)
         
-        // Check if further recursion is needed
-        val needsRecursion = shouldRecurse(verificationAnalysis, appliedFeedback)
+        // Check if further recursion is needed (never after a layer error: it would fail again)
+        val needsRecursion = failedLayers.isEmpty() && shouldRecurse(verificationAnalysis, appliedFeedback)
         
         val result = RecursiveVerificationResult(
             depth = depth,
-            verificationStatus = if (needsRecursion) VerificationStatus.NEEDS_RECURSION else VerificationStatus.COMPLETE,
+            verificationStatus = when {
+                failedLayers.isNotEmpty() -> VerificationStatus.ERROR
+                needsRecursion -> VerificationStatus.NEEDS_RECURSION
+                else -> VerificationStatus.COMPLETE
+            },
             systemHealth = calculateOverallSystemHealth(verificationAnalysis),
-            insights = extractVerificationInsights(verificationAnalysis),
+            insights = extractVerificationInsights(verificationAnalysis) + ruleFindings,
             feedbackActions = appliedFeedback,
             executionTime = System.currentTimeMillis() - startTime,
             subVerifications = listOf(basicVerification, metaVerification, evolutionaryVerification, metaMetaVerification)
@@ -120,11 +159,12 @@ class RecursiveVerificationSystem(
         val health = (systemReport.healthPercentage + (if (ecanReport.isHealthy) 1.0f else 0.5f)) / 2.0f
         
         return VerificationLayer(
-            layerName = "Basic System Verification",
+            layerName = BASIC_LAYER,
             health = health,
             issues = issues,
             recommendations = generateBasicRecommendations(systemReport, ecanReport),
-            confidence = 0.9f
+            // More atoms checked, more confidence in the verdict
+            confidence = sampleConfidence(hypergraph.getStats().atomCount, halfAt = 10)
         )
     }
     
@@ -156,11 +196,12 @@ class RecursiveVerificationSystem(
                      metaInsights.systemSelfAwareness) / 4.0f
         
         return VerificationLayer(
-            layerName = "Meta-Cognitive Verification",
+            layerName = META_LAYER,
             health = health,
             issues = issues,
             recommendations = generateMetaCognitiveRecommendations(introspectionResult, metaInsights),
-            confidence = 0.8f
+            // Self-awareness and trends are judged from the introspection history
+            confidence = sampleConfidence(metaInsights.totalIntrospections, halfAt = 3)
         )
     }
     
@@ -188,11 +229,12 @@ class RecursiveVerificationSystem(
         val health = Math.min(1.0f, evolutionStats.bestOverallFitness + evolutionStats.convergenceRate)
         
         return VerificationLayer(
-            layerName = "Evolutionary Verification",
+            layerName = EVOLUTIONARY_LAYER,
             health = health,
             issues = issues,
             recommendations = generateEvolutionaryRecommendations(evolutionStats),
-            confidence = 0.7f
+            // No generations means nothing to judge: confidence 0 keeps this layer out of overall health
+            confidence = sampleConfidence(evolutionStats.totalGenerations, halfAt = 3)
         )
     }
     
@@ -237,11 +279,12 @@ class RecursiveVerificationSystem(
                      (if (healthVariance < 0.1f) 1.0f else 0.5f)) / 3.0f
         
         return VerificationLayer(
-            layerName = "Meta-Meta Verification",
+            layerName = META_META_LAYER,
             health = health,
             issues = issues,
             recommendations = generateMetaMetaRecommendations(ruleEffectiveness, verificationBias),
-            confidence = 0.6f
+            // Judged from the recent verification history; none on the first pass
+            confidence = sampleConfidence(recentVerifications.size, halfAt = 3)
         )
     }
     
@@ -249,7 +292,12 @@ class RecursiveVerificationSystem(
      * Analyze all verification results
      */
     private fun analyzeVerificationResults(vararg layers: VerificationLayer): VerificationAnalysis {
-        val overallHealth = layers.map { it.health * it.confidence }.sum() / layers.sumOf { it.confidence.toDouble() }.toFloat()
+        val totalConfidence = layers.sumOf { it.confidence.toDouble() }.toFloat()
+        val overallHealth = if (totalConfidence > 0f) {
+            layers.map { it.health * it.confidence }.sum() / totalConfidence
+        } else {
+            layers.map { it.health }.average().toFloat()
+        }
         val allIssues = layers.flatMap { it.issues }
         val allRecommendations = layers.flatMap { it.recommendations }
         
@@ -288,35 +336,35 @@ class RecursiveVerificationSystem(
             VerificationSeverity.CRITICAL -> {
                 actions.add(FeedbackAction(
                     type = FeedbackActionType.EMERGENCY_OPTIMIZATION,
-                    description = "Critical issues detected - performing emergency optimization",
+                    description = "Critical issues detected - repairing the hypergraph and running an evolutionary generation",
                     priority = 1.0f
                 ))
             }
             VerificationSeverity.HIGH -> {
                 actions.add(FeedbackAction(
                     type = FeedbackActionType.IMMEDIATE_CORRECTION,
-                    description = "High severity issues - applying immediate corrections",
+                    description = "High severity issues - repairing non-finite values and broken links",
                     priority = 0.8f
                 ))
             }
             VerificationSeverity.MEDIUM -> {
                 actions.add(FeedbackAction(
                     type = FeedbackActionType.GRADUAL_ADJUSTMENT,
-                    description = "Medium severity issues - scheduling gradual adjustments",
+                    description = "Medium severity issues - running an ECAN attention cycle",
                     priority = 0.6f
                 ))
             }
             VerificationSeverity.LOW -> {
                 actions.add(FeedbackAction(
                     type = FeedbackActionType.MONITORING,
-                    description = "Low severity issues - increased monitoring",
+                    description = "Low severity issues - running an extra introspection",
                     priority = 0.4f
                 ))
             }
             VerificationSeverity.NONE -> {
                 actions.add(FeedbackAction(
                     type = FeedbackActionType.MAINTENANCE,
-                    description = "No issues detected - routine maintenance",
+                    description = "No issues detected - removing dangling links and compacting storage",
                     priority = 0.2f
                 ))
             }
@@ -327,7 +375,8 @@ class RecursiveVerificationSystem(
             actions.add(FeedbackAction(
                 type = FeedbackActionType.SPECIFIC_IMPROVEMENT,
                 description = recommendation,
-                priority = 0.5f
+                priority = 0.5f,
+                remedy = recommendationRemedies[recommendation] ?: FeedbackRemedy.NONE
             ))
         }
         
@@ -342,11 +391,13 @@ class RecursiveVerificationSystem(
         
         actions.forEach { action ->
             val result = when (action.type) {
-                FeedbackActionType.EMERGENCY_OPTIMIZATION -> applyEmergencyOptimization()
-                FeedbackActionType.IMMEDIATE_CORRECTION -> applyImmediateCorrection(action)
-                FeedbackActionType.GRADUAL_ADJUSTMENT -> applyGradualAdjustment(action)
-                FeedbackActionType.MONITORING -> applyMonitoring(action)
-                FeedbackActionType.MAINTENANCE -> applyMaintenance()
+                FeedbackActionType.EMERGENCY_OPTIMIZATION -> runMeasured("Emergency optimization") {
+                    "${repairHypergraph()}; ${runEvolution()}"
+                }
+                FeedbackActionType.IMMEDIATE_CORRECTION -> runMeasured(action.description) { repairHypergraph() }
+                FeedbackActionType.GRADUAL_ADJUSTMENT -> runMeasured(action.description) { runAttentionCycle() }
+                FeedbackActionType.MONITORING -> runMeasured(action.description) { runIntrospection() }
+                FeedbackActionType.MAINTENANCE -> runMeasured("Routine maintenance") { performMaintenance() }
                 FeedbackActionType.SPECIFIC_IMPROVEMENT -> applySpecificImprovement(action)
             }
             
@@ -389,23 +440,36 @@ class RecursiveVerificationSystem(
         metaVerificationRules.addAll(listOf(
             MetaVerificationRule(
                 id = "consistency_check",
-                description = "Verify consistency across verification layers",
+                description = "Report the most and least healthy layers when their health differs by more than 0.3",
                 condition = { analysis -> analysis.layers.map { it.health }.let { healths ->
-                    healths.maxOrNull()!! - healths.minOrNull()!! > 0.3f
+                    healths.isNotEmpty() && healths.maxOrNull()!! - healths.minOrNull()!! > 0.3f
                 }},
-                action = "Investigate inconsistencies between verification layers"
+                action = { analysis ->
+                    val highest = analysis.layers.maxByOrNull { it.health }!!
+                    val lowest = analysis.layers.minByOrNull { it.health }!!
+                    "layers disagree: ${highest.layerName} at ${pct(highest.health)} vs ${lowest.layerName} at ${pct(lowest.health)}"
+                }
             ),
             MetaVerificationRule(
                 id = "confidence_validation",
-                description = "Validate confidence levels in verification results",
+                description = "Report which layers had too little data for a confident verdict",
                 condition = { analysis -> analysis.confidence < 0.5f },
-                action = "Review and improve verification methodology"
+                action = { analysis ->
+                    val weak = analysis.layers.filter { it.confidence < 0.5f }
+                        .joinToString { "${it.layerName} (${pct(it.confidence)})" }
+                    "mean confidence ${pct(analysis.confidence)}; low-confidence layers: $weak"
+                }
             ),
             MetaVerificationRule(
                 id = "bias_detection",
-                description = "Detect and correct verification bias",
-                condition = { analysis -> detectVerificationBias() > 0.4f },
-                action = "Apply bias correction mechanisms"
+                description = "Report signs of verification bias in the recent history",
+                condition = { _ -> detectVerificationBias() > 0.4f },
+                action = { _ ->
+                    val recent = verificationHistory.takeLast(10)
+                    "bias score ${"%.2f".format(java.util.Locale.ROOT, detectVerificationBias())} over ${recent.size} passes " +
+                        "(mean health ${pct(recent.map { it.systemHealth }.average().toFloat())}, " +
+                        "mean ${"%.1f".format(java.util.Locale.ROOT, recent.map { it.feedbackActions.size }.average())} feedback actions)"
+                }
             )
         ))
     }
@@ -418,11 +482,11 @@ class RecursiveVerificationSystem(
         val recommendations = mutableListOf<String>()
         
         if (systemReport.issues.isNotEmpty()) {
-            recommendations.add("Address ${systemReport.issues.size} system-level issues")
+            recommendations.add(recommend("Address ${systemReport.issues.size} system-level issues", FeedbackRemedy.REPAIR_HYPERGRAPH))
         }
         
         if (!ecanReport.isHealthy) {
-            recommendations.add("Optimize ECAN attention allocation system")
+            recommendations.add(recommend("Optimize ECAN attention allocation system", FeedbackRemedy.RUN_ATTENTION_CYCLE))
         }
         
         return recommendations
@@ -435,11 +499,11 @@ class RecursiveVerificationSystem(
         val recommendations = mutableListOf<String>()
         
         if (introspection.processingEfficiency < 0.6f) {
-            recommendations.add("Improve processing efficiency through optimization")
+            recommendations.add(recommend("Improve processing efficiency through optimization", FeedbackRemedy.RUN_EVOLUTION))
         }
         
         if (insights.systemSelfAwareness < 0.5f) {
-            recommendations.add("Enhance meta-cognitive capabilities")
+            recommendations.add(recommend("Enhance meta-cognitive capabilities", FeedbackRemedy.RUN_INTROSPECTION))
         }
         
         return recommendations
@@ -449,11 +513,11 @@ class RecursiveVerificationSystem(
         val recommendations = mutableListOf<String>()
         
         if (stats.convergenceRate < 0.1f) {
-            recommendations.add("Adjust evolutionary parameters for better convergence")
+            recommendations.add(recommend("Run further evolutionary generations to improve convergence", FeedbackRemedy.RUN_EVOLUTION))
         }
         
         if (stats.totalOptimizationsApplied == 0) {
-            recommendations.add("Increase evolutionary optimization frequency")
+            recommendations.add(recommend("Increase evolutionary optimization frequency", FeedbackRemedy.RUN_EVOLUTION))
         }
         
         return recommendations
@@ -466,11 +530,11 @@ class RecursiveVerificationSystem(
         val recommendations = mutableListOf<String>()
         
         if (ruleEffectiveness < 0.7f) {
-            recommendations.add("Update meta-verification rules for better effectiveness")
+            recommendations.add(recommend("Update meta-verification rules for better effectiveness", FeedbackRemedy.NONE))
         }
         
         if (verificationBias > 0.2f) {
-            recommendations.add("Implement bias correction mechanisms")
+            recommendations.add(recommend("Implement bias correction mechanisms", FeedbackRemedy.NONE))
         }
         
         return recommendations
@@ -586,65 +650,122 @@ class RecursiveVerificationSystem(
         return insights
     }
     
-    // Feedback application methods
-    private fun applyEmergencyOptimization(): AppliedFeedback {
-        // Apply emergency optimization
-        val evolutionResult = evolutionaryOptimizer.evolveSystem()
-        return AppliedFeedback(
-            action = "Emergency evolutionary optimization",
-            successful = true,
-            impact = 0.5f,
-            description = "Applied emergency optimization with ${evolutionResult.appliedOptimizations.size} optimizations"
+    private fun recommend(text: String, remedy: FeedbackRemedy): String {
+        recommendationRemedies[text] = remedy
+        return text
+    }
+    
+    /** n / (n + halfAt): 0 with no data, 0.5 at [halfAt] samples, approaching 1 as data accumulates. */
+    private fun sampleConfidence(samples: Int, halfAt: Int): Float =
+        if (samples <= 0) 0.0f else samples.toFloat() / (samples + halfAt)
+    
+    private fun pct(value: Float) = "${(value * 100).toInt()}%"
+    
+    /**
+     * Side-effect-free health probe used to measure feedback impact: the mean of link integrity
+     * (1 - broken links / links), tensor validity (share of atoms whose tensor is valid; 0 for an
+     * empty hypergraph) and attention coherence ([MetaCognitivePathwaySystem.attentionCoherence]).
+     */
+    internal fun measureSystemHealth(): Float {
+        val atoms = hypergraph.getAllAtoms()
+        val links = hypergraph.getStats().linkCount
+        val broken = (hypergraph.findDanglingLinks() + hypergraph.findSelfReferentialLinks()).toSet().size
+        val linkIntegrity = if (links == 0) 1.0f else 1.0f - broken.toFloat() / links
+        val tensorValidity = if (atoms.isEmpty()) 0.0f else atoms.count { it.tensor.isValid() }.toFloat() / atoms.size
+        val coherence = MetaCognitivePathwaySystem.attentionCoherence(atoms.map { it.attentionValue.sti })
+        return (linkIntegrity + tensorValidity + coherence) / 3.0f
+    }
+    
+    /**
+     * Runs [work] between two [measureSystemHealth] readings. Impact is the change in health;
+     * the action is successful when it ran without throwing and health did not fall.
+     */
+    private fun runMeasured(action: String, work: () -> String): AppliedFeedback {
+        val before = measureSystemHealth()
+        val outcome = runCatching(work)
+        val after = measureSystemHealth()
+        val impact = after - before
+        return outcome.fold(
+            onSuccess = { detail ->
+                AppliedFeedback(
+                    action = action,
+                    successful = impact >= 0f,
+                    impact = impact,
+                    description = "$detail; health ${pct(before)} -> ${pct(after)}"
+                )
+            },
+            onFailure = { e ->
+                AppliedFeedback(
+                    action = action,
+                    successful = false,
+                    impact = impact,
+                    description = "Failed with ${e::class.java.simpleName}: ${e.message}"
+                )
+            }
         )
     }
     
-    private fun applyImmediateCorrection(action: FeedbackAction): AppliedFeedback {
-        // Apply immediate correction
-        return AppliedFeedback(
-            action = action.description,
-            successful = true,
-            impact = 0.3f,
-            description = "Applied immediate correction"
-        )
+    /** Replaces non-finite attention and truth values with the defaults, then repairs broken links. */
+    private fun repairHypergraph(): String {
+        var repairedAtoms = 0
+        hypergraph.getAllAtoms().forEach { atom ->
+            val av = atom.attentionValue
+            val tv = atom.truthValue
+            val fixedAv = AttentionValue(
+                sti = if (av.sti.isFinite()) av.sti else AttentionValue.DEFAULT.sti,
+                lti = if (av.lti.isFinite()) av.lti else AttentionValue.DEFAULT.lti
+            )
+            val fixedTv = TruthValue(
+                strength = if (tv.strength.isFinite()) tv.strength else TruthValue.DEFAULT.strength,
+                confidence = if (tv.confidence.isFinite()) tv.confidence else TruthValue.DEFAULT.confidence
+            )
+            if (fixedAv != av || fixedTv != tv) {
+                hypergraph.updateAtom(atom.copy(attentionValue = fixedAv, truthValue = fixedTv))
+                repairedAtoms++
+            }
+        }
+        val dangling = hypergraph.removeDanglingLinks()
+        val selfReferential = hypergraph.repairSelfReferentialLinks()
+        return "Repaired $repairedAtoms atoms with non-finite values, removed $dangling dangling links, " +
+            "repaired $selfReferential self-referential links"
     }
     
-    private fun applyGradualAdjustment(action: FeedbackAction): AppliedFeedback {
-        // Apply gradual adjustment
-        return AppliedFeedback(
-            action = action.description,
-            successful = true,
-            impact = 0.2f,
-            description = "Scheduled gradual adjustment"
-        )
+    private fun runAttentionCycle(): String {
+        val cycle = ecanKernel.runAttentionCycle()
+        return "Ran an ECAN attention cycle: ${cycle.focusAtoms.size} focus atoms, " +
+            "${cycle.spreadingOperations} spreading operations"
     }
     
-    private fun applyMonitoring(action: FeedbackAction): AppliedFeedback {
-        // Apply monitoring
-        return AppliedFeedback(
-            action = action.description,
-            successful = true,
-            impact = 0.1f,
-            description = "Increased monitoring enabled"
-        )
+    private fun runEvolution(): String {
+        val evolution = evolutionaryOptimizer.evolveSystem()
+        return "Ran evolutionary generation ${evolution.generation}: kept ${evolution.appliedOptimizations.size} optimizations" +
+            evolution.appliedOptimizations.joinToString(prefix = if (evolution.appliedOptimizations.isEmpty()) "" else " (", postfix = if (evolution.appliedOptimizations.isEmpty()) "" else ")") { it.type.name }
     }
     
-    private fun applyMaintenance(): AppliedFeedback {
-        // Apply routine maintenance
-        return AppliedFeedback(
-            action = "Routine maintenance",
-            successful = true,
-            impact = 0.05f,
-            description = "Performed routine system maintenance"
-        )
+    private fun runIntrospection(): String {
+        val introspection = metaCognitiveSystem.performIntrospection()
+        return "Ran an introspection: ${introspection.ruleCount} rules, attention coherence ${pct(introspection.attentionCoherence)}"
+    }
+    
+    private fun performMaintenance(): String {
+        val dangling = hypergraph.removeDanglingLinks()
+        hypergraph.compactStorage()
+        return "Removed $dangling dangling links and compacted hypergraph storage"
     }
     
     private fun applySpecificImprovement(action: FeedbackAction): AppliedFeedback {
-        // Apply specific improvement
-        return AppliedFeedback(
+        val work: (() -> String)? = when (action.remedy) {
+            FeedbackRemedy.REPAIR_HYPERGRAPH -> ::repairHypergraph
+            FeedbackRemedy.RUN_ATTENTION_CYCLE -> ::runAttentionCycle
+            FeedbackRemedy.RUN_EVOLUTION -> ::runEvolution
+            FeedbackRemedy.RUN_INTROSPECTION -> ::runIntrospection
+            FeedbackRemedy.NONE -> null
+        }
+        return work?.let { runMeasured(action.description, it) } ?: AppliedFeedback(
             action = action.description,
-            successful = true,
-            impact = 0.15f,
-            description = "Applied specific improvement: ${action.description}"
+            successful = false,
+            impact = 0.0f,
+            description = "No automated remedy for this recommendation; nothing was changed"
         )
     }
     
@@ -656,6 +777,17 @@ class RecursiveVerificationSystem(
             monitored = true
         ))
     }
+    
+    /** Records [health] as the follow-up reading of every loop still awaiting one and stops monitoring it. */
+    private fun observeFeedbackLoops(health: Float) {
+        feedbackLoops.filter { it.monitored }.forEach { loop ->
+            loop.followUpHealth = health
+            loop.monitored = false
+        }
+    }
+    
+    /** Copy of all feedback loops created so far, oldest first. */
+    fun getFeedbackLoops(): List<FeedbackLoop> = feedbackLoops.toList()
     
     /**
      * Get recursive verification statistics
@@ -677,6 +809,13 @@ class RecursiveVerificationSystem(
                 else verificationHistory.map { it.systemHealth }.average().toFloat()
         )
     }
+    
+    private companion object {
+        const val BASIC_LAYER = "Basic System Verification"
+        const val META_LAYER = "Meta-Cognitive Verification"
+        const val EVOLUTIONARY_LAYER = "Evolutionary Verification"
+        const val META_META_LAYER = "Meta-Meta Verification"
+    }
 }
 
 // Data classes for recursive verification
@@ -692,7 +831,7 @@ data class RecursiveVerificationResult(
     val nextLevel: RecursiveVerificationResult? = null
 )
 
-/** Outcome of one verification layer (basic, meta-cognitive, evolutionary or meta-meta): a health score, issues, recommendations and a fixed per-layer confidence. */
+/** Outcome of one verification layer (basic, meta-cognitive, evolutionary or meta-meta): a health score, issues, recommendations and a confidence n / (n + k) in the amount of data the layer saw (atoms checked, introspections, generations or earlier passes); 0 when it saw none or threw. */
 data class VerificationLayer(
     val layerName: String,
     val health: Float,
@@ -711,14 +850,15 @@ data class VerificationAnalysis(
     val confidence: Float
 )
 
-/** A feedback step generated from a [VerificationAnalysis], either one per severity level or one per recommendation. */
+/** A feedback step generated from a [VerificationAnalysis], either one per severity level or one per recommendation; [remedy] is what a [FeedbackActionType.SPECIFIC_IMPROVEMENT] runs. */
 data class FeedbackAction(
     val type: FeedbackActionType,
     val description: String,
-    val priority: Float
+    val priority: Float,
+    val remedy: FeedbackRemedy = FeedbackRemedy.NONE
 )
 
-/** Recorded outcome of a [FeedbackAction]; every action reports success with a fixed [impact] per type, and only emergency optimization does real work (one [EvolutionaryOptimizer.evolveSystem] run). */
+/** Recorded outcome of a [FeedbackAction]: [impact] is the measured change in system health (link integrity, tensor validity and attention coherence) across the action, and [successful] means it ran without throwing and health did not fall. Recommendations with no automated remedy report false with zero impact. */
 data class AppliedFeedback(
     val action: String,
     val successful: Boolean,
@@ -726,20 +866,21 @@ data class AppliedFeedback(
     val description: String
 )
 
-/** Pairs an applied [FeedbackAction] with its result and timestamp; [monitored] is set to true on creation and never cleared. */
+/** Pairs an applied [FeedbackAction] with its result and timestamp; [monitored] stays true until a later verification pass observes the system health after the action, which it stores in [followUpHealth]. */
 data class FeedbackLoop(
     val action: FeedbackAction,
     val result: AppliedFeedback,
     val timestamp: Long,
-    var monitored: Boolean
+    var monitored: Boolean,
+    var followUpHealth: Float? = null
 )
 
-/** A named predicate over a [VerificationAnalysis]; it is evaluated only to score rule effectiveness and its [action] text is never executed. */
+/** A named predicate over a [VerificationAnalysis]; whenever [condition] holds during a pass, [action] runs and its finding is added to that pass's insights. Conditions are also replayed over history to score rule effectiveness. */
 data class MetaVerificationRule(
     val id: String,
     val description: String,
     val condition: (VerificationAnalysis) -> Boolean,
-    val action: String
+    val action: (VerificationAnalysis) -> String
 )
 
 /** Aggregate statistics over the verification history; [verificationSuccessRate] is the share of passes with status [VerificationStatus.COMPLETE]. */
@@ -752,7 +893,7 @@ data class RecursiveVerificationStats(
     val averageSystemHealth: Float
 )
 
-/** Status of a verification pass; [ERROR] is defined but not set by [RecursiveVerificationSystem]. */
+/** Status of a verification pass; [ERROR] is set when a verification layer throws (that pass does not recurse). */
 enum class VerificationStatus {
     COMPLETE, NEEDS_RECURSION, MAX_DEPTH_REACHED, ERROR
 }
@@ -762,7 +903,12 @@ enum class VerificationSeverity {
     NONE, LOW, MEDIUM, HIGH, CRITICAL
 }
 
-/** Kind of [FeedbackAction]; the first five map to severity levels and [SPECIFIC_IMPROVEMENT] is created for each recommendation. */
+/**
+ * Kind of [FeedbackAction]; the first five map to severity levels and [SPECIFIC_IMPROVEMENT] is created for each recommendation.
+ * What each runs: EMERGENCY_OPTIMIZATION repairs the hypergraph and runs one [EvolutionaryOptimizer.evolveSystem] generation;
+ * IMMEDIATE_CORRECTION repairs non-finite atom values and broken links; GRADUAL_ADJUSTMENT runs one ECAN attention cycle;
+ * MONITORING runs an extra introspection; MAINTENANCE removes dangling links and compacts storage; SPECIFIC_IMPROVEMENT runs its [FeedbackRemedy].
+ */
 enum class FeedbackActionType {
     EMERGENCY_OPTIMIZATION,
     IMMEDIATE_CORRECTION,
@@ -770,4 +916,13 @@ enum class FeedbackActionType {
     MONITORING,
     MAINTENANCE,
     SPECIFIC_IMPROVEMENT
+}
+
+/** The real operation a [FeedbackActionType.SPECIFIC_IMPROVEMENT] runs for its recommendation; [NONE] when no automated remedy exists. */
+enum class FeedbackRemedy {
+    REPAIR_HYPERGRAPH,
+    RUN_ATTENTION_CYCLE,
+    RUN_EVOLUTION,
+    RUN_INTROSPECTION,
+    NONE
 }

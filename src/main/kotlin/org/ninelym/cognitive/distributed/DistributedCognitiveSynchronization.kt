@@ -212,9 +212,27 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Receive and merge sync data from a peer
+     * Receive and merge sync data from a peer.
+     *
+     * Every call counts as one received message in [SyncStatistics.messagesReceived] (also when the peer is
+     * unknown and the data is rejected). [SyncStatistics.bytesReceived] grows by [receivedBytes] when the
+     * transport knows how many bytes it read, otherwise by the size of [syncData] in this class's own wire
+     * encoding (the JSON envelope that [postToPeer] sends).
+     *
+     * Atom operations go through [LWWElementSet.mergeEntry]; each incoming write that is concurrent with a
+     * different node's write to the same atom is counted once in [SyncStatistics.conflicts], and in
+     * [SyncStatistics.conflictsResolved] when last-writer-wins picks the same winner on every replica.
+     * Attention values are per-node grow-only counters, which cannot conflict. The returned merged count only
+     * includes operations that changed local state.
      */
-    fun receiveSyncData(peerId: String, syncData: SyncData): MergeResult {
+    fun receiveSyncData(peerId: String, syncData: SyncData, receivedBytes: Long? = null): MergeResult {
+        syncStats.messagesReceived.incrementAndGet()
+        syncStats.bytesReceived.addAndGet(
+            receivedBytes ?: encodeMessage(
+                syncData.sourceNodeId, "SYNC_DATA", syncData.timestamp, syncData.toString()
+            ).size.toLong()
+        )
+
         val peer = connectedPeers[peerId]
             ?: return MergeResult(false, 0, "Unknown peer")
 
@@ -222,8 +240,10 @@ class DistributedCognitiveSynchronization(
 
         // Merge atom operations
         syncData.atomOperations.forEach { entry ->
-            val merged = atomCRDT.merge(entry)
-            if (merged) {
+            val outcome = atomCRDT.mergeEntry(entry)
+            if (outcome.conflict) syncStats.conflicts.incrementAndGet()
+            if (outcome.conflictResolved) syncStats.conflictsResolved.incrementAndGet()
+            if (outcome.changed) {
                 mergedCount++
                 applyAtomOperation(entry)
             }
@@ -231,8 +251,9 @@ class DistributedCognitiveSynchronization(
 
         // Merge attention updates
         syncData.attentionUpdates.forEach { update ->
-            attentionCRDT.merge(update.atomId, update.nodeId, update.value)
-            mergedCount++
+            if (attentionCRDT.merge(update.atomId, update.nodeId, update.value)) {
+                mergedCount++
+            }
         }
 
         // Update vector clock
@@ -249,17 +270,15 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Get delta sync data for a peer (only changes since last sync)
+     * Get delta sync data for a peer: atom adds/removals and attention counters that changed locally (including
+     * changes merged from other peers) after the local CRDT versions last successfully sent to [peerId]
+     * ([PeerConnection.atomVersionSent], [PeerConnection.attentionVersionSent]). Returns null for an unknown peer.
      */
     fun getDeltaSyncData(peerId: String): SyncData? {
         val peer = connectedPeers[peerId] ?: return null
-        val peerClock = peer.vectorClockSnapshot ?: return getFullSyncData()
 
-        // Get atom operations that are newer than peer's clock
-        val atomOps = atomCRDT.getDeltaSince(peerClock)
-
-        // Get attention deltas
-        val attentionDeltas = attentionCRDT.getDeltaSince(peerClock)
+        val atomOps = atomCRDT.getDeltaSince(peer.atomVersionSent)
+        val attentionDeltas = attentionCRDT.getDeltaSince(peer.attentionVersionSent).map { it.toAttentionUpdate() }
 
         return SyncData(
             sourceNodeId = localNodeId,
@@ -272,13 +291,14 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Get full sync data (for initial sync)
+     * Get full sync data (for initial sync): every atom add and removal (tombstone) the set holds, so a peer
+     * also learns about deletions, and every attention counter.
      */
     fun getFullSyncData(): SyncData {
         return SyncData(
             sourceNodeId = localNodeId,
-            atomOperations = atomCRDT.getAllEntries(),
-            attentionUpdates = attentionCRDT.getAllUpdates(),
+            atomOperations = atomCRDT.getDeltaSince(0L),
+            attentionUpdates = attentionCRDT.getAllUpdates().map { it.toAttentionUpdate() },
             vectorClock = vectorClock.copy(),
             timestamp = System.currentTimeMillis(),
             isDelta = false
@@ -318,7 +338,7 @@ class DistributedCognitiveSynchronization(
             isConverged = localClockHash == peerClockHash,
             localClock = vectorClock.copy(),
             peerClock = peerClock.copy(),
-            pendingDeltaCount = atomCRDT.getDeltaSince(peerClock).size,
+            pendingDeltaCount = atomCRDT.getDeltaSince(peer.atomVersionSent).size,
             lastSyncAt = peer.lastSyncAt
         )
     }
@@ -371,9 +391,16 @@ class DistributedCognitiveSynchronization(
             connectedPeers.values
                 .filter { it.status == ConnectionStatus.CONNECTED }
                 .forEach { peer ->
+                    // Versions are captured first, so everything up to them is in the delta
+                    val atomMark = atomCRDT.currentVersion()
+                    val attentionMark = attentionCRDT.currentVersion()
                     val delta = getDeltaSyncData(peer.peerId)
-                    if (delta != null && delta.atomOperations.isNotEmpty()) {
+                    if (delta != null &&
+                        (delta.atomOperations.isNotEmpty() || delta.attentionUpdates.isNotEmpty()) &&
                         sendSyncDataToPeer(peer, delta)
+                    ) {
+                        peer.atomVersionSent = max(peer.atomVersionSent, atomMark)
+                        peer.attentionVersionSent = max(peer.attentionVersionSent, attentionMark)
                     }
                 }
         }
@@ -442,23 +469,27 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Send sync data to peer
+     * Send sync data to peer; true if the peer accepted it.
      */
-    private suspend fun sendSyncDataToPeer(peer: PeerConnection, data: SyncData) {
-        postToPeer(peer, "SYNC_DATA", System.currentTimeMillis(), data.toString())
+    private suspend fun sendSyncDataToPeer(peer: PeerConnection, data: SyncData): Boolean {
+        return postToPeer(peer, "SYNC_DATA", System.currentTimeMillis(), data.toString())
     }
 
     private val http by lazy { okhttp3.OkHttpClient() }
 
-    private suspend fun postToPeer(peer: PeerConnection, type: String, timestamp: Long, payload: String) =
+    /** JSON envelope used on the wire for every sync message. */
+    private fun encodeMessage(from: String, type: String, timestamp: Long, payload: String): ByteArray =
+        kotlinx.serialization.json.buildJsonObject {
+            put("from", kotlinx.serialization.json.JsonPrimitive(from))
+            put("type", kotlinx.serialization.json.JsonPrimitive(type))
+            put("timestamp", kotlinx.serialization.json.JsonPrimitive(timestamp))
+            put("payload", kotlinx.serialization.json.JsonPrimitive(payload))
+        }.toString().toByteArray()
+
+    private suspend fun postToPeer(peer: PeerConnection, type: String, timestamp: Long, payload: String): Boolean =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val base = if ("://" in peer.endpoint) peer.endpoint else "http://${peer.endpoint}"
-            val body = kotlinx.serialization.json.buildJsonObject {
-                put("from", kotlinx.serialization.json.JsonPrimitive(localNodeId))
-                put("type", kotlinx.serialization.json.JsonPrimitive(type))
-                put("timestamp", kotlinx.serialization.json.JsonPrimitive(timestamp))
-                put("payload", kotlinx.serialization.json.JsonPrimitive(payload))
-            }.toString().toByteArray()
+            val body = encodeMessage(localNodeId, type, timestamp, payload)
             val request = okhttp3.Request.Builder().url("${base.trimEnd('/')}/sync")
                 .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
                 .build()
@@ -467,21 +498,17 @@ class DistributedCognitiveSynchronization(
                     if (response.isSuccessful) {
                         syncStats.messagesSent.incrementAndGet()
                         syncStats.bytesSent.addAndGet(body.size.toLong())
+                        true
                     } else {
                         peer.status = ConnectionStatus.ERROR
+                        false
                     }
                 }
             } catch (e: java.io.IOException) {
                 peer.status = ConnectionStatus.ERROR
+                false
             }
         }
-
-    /**
-     * Estimate size of sync data in bytes
-     */
-    private fun estimateSyncDataSize(data: SyncData): Long {
-        return (data.atomOperations.size * 512 + data.attentionUpdates.size * 64).toLong()
-    }
 }
 
 // ==================== CRDT Implementations ====================
@@ -491,18 +518,27 @@ class DistributedCognitiveSynchronization(
  *
  * Provides add/remove semantics with timestamp-based conflict resolution.
  * Concurrent adds and removes are resolved by timestamp - later wins.
+ *
+ * Every write that changes the set (add or removal) is stamped with a local, monotonically increasing
+ * version, which [getDeltaSince] uses to return the changes after a given point.
  */
 class LWWElementSet<T : CRDTEntry> {
-    private val addSet = ConcurrentHashMap<String, Pair<T, Long>>()
-    private val removeSet = ConcurrentHashMap<String, Long>()
+    private class Versioned<T>(val entry: T, val timestamp: Long, val version: Long)
+
+    private val addSet = ConcurrentHashMap<String, Versioned<T>>()
+    private val removeSet = ConcurrentHashMap<String, Versioned<T>>()
+    private val versionCounter = AtomicLong(0)
+    // (id, node, timestamp) of incoming writes already counted as conflicts, so re-delivery is not recounted
+    private val countedConflicts = ConcurrentHashMap.newKeySet<Triple<String, String, Long>>()
 
     /**
      * Adds [entry] if no entry with its id exists or the stored one has an older [timestamp]; returns true if the set changed.
      */
+    @Synchronized
     fun add(entry: T, timestamp: Long): Boolean {
         val existing = addSet[entry.id]
-        if (existing == null || existing.second < timestamp) {
-            addSet[entry.id] = Pair(entry, timestamp)
+        if (existing == null || existing.timestamp < timestamp) {
+            addSet[entry.id] = Versioned(entry, timestamp, versionCounter.incrementAndGet())
             return true
         }
         return false
@@ -510,28 +546,47 @@ class LWWElementSet<T : CRDTEntry> {
 
     /**
      * Marks [entry] as removed at [timestamp] if it was added earlier than [timestamp] and no later removal exists; returns true if the remove set changed.
+     * The removal entry itself is kept (as a tombstone) so it can be sent to peers by [getDeltaSince].
      */
+    @Synchronized
     fun remove(entry: T, timestamp: Long): Boolean {
-        val addTimestamp = addSet[entry.id]?.second ?: return false
+        val addTimestamp = addSet[entry.id]?.timestamp ?: return false
         val existingRemove = removeSet[entry.id]
 
-        if (timestamp > addTimestamp && (existingRemove == null || existingRemove < timestamp)) {
-            removeSet[entry.id] = timestamp
+        if (timestamp > addTimestamp && (existingRemove == null || existingRemove.timestamp < timestamp)) {
+            removeSet[entry.id] = Versioned(entry, timestamp, versionCounter.incrementAndGet())
             return true
         }
         return false
     }
 
     /**
-     * Applies a remote entry: an [AtomCRDTEntry] with [CRDTOperation.REMOVE] goes to [remove], anything else to [add], using the entry's own timestamp.
+     * Applies a remote entry: an entry whose [CRDTEntry.isRemoval] is true goes to [remove], anything else to [add], using the entry's own timestamp.
      */
-    fun merge(entry: T): Boolean {
-        return when {
-            entry is AtomCRDTEntry && entry.operation == CRDTOperation.REMOVE -> {
-                remove(entry, entry.timestamp)
-            }
-            else -> add(entry, entry.timestamp)
-        }
+    fun merge(entry: T): Boolean = mergeEntry(entry).changed
+
+    /**
+     * Like [merge], but also reports whether the incoming write conflicted with the local state.
+     *
+     * A conflict is an incoming write from a different node than the latest local write to the same id, where
+     * the two writes are concurrent: neither vector clock happens before the other, or (when either entry has
+     * no [CRDTEntry.causalClock]) there is no causal information to order them. A given incoming write is
+     * reported as a conflict only the first time it is merged. The conflict counts as resolved when the
+     * last-writer-wins rule picks the same winner on every replica, which holds unless both writes are adds
+     * with the same timestamp (each replica then keeps the add it saw first).
+     */
+    @Synchronized
+    fun mergeEntry(entry: T): LWWMergeOutcome {
+        val latest = latestWrite(entry.id)
+        val isConflict = latest != null &&
+            latest.entry.nodeId != entry.nodeId &&
+            areConcurrent(latest.entry, entry) &&
+            countedConflicts.add(Triple(entry.id, entry.nodeId, entry.timestamp))
+        val resolved = isConflict &&
+            (latest!!.timestamp != entry.timestamp || latest.entry.isRemoval || entry.isRemoval)
+
+        val changed = if (entry.isRemoval) remove(entry, entry.timestamp) else add(entry, entry.timestamp)
+        return LWWMergeOutcome(changed = changed, conflict = isConflict, conflictResolved = resolved)
     }
 
     /**
@@ -539,10 +594,10 @@ class LWWElementSet<T : CRDTEntry> {
      */
     fun lookup(id: String): T? {
         val addEntry = addSet[id] ?: return null
-        val removeTimestamp = removeSet[id]
+        val removeTimestamp = removeSet[id]?.timestamp
 
-        return if (removeTimestamp == null || addEntry.second > removeTimestamp) {
-            addEntry.first
+        return if (removeTimestamp == null || addEntry.timestamp > removeTimestamp) {
+            addEntry.entry
         } else {
             null
         }
@@ -551,64 +606,106 @@ class LWWElementSet<T : CRDTEntry> {
     /** Returns every entry whose add timestamp is later than its removal timestamp, if any. */
     fun getAllEntries(): List<T> {
         return addSet.values
-            .filter { (entry, addTs) ->
-                val removeTs = removeSet[entry.id]
-                removeTs == null || addTs > removeTs
+            .filter { versioned ->
+                val removeTs = removeSet[versioned.entry.id]?.timestamp
+                removeTs == null || versioned.timestamp > removeTs
             }
-            .map { it.first }
+            .map { it.entry }
     }
 
     /**
-     * Returns added entries that are [AtomCRDTEntry] instances for which `clock.happensBefore(entry.vectorClock)` is false.
+     * Returns the writes that changed this set after local version [sinceVersion], in the order they were applied:
+     * the stored add entry for each id added or re-added, and the removal entry for each id removed.
      *
-     * Removed entries are not filtered out, and entries of other types are never returned.
+     * Removals are included because a peer can only learn about a deletion from its tombstone; an id that was
+     * added and then removed after [sinceVersion] yields both its add and its removal, so a peer applying them in
+     * order ends with the id removed. Works for any [CRDTEntry] type. `getDeltaSince(0)` returns the whole state.
      */
-    fun getDeltaSince(clock: VectorClock): List<T> {
-        return addSet.values
-            .filter { (entry, _) ->
-                entry is AtomCRDTEntry && !clock.happensBefore(entry.vectorClock)
-            }
-            .map { it.first }
+    fun getDeltaSince(sinceVersion: Long): List<T> {
+        return (addSet.values + removeSet.values)
+            .filter { it.version > sinceVersion }
+            .sortedBy { it.version }
+            .map { it.entry }
     }
+
+    /** Version of the most recent write that changed this set (0 if none). */
+    fun currentVersion(): Long = versionCounter.get()
 
     /** Number of entries currently visible via [getAllEntries]. */
     fun size(): Int = getAllEntries().size
+
+    private fun latestWrite(id: String): Versioned<T>? {
+        val added = addSet[id]
+        val removed = removeSet[id]
+        return when {
+            added == null -> removed
+            removed == null -> added
+            removed.timestamp >= added.timestamp -> removed
+            else -> added
+        }
+    }
+
+    private fun areConcurrent(a: CRDTEntry, b: CRDTEntry): Boolean {
+        val clockA = a.causalClock ?: return true
+        val clockB = b.causalClock ?: return true
+        return !clockA.happensBefore(clockB) && !clockB.happensBefore(clockA)
+    }
 }
+
+/** Result of [LWWElementSet.mergeEntry]. */
+data class LWWMergeOutcome(
+    /** True if the set changed. */
+    val changed: Boolean,
+    /** True if the incoming write was a newly seen concurrent write from another node. */
+    val conflict: Boolean,
+    /** True if [conflict] and last-writer-wins resolves it the same way on every replica. */
+    val conflictResolved: Boolean
+)
 
 /**
  * G-Counter Map CRDT
  *
  * A grow-only counter per key, with per-node increments.
  * Supports positive increments only - values can only increase.
+ *
+ * Every change to a (key, node) counter, whether from a local [increment] or a [merge] that raised it, is
+ * stamped with a local, monotonically increasing version used by [getDeltaSince].
  */
 class GCounterMap<K> {
     // Map of key -> (nodeId -> value)
     private val counters = ConcurrentHashMap<K, ConcurrentHashMap<String, Float>>()
-    private val timestamps = ConcurrentHashMap<K, ConcurrentHashMap<String, Long>>()
+    // Map of key -> (nodeId -> local version of the last change)
+    private val versions = ConcurrentHashMap<K, ConcurrentHashMap<String, Long>>()
+    private val versionCounter = AtomicLong(0)
 
     /**
-     * Adds [delta] to the counter for [key] on [nodeId] and records the current time for that pair.
+     * Adds [delta] to the counter for [key] on [nodeId] and stamps that pair with a new local version.
      *
      * @throws IllegalArgumentException if [delta] is not positive.
      */
+    @Synchronized
     fun increment(key: K, nodeId: String, delta: Float) {
         require(delta > 0) { "G-Counter only supports positive increments" }
 
         val nodeCounters = counters.getOrPut(key) { ConcurrentHashMap() }
         nodeCounters.merge(nodeId, delta) { old, new -> old + new }
-
-        val nodeTimestamps = timestamps.getOrPut(key) { ConcurrentHashMap() }
-        nodeTimestamps[nodeId] = System.currentTimeMillis()
+        versions.getOrPut(key) { ConcurrentHashMap() }[nodeId] = versionCounter.incrementAndGet()
     }
 
     /**
      * Merges a remote per-node value for [key], keeping the larger of the local and remote values.
      *
-     * Does not update the timestamps used by [getDeltaSince].
+     * Returns true (and stamps a new local version, so the change appears in [getDeltaSince]) only if the
+     * remote value was larger than the local one.
      */
-    fun merge(key: K, nodeId: String, value: Float) {
+    @Synchronized
+    fun merge(key: K, nodeId: String, value: Float): Boolean {
         val nodeCounters = counters.getOrPut(key) { ConcurrentHashMap() }
-        nodeCounters.merge(nodeId, value) { old, new -> max(old, new) }
+        val current = nodeCounters[nodeId]
+        if (current != null && current >= value) return false
+        nodeCounters[nodeId] = value
+        versions.getOrPut(key) { ConcurrentHashMap() }[nodeId] = versionCounter.incrementAndGet()
+        return true
     }
 
     /** Sum of all per-node counters for [key], or 0 if the key is unknown. */
@@ -616,45 +713,47 @@ class GCounterMap<K> {
         return counters[key]?.values?.sum() ?: 0f
     }
 
-    /**
-     * Returns one [AttentionUpdate] per (key, node) counter.
-     *
-     * Keys are cast to [String], so this fails at runtime for non-String keys.
-     */
-    fun getAllUpdates(): List<AttentionUpdate> {
-        val updates = mutableListOf<AttentionUpdate>()
+    /** Returns one [CounterUpdate] per (key, node) counter, keeping the key's own type. */
+    fun getAllUpdates(): List<CounterUpdate<K>> {
+        val updates = mutableListOf<CounterUpdate<K>>()
         counters.forEach { (key, nodeCounters) ->
             nodeCounters.forEach { (nodeId, value) ->
-                @Suppress("UNCHECKED_CAST")
-                updates.add(AttentionUpdate(key as String, nodeId, value))
+                updates.add(CounterUpdate(key, nodeId, value))
             }
         }
         return updates
     }
 
     /**
-     * Returns (key, node) counters whose recorded increment time is greater than [clock]'s time for that node.
-     *
-     * The recorded time is wall-clock milliseconds while [clock] holds logical counts, so in practice every
-     * locally incremented counter is returned; counters only ever set through [merge] have no recorded time and are never returned.
+     * Returns the (key, node) counters changed after local version [sinceVersion], by local increments or by
+     * merges that raised them. `getDeltaSince(0)` returns every counter.
      */
-    fun getDeltaSince(clock: VectorClock): List<AttentionUpdate> {
-        val updates = mutableListOf<AttentionUpdate>()
+    fun getDeltaSince(sinceVersion: Long): List<CounterUpdate<K>> {
+        val updates = mutableListOf<CounterUpdate<K>>()
         counters.forEach { (key, nodeCounters) ->
             nodeCounters.forEach { (nodeId, value) ->
-                val ts = timestamps[key]?.get(nodeId) ?: 0L
-                if (ts > clock.getTime(nodeId)) {
-                    @Suppress("UNCHECKED_CAST")
-                    updates.add(AttentionUpdate(key as String, nodeId, value))
+                val version = versions[key]?.get(nodeId) ?: 0L
+                if (version > sinceVersion) {
+                    updates.add(CounterUpdate(key, nodeId, value))
                 }
             }
         }
         return updates
     }
 
+    /** Version of the most recent counter change (0 if none). */
+    fun currentVersion(): Long = versionCounter.get()
+
     /** Number of distinct keys tracked. */
     fun size(): Int = counters.size
 }
+
+/** One node's value of a [GCounterMap] counter. */
+data class CounterUpdate<K>(
+    val key: K,
+    val nodeId: String,
+    val value: Float
+)
 
 /**
  * Vector Clock for causality tracking
@@ -743,6 +842,10 @@ interface CRDTEntry {
     val timestamp: Long
     /** Id of the node that produced the entry. */
     val nodeId: String
+    /** True if this entry records a removal; [LWWElementSet.merge] then applies it as a remove. */
+    val isRemoval: Boolean get() = false
+    /** Vector clock of the write, if the entry carries one; used to tell concurrent writes from ordered ones. */
+    val causalClock: VectorClock? get() = null
 }
 
 /**
@@ -757,6 +860,8 @@ data class AtomCRDTEntry(
     val operation: CRDTOperation
 ) : CRDTEntry {
     override val id: String get() = atomId
+    override val isRemoval: Boolean get() = operation == CRDTOperation.REMOVE
+    override val causalClock: VectorClock? get() = vectorClock
 }
 
 /**
@@ -777,6 +882,8 @@ data class AttentionUpdate(
     val value: Float
 )
 
+private fun CounterUpdate<String>.toAttentionUpdate() = AttentionUpdate(key, nodeId, value)
+
 /**
  * Peer connection
  */
@@ -786,7 +893,11 @@ data class PeerConnection(
     val connectedAt: Long,
     var lastSyncAt: Long,
     var status: ConnectionStatus,
-    var vectorClockSnapshot: VectorClock? = null
+    var vectorClockSnapshot: VectorClock? = null,
+    /** Highest local [LWWElementSet] version successfully sent to this peer in a delta. */
+    var atomVersionSent: Long = 0L,
+    /** Highest local [GCounterMap] version successfully sent to this peer in a delta. */
+    var attentionVersionSent: Long = 0L
 )
 
 /**
@@ -905,21 +1016,21 @@ data class ConvergenceStatus(
 class SyncStatistics {
     /** Local atom add/remove and attention updates performed on this node. */
     val localOperations = AtomicLong(0)
-    /** Operations reported as merged from peers in `receiveSyncData`. */
+    /** Operations from peers that changed local state in `receiveSyncData`. */
     val remoteOperations = AtomicLong(0)
     /** Number of `receiveSyncData` calls that found a known peer. */
     val syncCycles = AtomicLong(0)
     /** Sync messages posted to peers that got a successful HTTP response. */
     val messagesSent = AtomicLong(0)
-    /** Received-message counter; nothing in this codebase increments it, so it stays 0. */
+    /** Sync messages handed to `receiveSyncData`, including ones from unknown peers that were rejected. */
     val messagesReceived = AtomicLong(0)
     /** Total request body bytes of successfully posted sync messages. */
     val bytesSent = AtomicLong(0)
-    /** Received-bytes counter; nothing in this codebase increments it, so it stays 0. */
+    /** Bytes of received sync messages: the transport-reported size, or the size in this module's wire encoding. */
     val bytesReceived = AtomicLong(0)
-    /** Conflict counter; nothing in this codebase increments it, so it stays 0. */
+    /** Incoming atom writes that were concurrent with a different node's write to the same atom (each counted once). */
     val conflicts = AtomicLong(0)
-    /** Resolved-conflict counter; nothing in this codebase increments it, so it stays 0. */
+    /** Conflicts for which last-writer-wins picks the same winner on every replica (all but equal-timestamp add/add ties). */
     val conflictsResolved = AtomicLong(0)
 
     /**

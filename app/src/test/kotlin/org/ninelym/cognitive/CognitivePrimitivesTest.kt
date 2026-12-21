@@ -161,4 +161,28 @@ class CognitivePrimitivesTest {
         val av = AttentionValue(0.3f, 0.7f)
         assertEquals("Total importance should be sum", 1.0f, av.totalImportance(), 0.01f)
     }
+
+    @Test
+    fun testGenerateSchemeExpressionRendersActiveAtoms() {
+        val engine = CognitiveEngine()
+        engine.addAtom("c1", AtomType.CONCEPT, "dormant", 0.5f, 0.5f, 0.0f, 0.0f)
+        engine.addAtom("c2", AtomType.CONCEPT, "focus", 0.5f, 0.5f, 0.8f, 0.2f)
+        engine.addAtom("p1", AtomType.PREDICATE, "likes", 0.5f, 0.5f, 0.5f, 0.1f)
+
+        val expression = engine.generateSchemeExpression()
+
+        // The active atoms themselves appear, each once; the inactive first CONCEPT does not
+        assertTrue("Active concept should be rendered: $expression", expression.contains("focus"))
+        assertTrue("Active predicate should be rendered: $expression", expression.contains("(likes)"))
+        assertFalse("Inactive atom should not be rendered: $expression", expression.contains("dormant"))
+        assertEquals(1, Regex("focus").findAll(expression).count())
+    }
+
+    @Test
+    fun testGenerateSchemeExpressionEmptyWhenNothingActive() {
+        val engine = CognitiveEngine()
+        engine.addAtom("c1", AtomType.CONCEPT, "dormant", 0.5f, 0.5f, 0.0f, 0.1f)
+
+        assertEquals("()", engine.generateSchemeExpression())
+    }
 }
