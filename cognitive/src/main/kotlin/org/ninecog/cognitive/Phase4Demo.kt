@@ -27,7 +27,7 @@ class Phase4Demo {
     private lateinit var webAgentBinding: WebAgentBinding
     private lateinit var verificationSystem: IntegrationVerificationSystem
     
-    /** Initialises the mesh API (port 8080) and embodiment bindings, runs the API, binding, verification and 5-second monitoring sections, then prints a closing summary. */
+    /** Initialises the mesh API (its HTTP/WebSocket server on a free loopback port) and embodiment bindings, runs the API, binding, verification and 5-second monitoring sections, stops the server, then prints a closing summary. */
     suspend fun runDemo() {
         println("🌐 Phase 4 Demo: Distributed Cognitive Mesh API & Embodiment Layer")
         println("=" * 70)
@@ -48,11 +48,13 @@ class Phase4Demo {
         // Show real-time mesh monitoring
         demonstrateRealTimeMonitoring()
         
+        val servedPort = meshAPI.boundPort
+        meshAPI.stop()
         println()
         println("✅ Phase 4 Demo Complete!")
         println("   🌐 Distributed Cognitive Mesh operational")
         println("   🤖 Multi-platform embodiment bindings ready")
-        println("   ⚡ Real-time API & WebSocket integration verified")
+        println("   ⚡ REST/WebSocket server was served on port $servedPort (now stopped)")
         println("   🔍 Comprehensive testing and monitoring active")
     }
     
@@ -65,8 +67,7 @@ class Phase4Demo {
         
         // Initialize mesh API
         println("  📡 Starting Cognitive Mesh API...")
-        meshAPI = CognitiveMeshAPI(cognitiveEngine, port = 8080)
-        meshAPI.start()
+        meshAPI = CognitiveMeshAPI(cognitiveEngine, port = 0)
         
         // Initialize embodiment bindings
         println("  🎮 Setting up Unity3D binding...")
@@ -77,6 +78,9 @@ class Phase4Demo {
         
         println("  🌐 Setting up Web Agent binding...")
         webAgentBinding = WebAgentBinding(meshAPI)
+        
+        // Serve the API and the web/Unity routes on a free loopback port
+        meshAPI.start(webBinding = webAgentBinding, unityBinding = unity3DBinding)
         
         // Initialize verification system
         println("  🔍 Setting up Integration Verification...")

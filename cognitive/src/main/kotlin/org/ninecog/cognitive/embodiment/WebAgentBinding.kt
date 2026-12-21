@@ -3,14 +3,30 @@ package org.ninecog.cognitive.embodiment
 import org.ninecog.cognitive.CognitiveTensor
 import org.ninecog.cognitive.api.AgentType
 import org.ninecog.cognitive.api.CognitiveMeshAPI
+import kotlinx.serialization.Serializable
 
 /**
  * Web Agent Embodiment Binding
- * 
+ *
  * Provides integration layer between cognitive mesh and web-based agents.
  * Supports DOM manipulation, user interactions, data persistence, and web APIs.
+ *
+ * The JavaScript SDK returned by [connectWebClient] talks to the mesh server at [meshServerUrl]:
+ * it posts to `/web/<agentId>/dom`, `/behavior` and `/media`, reads `/web/<agentId>/recommendations`
+ * and listens on the WebSocket `/ws/agents/<agentId>`. Those routes are served by
+ * [org.ninecog.cognitive.api.CognitiveMeshServer] when the mesh is started with this binding
+ * (`meshAPI.start(webBinding = binding)`); a page on another origin must be listed in the server's
+ * CORS origins.
  */
-class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
+class WebAgentBinding(
+    private val meshAPI: CognitiveMeshAPI,
+    /**
+     * Base URL of the mesh server as seen from the browser, used by the generated SDK. When null,
+     * `http://localhost:<port>` with the port the mesh API is serving on ([CognitiveMeshAPI.boundPort])
+     * at connection time, or 8080 when it is not started.
+     */
+    private val meshServerUrl: String? = null
+) {
     
     private val webAgents = java.util.concurrent.ConcurrentHashMap<String, WebAgent>()
     private val activity = BindingActivityTracker("WebAgent")
@@ -246,22 +262,24 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
      * Generate JavaScript SDK for web integration
      */
     private fun generateJavaScriptSDK(agentId: String): String {
+        val base = (meshServerUrl ?: "http://localhost:${meshAPI.boundPort ?: 8080}").trimEnd('/')
         return """
         class CognitiveMeshWebSDK {
-            constructor(agentId, apiEndpoint = 'ws://localhost:8080') {
-                this.agentId = '$agentId';
-                this.apiEndpoint = apiEndpoint;
+            constructor(agentId, serverUrl = '$base') {
+                this.agentId = agentId;
+                this.serverUrl = serverUrl.replace(/\/+$/, '');
+                this.wsUrl = this.serverUrl.replace(/^http/, 'ws');
                 this.ws = null;
-                this.eventListeners = new Map();
+                this.actionListeners = [];
                 this.init();
             }
             
             init() {
-                // Initialize WebSocket connection
-                this.ws = new WebSocket(`${'$'}{this.apiEndpoint}/ws/agents/${'$'}{this.agentId}`);
+                // Mesh server WebSocket: agent snapshots and requested actions
+                this.ws = new WebSocket(`${'$'}{this.wsUrl}/ws/agents/${'$'}{this.agentId}`);
                 
                 this.ws.onopen = () => {
-                    console.log('🌐 Connected to Cognitive Mesh');
+                    console.log('Connected to Cognitive Mesh');
                 };
                 
                 this.ws.onmessage = (event) => {
@@ -287,31 +305,30 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
                 });
             }
             
+            post(path, body) {
+                return fetch(`${'$'}{this.serverUrl}${'$'}{path}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                }).then(r => r.json());
+            }
+            
             sendDOMInteraction(type, element) {
                 const interaction = {
                     type: type,
                     elementId: element.id || this.generateElementId(element),
                     elementData: {
                         tagName: element.tagName,
-                        className: element.className,
+                        className: typeof element.className === 'string' ? element.className : '',
                         innerText: element.innerText?.substring(0, 100)
                     },
                     timestamp: Date.now()
                 };
-                
-                fetch('/web/$agentId/dom', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(interaction)
-                });
+                return this.post(`/web/${'$'}{this.agentId}/dom`, interaction);
             }
             
             sendUserBehavior(behaviorData) {
-                return fetch('/web/$agentId/behavior', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(behaviorData)
-                });
+                return this.post(`/web/${'$'}{this.agentId}/behavior`, behaviorData);
             }
             
             captureMedia(type = 'camera') {
@@ -320,9 +337,13 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
                     audio: type === 'microphone'
                 }).then(stream => {
                     // Send media metadata to cognitive mesh
+                    const video = stream.getVideoTracks()[0]?.getSettings() || {};
+                    const audio = stream.getAudioTracks()[0]?.getSettings() || {};
                     this.sendMediaCapture(type, {
                         hasVideo: stream.getVideoTracks().length > 0,
                         hasAudio: stream.getAudioTracks().length > 0,
+                        width: video.width, height: video.height, frameRate: video.frameRate,
+                        sampleRate: audio.sampleRate, channelCount: audio.channelCount,
                         timestamp: Date.now()
                     });
                     return stream;
@@ -330,21 +351,23 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
             }
             
             sendMediaCapture(type, data) {
-                fetch('/web/$agentId/media', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mediaType: type, data: data })
-                });
+                return this.post(`/web/${'$'}{this.agentId}/media`, { mediaType: type, data: data });
             }
             
             getRecommendations() {
-                return fetch('/web/$agentId/recommendations')
+                return fetch(`${'$'}{this.serverUrl}/web/${'$'}{this.agentId}/recommendations`)
                     .then(r => r.json());
             }
             
+            onAction(listener) {
+                this.actionListeners.push(listener);
+            }
+            
             handleMeshUpdate(data) {
-                // Handle real-time updates from cognitive mesh
-                if (data.cognitiveState) {
+                // Agent snapshots carry cognitiveState; requested actions have type 'action'
+                if (data.type === 'action') {
+                    this.actionListeners.forEach(listener => listener(data));
+                } else if (data.cognitiveState) {
                     this.updateUI(data.cognitiveState);
                 }
             }
@@ -536,9 +559,9 @@ class WebAgentBinding(private val meshAPI: CognitiveMeshAPI) {
  */
 
 /**
- * Result of [WebAgentBinding.connectWebClient]. [jsSDK] is browser code that posts to
- * `/web/<agentId>/...` paths and opens a WebSocket; nothing in this code serves those, so the
- * page embedding it needs its own server to relay the calls to the binding.
+ * Result of [WebAgentBinding.connectWebClient]. [jsSDK] is browser code that posts to the mesh
+ * server's `/web/<agentId>/...` routes and listens on its `/ws/agents/<agentId>` WebSocket (see
+ * [WebAgentBinding]); `onAction(listener)` receives the actions requested for the agent.
  */
 data class WebConnection(
     val agentId: String,
@@ -627,6 +650,7 @@ enum class WebMediaType(val trackField: String, val expectedFields: List<String>
 /**
  * Session analytics reported by a web client to [WebAgentBinding.processUserBehavior].
  */
+@Serializable
 data class UserBehaviorData(
     val actions: List<String>,
     val sessionDuration: Long,
@@ -640,6 +664,7 @@ data class UserBehaviorData(
  * A mesh action mapped to a target element and method name by
  * [WebAgentBinding.getWebActionRecommendations]; [data] is the mesh action's parameter map.
  */
+@Serializable
 data class WebActionRecommendation(
     val actionType: WebActionType,
     val element: String,
@@ -664,6 +689,7 @@ data class WebActionRecommendation(
  * of the submitted `fields` is empty, and `HighlightElement` from the third interaction on; then
  * up to three of the mesh's own recommendations.
  */
+@Serializable
 data class DOMInteractionResponse(
     val success: Boolean,
     val message: String,
@@ -687,6 +713,7 @@ data class DOMInteractionResponse(
  * `ImproveScannability` (over 120 s per page), `SurfaceContentHigher` (more than half the actions
  * are scrolls) and `SmartPreloading` (more than five page views).
  */
+@Serializable
 data class UserBehaviorResponse(
     val processed: Boolean,
     val behaviorAnalysis: org.ninecog.cognitive.api.CognitiveProcessingResponse?,
@@ -708,6 +735,7 @@ data class UserBehaviorResponse(
  * `IncreaseFrameRate` under 15 fps, `IncreaseSampleRate` under 16 kHz or `SpeechRecognitionReady`,
  * and `ReportMediaSettings` naming any expected fields that are missing.
  */
+@Serializable
 data class MediaCaptureResponse(
     val processed: Boolean,
     val mediaType: WebMediaType,
