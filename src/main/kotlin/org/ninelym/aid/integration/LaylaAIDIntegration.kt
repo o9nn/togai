@@ -78,6 +78,8 @@ class LaylaAIDIntegration private constructor(
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val serviceAdapters = ConcurrentHashMap<String, ServiceAdapter<*>>()
     private val endpointMappings = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var legacyRoutes: LaylaLegacyRoutes? = null
 
     companion object {
         @Volatile
@@ -186,19 +188,13 @@ class LaylaAIDIntegration private constructor(
             object : BasePersonaDriver(persona) {}
         }
 
-        // Register drivers with the bus
-        personaBus.registerDriver(laylaDriver)
-        personaBus.registerDriver(ariaDriver)
-        personaBus.registerDriver(marcusDriver)
-        personaBus.registerDriver(togaDriver)
-
-        // Initialize all drivers
+        // Register drivers with the bus (registration initializes each driver)
         listOf(laylaDriver, ariaDriver, marcusDriver, togaDriver).forEach { driver ->
-            driver.initialize()
+            personaBus.registerDriver(driver)
         }
 
-        // Activate default persona
-        personaBus.activateDriver(config.defaultPersona)
+        // Activate default persona (by id, then by name)
+        fw.switchPersona(config.defaultPersona)
     }
 
     /**
@@ -216,7 +212,7 @@ class LaylaAIDIntegration private constructor(
             Triple("chat", setOf(ServiceCapability.TEXT_INPUT, ServiceCapability.TEXT_OUTPUT), "Chat conversation handling"),
             Triple("text_processing", setOf(ServiceCapability.TRANSFORMATION, ServiceCapability.ANALYSIS), "Text manipulation and analysis"),
             Triple("file_access", setOf(ServiceCapability.PERSISTENCE, ServiceCapability.CACHING), "File system access"),
-            Triple("notification", setOf(ServiceCapability.NOTIFICATION), "Push notifications"),
+            Triple("notification", setOf(ServiceCapability.NOTIFICATIONS), "Push notifications"),
             Triple("voice_input", setOf(ServiceCapability.VOICE_INPUT), "Voice recognition"),
             Triple("voice_output", setOf(ServiceCapability.VOICE_OUTPUT), "Speech synthesis"),
             Triple("stable_diffusion", setOf(ServiceCapability.IMAGE_OUTPUT, ServiceCapability.GENERATION), "Image generation"),
@@ -226,9 +222,12 @@ class LaylaAIDIntegration private constructor(
             Triple("analytics", setOf(ServiceCapability.ANALYTICS, ServiceCapability.HEALTH_CHECK), "Usage analytics")
         )
 
+        val routes = LaylaLegacyRoutes(assistant)
+        legacyRoutes = routes
+
         // Create proxy endpoints for each legacy service
         for ((name, capabilities, description) in serviceEndpointMap) {
-            val proxyEndpoint = createLegacyProxyEndpoint(name, description, capabilities)
+            val proxyEndpoint = createLegacyProxyEndpoint(name, description, capabilities, routes)
             hub.registerEndpoint(
                 name = "layla_$name",
                 description = "Layla legacy service: $description",
@@ -240,32 +239,38 @@ class LaylaAIDIntegration private constructor(
     }
 
     /**
-     * Create a proxy endpoint that bridges to legacy Layla services
+     * Create a proxy endpoint that bridges to legacy Layla services.
+     * Requests are dispatched through the LaylaLegacyRoutes table to the live service;
+     * the request's action selects the route and its parameters are coerced per route.
      */
     private fun createLegacyProxyEndpoint(
         serviceName: String,
         description: String,
-        capabilities: Set<ServiceCapability>
+        capabilities: Set<ServiceCapability>,
+        routes: LaylaLegacyRoutes
     ): EndpointHandler {
         return object : BaseEndpointAdapter(
             endpointName = "layla_$serviceName",
             endpointDescription = description,
             endpointCapabilities = capabilities
         ) {
-            override suspend fun doInitialize(): AIDResult<Unit> {
-                return AIDResult.Success(Unit)
-            }
+            override suspend fun doInitialize(): AIDResult<Unit> =
+                if (routes.actions(serviceName).isNotEmpty()) AIDResult.Success(Unit)
+                else AIDResult.Error(
+                    AIDErrorCode.DRIVER_INITIALIZATION_FAILED,
+                    "No legacy routes defined for layla_$serviceName"
+                )
 
-            override suspend fun doHandle(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
-                return AIDResult.Success(mapOf(
-                    "service" to serviceName,
-                    "action" to request.action,
-                    "parameters" to request.parameters,
-                    "note" to "Legacy service proxy - implement actual service call"
-                ))
-            }
+            override suspend fun doHandle(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> =
+                routes.dispatch(serviceName, request.action, request.parameters)
         }
     }
+
+    /**
+     * Actions each legacy proxy endpoint accepts, keyed by legacy service name.
+     */
+    fun getLegacyActions(): Map<String, Set<String>> =
+        legacyRoutes?.let { r -> r.table.mapValues { it.value.keys } } ?: emptyMap()
 
     /**
      * Process input through the integrated system
@@ -276,7 +281,7 @@ class LaylaAIDIntegration private constructor(
         usePersona: String? = null
     ): AIDResult<ProcessingOutput> {
         val fw = framework ?: return AIDResult.Error(
-            AIDErrorCode.SYSTEM_NOT_INITIALIZED,
+            AIDErrorCode.KERNEL_NOT_READY,
             "Integration not initialized"
         )
 
@@ -297,7 +302,7 @@ class LaylaAIDIntegration private constructor(
         parameters: Map<String, Any> = emptyMap()
     ): AIDResult<Any> {
         val fw = framework ?: return AIDResult.Error(
-            AIDErrorCode.SYSTEM_NOT_INITIALIZED,
+            AIDErrorCode.KERNEL_NOT_READY,
             "Integration not initialized"
         )
 
@@ -339,7 +344,7 @@ class LaylaAIDIntegration private constructor(
             is AIDResult.Success -> mapOf(
                 "identity" to result.data.identityState,
                 "memory" to result.data.memoryStats,
-                "insights" to result.data.insights
+                "self_assessment" to result.data.selfAssessment
             )
             is AIDResult.Error -> mapOf("error" to result.message)
             else -> emptyMap<String, Any>()
@@ -351,6 +356,7 @@ class LaylaAIDIntegration private constructor(
             "legacy_bridge_enabled" to config.enableLegacyBridge,
             "personas_migrated" to config.migrateCharactersToPersonas,
             "endpoint_mappings" to endpointMappings.toMap(),
+            "legacy_actions" to getLegacyActions(),
             "service_adapter_count" to serviceAdapters.size,
             "core_introspection" to coreReport
         )
@@ -370,6 +376,7 @@ class LaylaAIDIntegration private constructor(
 
         serviceAdapters.clear()
         endpointMappings.clear()
+        legacyRoutes = null
 
         state = IntegrationState.DISCONNECTED
     }
@@ -397,8 +404,9 @@ suspend fun LaylaAssistant.initializeWithAID(
 
 /**
  * Quick setup for AID-enabled LaylaAssistant
+ * (top-level: LaylaAssistant has no companion object to extend)
  */
-suspend fun LaylaAssistant.Companion.withAID(
+suspend fun laylaWithAID(
     config: IntegrationConfig = IntegrationConfig()
 ): Pair<LaylaAssistant, LaylaAIDIntegration> {
     val assistant = LaylaAssistant()

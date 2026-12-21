@@ -659,7 +659,11 @@ class IntegrationHub : IntegrationHubInterface {
         val handler = handlers[endpointId]
             ?: return AIDResult.Error(AIDErrorCode.ENDPOINT_NOT_AVAILABLE, "Endpoint not found: $endpointId")
 
-        val request = EndpointRequest(action = action, payload = payload)
+        // A map payload is also the request's parameters: endpoints read request.parameters
+        val parameters = (payload as? Map<*, *>)?.entries
+            ?.mapNotNull { (k, v) -> if (k is String && v != null) k to v else null }
+            ?.toMap() ?: emptyMap()
+        val request = EndpointRequest(action = action, payload = payload, parameters = parameters)
         return handler.handle(request, tensor)
     }
 }
