@@ -90,6 +90,10 @@ class LaylaAssistant(
             characterService.getAvailableCharacters().map {
                 org.ninelym.layla.chat.ChatCharacter.from(it, characterService.getPersonalityTraits(it.id))
             }
+        },
+        // Saved memories relevant to the user's message (needs the Android context for its store)
+        promptContext = { userMessage ->
+            if (context == null) null else memoryStore.memoryContextFor(userMessage)
         }
     )
 
