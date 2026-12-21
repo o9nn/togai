@@ -238,10 +238,9 @@ dependencies {
     // Logging
     implementation("com.jakewharton.timber:timber:5.0.1")
     
-    // React Native Integration
-    implementation("com.facebook.react:react-android:0.73.4")
-    implementation("com.facebook.react:hermes-android:0.73.4")
-    
+    // Storage Access Framework trees chosen by the user (Total Commander integration)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
     // MMKV Storage
     implementation("com.tencent:mmkv:1.3.3")
     

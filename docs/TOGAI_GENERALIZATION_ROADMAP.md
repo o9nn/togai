@@ -347,9 +347,10 @@ class TogaiFloatingWidgetService : Service()
 
 ## 9. React Native Bridge
 
-### Status: ❌ Missing
+### Status: ➖ Not planned
 
-React Native module integration.
+Togai's UI is Jetpack Compose; the placeholder `ReactNativeBridge` and the React Native / Hermes
+dependencies were removed. The table lists what the original Layla app shipped.
 
 | Package | Layla Implementation | Togai Status |
 |---------|---------------------|--------------|
@@ -610,7 +611,7 @@ togai/
 |-------------|----------|--------|
 | System Intelligence | 5 | ✅ **Implemented** |
 | Termux | 7 | ✅ **Implemented** |
-| CogAI Bridge | 7 | ✅ **Implemented** |
+| CogAI Bridge | – | ➖ Removed (single configured model path) |
 | Unified Orchestrator | 4 | ✅ **Implemented** |
 | Total Commander | 6 | ✅ **Implemented** |
 | **Togai+ Total** | **29** | **🎉 100% Complete! 🎉** |
@@ -626,19 +627,10 @@ togai/
 
 See: `app/src/main/kotlin/org/ninelym/togai/integration/TermuxIntegrationService.kt`
 
-#### CogAI Integration - Implemented Features
-Integration with [9cog/cogai](https://github.com/9cog/cogai) Python platform running in Termux.
-
-- ✅ Installation & Setup (`install()`, `startServer()`, `stopServer()`)
-- ✅ Multi-Provider LLM Gateway (`chat()`, `ask()`, `chatStream()`)
-  - Supports: OpenAI, Anthropic, Groq, Ollama
-- ✅ Speech Recognition (`transcribe()`)
-- ✅ Speech Synthesis (`synthesize()`)
-- ✅ Attention Detection (`getAttentionState()`, `observeAttention()`)
-- ✅ App Prediction (`getPredictedApps()`)
-- ✅ Provider Configuration (`configureProvider()`, `setDefaultProvider()`)
-
-See: `app/src/main/kotlin/org/ninelym/togai/integration/CogAIBridge.kt`
+#### CogAI Integration - Removed
+The CogAI bridge (a second model path that installed a Python gateway inside Termux and made every
+HTTP call through curl) was removed. Togai+ model steps use the app's configured model
+(`org.ninelym.llm.LanguageModels`); speech steps use its media endpoint.
 
 #### Togai+ Unified Orchestrator - Implemented Features
 - ✅ Workflow Engine (`executeWorkflow()`)

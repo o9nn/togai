@@ -1,14 +1,22 @@
 package org.ninelym.togai.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
+import org.ninelym.togai.ui.account.AccountScreen
+import org.ninelym.togai.ui.billing.BillingScreen
 import org.ninelym.togai.ui.chat.ChatScreen
+import org.ninelym.togai.ui.integrations.DeviceIntegrationsScreen
 import org.ninelym.togai.ui.memory.MemoriesRoute
+import org.ninelym.togai.ui.privacy.PrivacyScreen
 import org.ninelym.togai.ui.settings.ModelSettingsScreen
 import org.ninelym.togai.ui.status.StatusScreen
 
@@ -52,8 +60,20 @@ object AppDestinations {
     /** Measured state of the app's models and native libraries. */
     val Status = AppDestination("status", "Status", Icons.Filled.Info) { StatusScreen(it) }
 
+    /** Sign-in (local, Google, biometric lock) and cloud-sync setup. */
+    val Account = AppDestination("account", "Account", Icons.Filled.AccountCircle) { AccountScreen(it) }
+
+    /** Google Play subscriptions and purchases. */
+    val Billing = AppDestination("billing", "Subscription", Icons.Filled.ShoppingCart) { BillingScreen(it) }
+
+    /** Privacy dashboard: data flows, stored data, export/delete, analytics and battery. */
+    val Privacy = AppDestination("privacy", "Privacy", Icons.Filled.Lock) { PrivacyScreen(it) }
+
+    /** Permissions and settings of the device integrations (screen, notifications, usage, Termux, folders). */
+    val DeviceIntegrations = AppDestination("device_integrations", "Device integrations", Icons.Filled.Build) { DeviceIntegrationsScreen(it) }
+
     /** Every destination, in drawer order. */
-    val all: List<AppDestination> = listOf(Chat, Memories, Models, Status)
+    val all: List<AppDestination> = listOf(Chat, Memories, Models, Account, Billing, Privacy, DeviceIntegrations, Status)
 
     /** The screen the app opens on. */
     val start: AppDestination get() = all.first()

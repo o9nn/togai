@@ -126,6 +126,9 @@ class CalendarService(
             .map { it.event }
     }
 
+    /** The event with provider id [eventId], or null when there is none. */
+    suspend fun getEvent(eventId: String): Result<CalendarEvent?> = runCatching { queryEvent(eventId) }
+
     /**
      * The next [count] event occurrences starting after now, looking [horizonDays] ahead.
      */

@@ -1,7 +1,7 @@
 package org.ninelym.togai.integration
 
-import android.content.Context
 import kotlinx.coroutines.*
+import org.ninelym.llm.LanguageModels
 import kotlinx.coroutines.flow.*
 import java.io.File
 import java.text.SimpleDateFormat
@@ -10,7 +10,7 @@ import java.util.*
 /**
  * AI-Powered Extensions for Total Commander Integration
  *
- * Combines Total Commander file operations with CogAI intelligence
+ * Combines Total Commander file operations with the configured language model intelligence
  * for smart file management and organization.
  */
 
@@ -22,7 +22,7 @@ import java.util.*
 suspend fun TotalCommanderService.organizeWithAI(
     sourceDir: String,
     destDir: String,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): OrganizeResult {
     val files = listDirectory(sourceDir, recursive = false)
         .filter { it.isFile }
@@ -34,7 +34,7 @@ suspend fun TotalCommanderService.organizeWithAI(
     // Get AI to categorize files (up to 50 per run)
     val fileList = files.take(50).joinToString("\n") { "${it.name} (${formatSize(it.size)})" }
 
-    val categorization = cogai.ask(
+    val categorization = askModel(provider = model, 
         prompt = """Categorize these files into folders. Output ONLY a JSON object mapping filename to category folder.
 Categories to use: Documents, Images, Videos, Music, Archives, Code, Data, Other
 
@@ -54,10 +54,10 @@ Output format: {"filename.ext": "Category", ...}""",
     val categoryCounts = mutableMapOf<String, Int>()
 
     for (file in files) {
-        // Only files the model actually categorized are moved
-        val category = categoryMap[file.name]
+        // Only files the model actually categorized are moved, into a plain folder name
+        val category = categoryMap[file.name]?.let(::safeFolderName)
         if (category == null) {
-            errors.add("Left ${file.name} in place: the model did not categorize it")
+            errors.add("Left ${file.name} in place: the model did not give it a usable category")
             continue
         }
         val targetDir = "$destDir/$category"
@@ -67,12 +67,13 @@ Output format: {"filename.ext": "Category", ...}""",
             val sourceFile = File(file.path)
             val destFile = File(targetDir, file.name)
 
-            if (sourceFile.renameTo(destFile)) {
+            if (destFile.exists()) {
+                failed++
+                errors.add("Not moving ${file.name}: $targetDir already has a file with that name")
+            } else {
+                moveFiles(listOf(sourceFile.path), targetDir)
                 moved++
                 categoryCounts[category] = (categoryCounts[category] ?: 0) + 1
-            } else {
-                failed++
-                errors.add("Failed to move ${file.name}")
             }
         } catch (e: Exception) {
             failed++
@@ -103,6 +104,10 @@ data class OrganizeResult(
         }
     }
 }
+
+/** [name] reduced to letters, digits, spaces, '-' and '_' (null if nothing is left), so it can't leave the folder. */
+internal fun safeFolderName(name: String): String? =
+    name.replace(Regex("[^\\p{L}\\p{N} _-]"), "").trim().take(40).takeIf { it.isNotEmpty() }
 
 private fun parseCategoryJson(json: String): Map<String, String> {
     return try {
@@ -155,10 +160,10 @@ private fun formatSize(bytes: Long): String {
 suspend fun TotalCommanderService.searchWithAI(
     query: String,
     directory: String,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): List<TotalCommanderService.FileInfo> {
     // Get AI to generate search pattern
-    val searchStrategy = cogai.ask(
+    val searchStrategy = askModel(provider = model, 
         prompt = """Convert this natural language file search to a search strategy.
 
 Query: "$query"
@@ -241,7 +246,7 @@ private fun parseSearchKeywords(json: String): List<String> {
  */
 suspend fun TotalCommanderService.analyzeDirectoryWithAI(
     directory: String,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): DirectoryAnalysis {
     val files = listDirectory(directory, recursive = true)
     val stats = getStorageStats(directory)
@@ -281,7 +286,7 @@ suspend fun TotalCommanderService.analyzeDirectoryWithAI(
         }
     }
 
-    val aiInsights = cogai.ask(
+    val aiInsights = askModel(provider = model, 
         prompt = """Analyze this directory and provide insights:
 
 $summary
@@ -340,7 +345,7 @@ data class DirectoryAnalysis(
 suspend fun TotalCommanderService.smartBackup(
     sourceDir: String,
     backupBaseDir: String,
-    cogai: CogAIBridge,
+    model: ModelProvider = LanguageModels::current,
     includeDescription: Boolean = true
 ): BackupResult {
     val timestamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
@@ -351,10 +356,11 @@ suspend fun TotalCommanderService.smartBackup(
         val files = listDirectory(sourceDir, recursive = false).take(20)
         val fileList = files.joinToString(", ") { it.name }
 
-        val suggestion = cogai.ask(
+        val suggestion = askModel(provider = model, 
             prompt = "Suggest a short (2-4 words, no spaces, use underscores) descriptive backup name for a folder containing: $fileList. Output only the name, nothing else.",
             systemPrompt = "You are a file naming assistant. Output only the suggested name."
-        ).trim().replace(" ", "_").take(30)
+        ).trim().replace(" ", "_").let(::safeFolderName)?.replace(" ", "_")?.take(30)
+            ?: throw IntegrationModelException("The model did not suggest a usable backup name")
 
         "${sourceName}_${suggestion}_$timestamp"
     } else {
@@ -370,9 +376,7 @@ suspend fun TotalCommanderService.smartBackup(
     val syncResult = syncFolders(sourceDir, backupDir, TotalCommanderService.SyncMode.MIRROR)
 
     // Create archive
-    val archiveCreated = if (syncResult.success) {
-        zip(listOf(backupDir), archivePath)
-    } else false
+    val archiveCreated = syncResult.success && zip(listOf(backupDir), archivePath).isSuccess
 
     // Cleanup uncompressed backup if archive created
     if (archiveCreated) {
@@ -497,7 +501,7 @@ data class SpaceSavingsReport(
  */
 fun TotalCommanderService.watchAndProcess(
     directory: String,
-    cogai: CogAIBridge,
+    model: ModelProvider = LanguageModels::current,
     onNewFile: suspend (TotalCommanderService.FileInfo, String) -> Unit
 ): Flow<Pair<TotalCommanderService.FileInfo, String>> = flow {
     watchDirectory(directory).collect { event ->
@@ -505,7 +509,7 @@ fun TotalCommanderService.watchAndProcess(
             val fileInfo = getFileInfo(event.path)
             if (fileInfo != null && fileInfo.isFile) {
                 // Get AI description
-                val description = cogai.ask(
+                val description = askModel(provider = model, 
                     prompt = "Describe what this file likely contains based on its name: ${fileInfo.name}. Be brief (1 sentence).",
                     systemPrompt = "You are a file analyst."
                 )
@@ -515,18 +519,4 @@ fun TotalCommanderService.watchAndProcess(
             }
         }
     }
-}
-
-// ========== Integration with Orchestrator ==========
-
-/**
- * Add Total Commander service to orchestrator
- */
-fun TogaiPlusOrchestrator.withTotalCommander(): TotalCommanderService {
-    return TotalCommanderService.getInstance(
-        // Access context through termux service's context
-        Class.forName("android.app.ActivityThread")
-            .getMethod("currentApplication")
-            .invoke(null) as Context
-    )
 }

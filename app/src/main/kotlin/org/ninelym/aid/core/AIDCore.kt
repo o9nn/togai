@@ -282,6 +282,13 @@ class AIDCore private constructor(
     private var personaBus: PersonaBusInterface? = null
 
     /**
+     * Classifies request text for [AIDRequestType.ETHICAL_VALIDATE] with the configured model.
+     * Replaceable (e.g. to inject a model in tests).
+     */
+    @Volatile
+    var ethicalValidator: EthicalValidator = EthicalValidator()
+
+    /**
      * Initialize the AI-ID core with connected components
      */
     suspend fun initialize(
@@ -382,10 +389,7 @@ class AIDCore private constructor(
                     AIDResult.Success(modulated)
                 }
 
-                AIDRequestType.ETHICAL_VALIDATE -> {
-                    val isValid = validateEthics(request.payload, processedTensor)
-                    AIDResult.Success(isValid)
-                }
+                AIDRequestType.ETHICAL_VALIDATE -> validateEthics(request.payload)
             }
 
             val processingTime = System.currentTimeMillis() - startTime
@@ -451,13 +455,20 @@ class AIDCore private constructor(
     }
 
     /**
-     * Validate request against ethical constraints
+     * Validate the request text in [payload] against the ethical constraints with the configured
+     * model ([EthicalValidator]). Succeeds with an [EthicalVerdict]; fails when the payload has
+     * no text, no model is configured or the model's answer is unusable.
      */
-    private fun validateEthics(payload: Any?, tensor: AIDTensor): Boolean {
-        if (!configuration.enableEthicalValidation) return true
-
-        // Ethical constraints are always enforced
-        return tensor.ethicalConstraint >= 0.9f
+    private suspend fun validateEthics(payload: Any?): AIDResult<Any> {
+        if (!configuration.enableEthicalValidation) {
+            return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Ethical validation is disabled in AIDConfiguration")
+        }
+        val text = EthicalValidator.textOf(payload)
+            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Ethical validation needs request text (a String or a map with \"text\")")
+        return ethicalValidator.validate(text).fold(
+            onSuccess = { AIDResult.Success(it) },
+            onFailure = { AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Ethical validation failed: ${it.message}", it) }
+        )
     }
 
     /**

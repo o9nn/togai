@@ -16,8 +16,6 @@ import org.ninelym.aid.driver.BasePersonaDriver
 import org.ninelym.aid.persona.PersonaFactory
 import org.ninelym.layla.chat.ChatService
 import org.ninelym.layla.inference.LaylaInferenceService
-import org.ninelym.mlc.MLCChatEngine
-import org.ninelym.mlc.MLCModelConfig
 import org.ninelym.togai.character.Personalities
 import org.ninelym.togai.character.PersonalityEngine
 import io.mockk.coEvery
@@ -135,14 +133,6 @@ class CharacterProvenanceTest {
         val output = driver.process("Tell me about your favourite colour.", AIDTensor.neutral())
         assertTrue("persona driver failed: $output", output is AIDResult.Success)
         model.assertFromModel("BasePersonaDriver.process", (output as AIDResult.Success).data.content)
-    }
-
-    @Test
-    fun `MLC engine reply is the model's text`(): Unit = runBlocking {
-        val model = recorder()
-        val engine = MLCChatEngine { Result.success(model) }
-        engine.loadModel(MLCModelConfig(modelPath = liveConfig().model, modelLib = "served")).getOrThrow()
-        model.assertFromModel("MLCChatEngine.generate", engine.generate("Name a fruit.").getOrThrow())
     }
 
     @Test
