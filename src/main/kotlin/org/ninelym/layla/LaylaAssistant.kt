@@ -606,7 +606,19 @@ class LaylaAssistant(
      */
     fun shutdown() {
         println("🛑 Shutting down Layla AI Assistant...")
-        
+
+        // Let queued Room writes finish before the services stop and their databases close:
+        // closing a database under an in-flight write can hang, and closing a write queue drops what's in it.
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(SHUTDOWN_FLUSH_TIMEOUT_MS) {
+                runCatching { chatService.awaitLoaded(); chatService.flush() }
+                runCatching { analyticsService.awaitLoaded(); analyticsService.flush() }
+                runCatching { sharingService.awaitLoaded(); sharingService.flush() }
+                runCatching { characterService.flush() }
+                runCatching { documentService.awaitLoaded() }
+            } ?: println("⚠️ Pending writes did not finish within ${SHUTDOWN_FLUSH_TIMEOUT_MS} ms; shutting down anyway")
+        }
+
         // Shutdown Phase 1 services
         inferenceService.shutdown()
         chatService.shutdown()
@@ -645,7 +657,11 @@ class LaylaAssistant(
     fun getStableDiffusionService(): StableDiffusionService = sdService
     
     // ===== Phase 3 Service Accessors =====
-    
+
+    private companion object {
+        /** How long [shutdown] waits for queued database writes before closing anyway. */
+        const val SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000L
+    }
 }
 
 /**
