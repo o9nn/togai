@@ -29,7 +29,7 @@ data class ImportedLive2DModel(
  *
  * An import is checked before it is kept: the model settings must parse; the `.moc3` file, the
  * textures and every referenced motion, expression, pose and physics file must exist; motions,
- * expressions and the pose must parse; and the `.moc3` file must start with the MOC3 signature
+ * expressions, the pose and the physics must parse; and the `.moc3` file must start with the MOC3 signature
  * and, when [mocValidator] is given (the app passes [CubismCoreModel.validate]), load in the
  * Live2D core. Anything else fails with a message naming the problem — no partial model is kept.
  *
@@ -171,7 +171,7 @@ class Live2DModelLibrary(
                 throw Live2DFormatException("$label: ${settings.moc} cannot be loaded: ${e.message}", e)
             }
         }
-        // Parses every motion, expression and the pose (errors name the file)
+        // Parses every motion, expression, the pose and the physics (errors name the file)
         CubismAnimator.load(settings, dir, ModelState(emptyList(), FloatArray(0), FloatArray(0), FloatArray(0), emptyList()))
     }
 

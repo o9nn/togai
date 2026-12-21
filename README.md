@@ -45,8 +45,10 @@ with a message saying what is missing.
   screen (a folder or `.zip` with a `.model3.json`, `.moc3`, textures, motions and expressions):
   it is loaded by the bundled Purism Core (an MIT-licensed reimplementation of the Live2D Cubism
   Core, `app/src/main/cpp/third_party/purism-core`) and drawn with OpenGL ES, with idle motions,
-  expressions and motions matched to the character's mood, eye blink, lip sync and tap hit areas.
-  No Live2D Inc. SDK is needed or included; physics (`.physics3.json`) is not simulated yet.
+  expressions and motions matched to the character's mood, eye blink, lip sync, tap hit areas and
+  physics (`.physics3.json`: hair and clothes sway, simulated by Togai's own pendulum-chain code).
+  No Live2D Inc. SDK is needed or included. Cubism 5.3 advanced blend modes and offscreen groups
+  are drawn with normal blending.
 - **Sharing** — export a conversation as PDF, text, Markdown, HTML, CSV or JSON and share it
   through the share sheet.
 

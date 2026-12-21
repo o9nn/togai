@@ -13,15 +13,15 @@ data class LoadedMotion(
 
 /**
  * Animates a Live2D model's [ModelState] from its settings: motions (idle motions whenever nothing
- * else plays), expressions, automatic eye blinking, breathing, lip sync and the pose. Plain Kotlin;
+ * else plays), expressions, automatic eye blinking, breathing, lip sync, physics and the pose. Plain Kotlin;
  * [Live2DAvatar] connects it to the native model and the renderer.
  *
  * Each [update]:
  * 1. restores the saved parameter values and applies the playing motions, then saves the result;
  * 2. applies the expressions, eye blink, breath and lip sync on top (not saved);
- * 3. applies the pose (part cross-fades).
- *
- * Physics (`.physics3.json`) is not simulated; [hasUnsimulatedPhysics] tells when a model has it.
+ * 3. runs the physics (`.physics3.json`, [PhysicsSimulator]): the parameters set so far move the
+ *    pendulum chains, which set the hair/clothes parameters (not saved);
+ * 4. applies the pose (part cross-fades).
  */
 class CubismAnimator(
     /** The model settings. */
@@ -34,6 +34,8 @@ class CubismAnimator(
     val expressions: Map<String, Exp3>,
     /** The pose, if the model has one. */
     val pose: Pose3? = null,
+    /** The physics, if the model has it; null turns it off. */
+    var physics: PhysicsSimulator? = null,
     /** Automatic blinking; null turns it off. */
     var eyeBlink: EyeBlink? = EyeBlink(),
     /** Breathing; null turns it off. */
@@ -68,8 +70,9 @@ class CubismAnimator(
     /** The motion group played when nothing else plays (`Idle`, any letter case), if the model has one. */
     val idleGroup: String? = motions.keys.firstOrNull { it.equals("Idle", ignoreCase = true) }
 
-    /** True when the model has a physics file, which this runtime does not simulate. */
-    val hasUnsimulatedPhysics: Boolean get() = settings.physics != null
+    init {
+        physics?.reset()
+    }
 
     /** Seconds since the animator started. */
     var time: Float = 0f
@@ -90,6 +93,7 @@ class CubismAnimator(
         eyeBlink?.apply(time, state, eyeBlinkParameterIds)
         breath?.apply(time, state)
         lipSync.apply(state, lipSyncParameterIds)
+        physics?.update(dt, state)
         pose?.update(dt, state)
         events.forEach { event -> onMotionEvent?.invoke(event) }
     }
@@ -149,7 +153,7 @@ class CubismAnimator(
 
     companion object {
         /**
-         * Loads the motions, expressions and pose that [settings] names from [modelDir] and creates
+         * Loads the motions, expressions, pose and physics that [settings] names from [modelDir] and creates
          * an animator for [state].
          * @throws Live2DFormatException naming the first missing or malformed file
          */
@@ -166,7 +170,8 @@ class CubismAnimator(
             val expressions = LinkedHashMap<String, Exp3>()
             settings.expressions.forEach { ref -> expressions[ref.name] = read(ref.file).let { (text, name) -> Exp3.parse(text, name) } }
             val pose = settings.pose?.let { path -> read(path).let { (text, name) -> Pose3.parse(text, name) } }
-            return CubismAnimator(settings, state, motions, expressions, pose, random = random)
+            val physics = settings.physics?.let { path -> read(path).let { (text, name) -> PhysicsSimulator(Physics3.parse(text, name)) } }
+            return CubismAnimator(settings, state, motions, expressions, pose, physics, random = random)
         }
     }
 }

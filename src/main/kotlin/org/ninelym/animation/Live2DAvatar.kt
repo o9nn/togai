@@ -29,11 +29,10 @@ class Live2DAvatar private constructor(
 ) : Closeable {
 
     /**
-     * What this runtime draws or animates differently from the Cubism Editor for this model (e.g.
-     * physics not simulated, blend modes drawn as normal); empty when nothing.
+     * What this runtime draws differently from the Cubism Editor for this model (e.g. advanced
+     * blend modes drawn as normal); empty when nothing.
      */
     val limitations: List<String> = buildList {
-        if (animator.hasUnsimulatedPhysics) add("physics (${settings.physics}) is not simulated, so hair and clothes do not sway")
         val advanced = core.blendModes.map { it and 0xff }.filter { it !in SUPPORTED_BLEND_MODES }.distinct()
         if (advanced.isNotEmpty()) add("${advanced.size} advanced blend mode(s) are drawn as normal blending")
         if (core.offscreenCount > 0) add("${core.offscreenCount} offscreen group(s) are drawn without offscreen compositing")
@@ -168,7 +167,7 @@ class Live2DAvatar private constructor(
 
         /**
          * Loads the model described by the `.model3.json` [settingsFile]: its `.moc3` file in the
-         * Live2D core, motions, expressions and pose.
+         * Live2D core, motions, expressions, pose and physics.
          * @throws Live2DFormatException or IllegalArgumentException naming the file at fault
          * @throws IllegalStateException when the Live2D runtime library cannot be loaded
          */
