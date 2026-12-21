@@ -105,7 +105,9 @@ data class FrameworkConfiguration(
     val autoRegisterDefaultPersonas: Boolean = true,
     val autoRegisterDefaultEndpoints: Boolean = true,
     val enableCognitiveIntegration: Boolean = true,
-    val debugMode: Boolean = false
+    val debugMode: Boolean = false,
+    /** Device calendar, memory store and key the default endpoints act on. */
+    val deviceServices: org.ninelym.aid.endpoint.AIDDeviceServices = org.ninelym.aid.endpoint.AIDDeviceServices()
 )
 
 /**
@@ -469,7 +471,7 @@ class AIDFramework private constructor(
 
     private suspend fun registerDefaultEndpoints() {
         // Registers every endpoint and wires automation/analytics to the hub
-        EndpointFactory.registerAllEndpoints(integrationHub).forEach { result ->
+        EndpointFactory.registerAllEndpoints(integrationHub, configuration.deviceServices).forEach { result ->
             if (result is AIDResult.Success) {
                 emitEvent(FrameworkEvent.EndpointRegistered(result.data.name))
             }
@@ -525,6 +527,7 @@ class FrameworkConfigurationBuilder {
     private var debugMode = false
     private var maxConcurrentRequests = 16
     private var defaultTimeout = 30000L
+    private var deviceServices = org.ninelym.aid.endpoint.AIDDeviceServices()
 
     fun autoRegisterDefaultPersonas(value: Boolean) = apply { autoRegisterDefaultPersonas = value }
     fun autoRegisterDefaultEndpoints(value: Boolean) = apply { autoRegisterDefaultEndpoints = value }
@@ -532,6 +535,9 @@ class FrameworkConfigurationBuilder {
     fun debugMode(value: Boolean) = apply { debugMode = value }
     fun maxConcurrentRequests(value: Int) = apply { maxConcurrentRequests = value }
     fun defaultTimeout(value: Long) = apply { defaultTimeout = value }
+
+    /** Device calendar, memory store and key for the default calendar, memory and privacy endpoints. */
+    fun deviceServices(value: org.ninelym.aid.endpoint.AIDDeviceServices) = apply { deviceServices = value }
 
     fun build(): FrameworkConfiguration = FrameworkConfiguration(
         aidConfiguration = AIDConfiguration(
@@ -542,7 +548,8 @@ class FrameworkConfigurationBuilder {
         autoRegisterDefaultPersonas = autoRegisterDefaultPersonas,
         autoRegisterDefaultEndpoints = autoRegisterDefaultEndpoints,
         enableCognitiveIntegration = enableCognitiveIntegration,
-        debugMode = debugMode
+        debugMode = debugMode,
+        deviceServices = deviceServices
     )
 }
 

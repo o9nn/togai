@@ -2,6 +2,7 @@ package org.ninelym.togai.integration
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.AppOpsManager
 import android.app.usage.UsageStats
 import android.app.usage.UsageStatsManager
 import android.content.ComponentName
@@ -14,11 +15,11 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.os.Build
+import android.os.Process
 import android.provider.Settings
-import android.service.notification.NotificationListenerService
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.*
 import org.ninelym.togai.util.ErrorHandler
 import java.util.*
@@ -40,10 +41,22 @@ class SystemIntelligenceService : AccessibilityService() {
     companion object {
         private const val TAG = "SystemIntelligence"
 
+        /** Preference file shared with the Device integrations screen. */
+        const val PREFS = "device_integrations"
+
+        /** Preference: whether the chat may include what is on the user's screen. */
+        const val PREF_SCREEN_CONTEXT_IN_CHAT = "screen_context_in_chat"
+
+        /** A captured screen older than this is not offered to the chat. */
+        private const val SCREEN_CONTEXT_MAX_AGE_MS = 10 * 60 * 1000L
+        private const val SCREEN_CONTEXT_MAX_CHARS = 2000
+        private const val CAPTURE_INTERVAL_MS = 500L
+
         // Singleton reference for external access
         @Volatile
         private var instance: SystemIntelligenceService? = null
 
+        /** The running accessibility service, or null when the user hasn't enabled it. */
         fun getInstance(): SystemIntelligenceService? = instance
 
         /**
@@ -56,7 +69,9 @@ class SystemIntelligenceService : AccessibilityService() {
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ) ?: return false
 
-            return enabledServices.contains(serviceName.flattenToString())
+            return enabledServices.split(':').any {
+                ComponentName.unflattenFromString(it) == serviceName
+            }
         }
 
         /**
@@ -70,17 +85,21 @@ class SystemIntelligenceService : AccessibilityService() {
         }
 
         /**
-         * Check if usage stats permission is granted
+         * Whether the user granted usage access (the PACKAGE_USAGE_STATS app-op) to this app.
          */
         fun hasUsageStatsPermission(context: Context): Boolean {
-            val usageStatsManager = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val time = System.currentTimeMillis()
-            val stats = usageStatsManager.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                time - 1000 * 60,
-                time
-            )
-            return stats != null && stats.isNotEmpty()
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+            }
+            return if (mode == AppOpsManager.MODE_DEFAULT) {
+                context.checkCallingOrSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                mode == AppOpsManager.MODE_ALLOWED
+            }
         }
 
         /**
@@ -91,6 +110,42 @@ class SystemIntelligenceService : AccessibilityService() {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+
+        /** Whether the user allowed the chat to include their screen ([PREF_SCREEN_CONTEXT_IN_CHAT]). */
+        fun isScreenContextInChatEnabled(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(PREF_SCREEN_CONTEXT_IN_CHAT, false)
+
+        /** Turn including the screen in the chat on or off. */
+        fun setScreenContextInChatEnabled(context: Context, enabled: Boolean) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_SCREEN_CONTEXT_IN_CHAT, enabled).apply()
+        }
+
+        /**
+         * Text describing the last screen the user looked at in another app, for the chat prompt.
+         * Null unless the user enabled "Use screen context in chat", the accessibility service is
+         * running and a screen of another app was captured in the last ten minutes.
+         */
+        fun screenContextForPrompt(): String? {
+            val service = instance ?: return null
+            if (!isScreenContextInChatEnabled(service)) return null
+            val content = service.lastForeignScreen ?: return null
+            if (System.currentTimeMillis() - content.timestamp > SCREEN_CONTEXT_MAX_AGE_MS) return null
+            return formatForPrompt(content, service.appLabel(content.packageName))
+        }
+
+        /** The prompt block for [content]; [appLabel] is the app's user-visible name when known. */
+        internal fun formatForPrompt(content: ScreenContent, appLabel: String?): String? {
+            val text = content.textContent.map { it.text.trim() }.filter { it.isNotEmpty() }.distinct()
+                .joinToString("\n").take(SCREEN_CONTEXT_MAX_CHARS)
+            if (text.isBlank()) return null
+            return buildString {
+                append("The user's screen (app: ${appLabel ?: content.packageName}")
+                content.windowTitle?.let { append(", window: $it") }
+                appendLine(") shows:")
+                append(text)
+            }
         }
     }
 
@@ -188,10 +243,22 @@ class SystemIntelligenceService : AccessibilityService() {
     private val _screenContent = MutableStateFlow<ScreenContent?>(null)
     val screenContent: StateFlow<ScreenContent?> = _screenContent.asStateFlow()
 
-    private val _screenChanges = MutableSharedFlow<ScreenContent>(replay = 1)
+    private val _screenChanges = MutableSharedFlow<ScreenContent>(replay = 1, extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private var currentPackage: String = ""
     private var currentActivity: String? = null
+    private var lastCaptureAt = 0L
+
+    /** The most recent capture of a screen that is not this app's own (null before the first). */
+    @Volatile
+    var lastForeignScreen: ScreenContent? = null
+        private set
+
+    private fun appLabel(packageName: String): String? = try {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
+    } catch (e: PackageManager.NameNotFoundException) {
+        null
+    }
 
     // ========== Lifecycle ==========
 
@@ -228,8 +295,9 @@ class SystemIntelligenceService : AccessibilityService() {
                 captureScreen()
             }
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
-                // Debounce content changes
-                captureScreen()
+                // Content changes arrive in bursts; capture at most every CAPTURE_INTERVAL_MS
+                val now = System.currentTimeMillis()
+                if (now - lastCaptureAt >= CAPTURE_INTERVAL_MS) captureScreen()
             }
             AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
             AccessibilityEvent.TYPE_VIEW_FOCUSED -> {
@@ -248,6 +316,7 @@ class SystemIntelligenceService : AccessibilityService() {
      * Capture current screen content
      */
     private fun captureScreen() {
+        lastCaptureAt = System.currentTimeMillis()
         val rootNode = rootInActiveWindow ?: return
 
         try {
@@ -275,11 +344,10 @@ class SystemIntelligenceService : AccessibilityService() {
             )
 
             _screenContent.value = content
-
-            // Emit to flow (non-blocking)
-            CoroutineScope(Dispatchers.Default).launch {
-                _screenChanges.emit(content)
+            if (content.packageName.isNotEmpty() && content.packageName != packageName) {
+                lastForeignScreen = content
             }
+            _screenChanges.tryEmit(content)
 
         } catch (e: Exception) {
             ErrorHandler.logError(TAG, "Error capturing screen", e)
@@ -409,39 +477,11 @@ class SystemIntelligenceService : AccessibilityService() {
     // ========== Media Detection ==========
 
     /**
-     * Get currently playing media info
+     * The media session currently playing (or the most recent one), read through
+     * [TogaiNotificationListener]. Fails with [SecurityException] when notification access is
+     * not granted; succeeds with null when no app has an active media session.
      */
-    fun getCurrentMediaInfo(): MediaInfo? {
-        try {
-            val mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE)
-                    as? MediaSessionManager ?: return null
-
-            val controllers = mediaSessionManager.getActiveSessions(
-                ComponentName(this, NotificationListenerService::class.java)
-            )
-
-            for (controller in controllers) {
-                val metadata = controller.metadata ?: continue
-                val playbackState = controller.playbackState
-
-                val isPlaying = playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-
-                return MediaInfo(
-                    title = metadata.getString(MediaMetadata.METADATA_KEY_TITLE),
-                    artist = metadata.getString(MediaMetadata.METADATA_KEY_ARTIST),
-                    album = metadata.getString(MediaMetadata.METADATA_KEY_ALBUM),
-                    packageName = controller.packageName,
-                    isPlaying = isPlaying,
-                    duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0 },
-                    position = playbackState?.position
-                )
-            }
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Error getting media info", e)
-        }
-
-        return null
-    }
+    fun getCurrentMediaInfo(): Result<MediaInfo?> = MediaSessionReader.currentMedia(this)
 
     /**
      * Check if media is currently playing
@@ -454,119 +494,10 @@ class SystemIntelligenceService : AccessibilityService() {
     // ========== App Prediction ==========
 
     /**
-     * Get predicted apps based on usage patterns
+     * Apps the user is likely to open next, ranked from the last seven days of usage statistics.
+     * Fails when usage access is not granted.
      */
-    fun getPredictedApps(limit: Int = 5): List<AppPrediction> {
-        val predictions = mutableListOf<AppPrediction>()
-
-        try {
-            val usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE)
-                    as UsageStatsManager
-
-            val calendar = Calendar.getInstance()
-            val endTime = calendar.timeInMillis
-            calendar.add(Calendar.DAY_OF_YEAR, -7) // Last 7 days
-            val startTime = calendar.timeInMillis
-
-            val usageStats = usageStatsManager.queryUsageStats(
-                UsageStatsManager.INTERVAL_DAILY,
-                startTime,
-                endTime
-            )
-
-            if (usageStats.isNullOrEmpty()) {
-                return emptyList()
-            }
-
-            // Current hour for time-based prediction
-            val currentHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-
-            // Score each app
-            val appScores = mutableMapOf<String, Float>()
-            val appLastUsed = mutableMapOf<String, Long>()
-
-            for (stat in usageStats) {
-                if (stat.totalTimeInForeground < 60000) continue // Skip apps used < 1 min
-
-                val packageName = stat.packageName
-
-                // Skip system apps
-                if (packageName.startsWith("com.android") ||
-                    packageName.startsWith("com.google.android.inputmethod")) continue
-
-                val score = calculateAppScore(stat, currentHour)
-                appScores[packageName] = (appScores[packageName] ?: 0f) + score
-                appLastUsed[packageName] = maxOf(
-                    appLastUsed[packageName] ?: 0L,
-                    stat.lastTimeUsed
-                )
-            }
-
-            // Get app names and create predictions
-            val pm = packageManager
-            appScores.entries
-                .sortedByDescending { it.value }
-                .take(limit)
-                .forEach { (packageName, score) ->
-                    try {
-                        val appInfo = pm.getApplicationInfo(packageName, 0)
-                        val appName = pm.getApplicationLabel(appInfo).toString()
-
-                        predictions.add(
-                            AppPrediction(
-                                packageName = packageName,
-                                appName = appName,
-                                confidence = (score / 100f).coerceIn(0f, 1f),
-                                reason = determineReason(score, appLastUsed[packageName]),
-                                lastUsed = appLastUsed[packageName]
-                            )
-                        )
-                    } catch (e: PackageManager.NameNotFoundException) {
-                        // App might be uninstalled
-                    }
-                }
-
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Error predicting apps", e)
-        }
-
-        return predictions
-    }
-
-    private fun calculateAppScore(stat: UsageStats, currentHour: Int): Float {
-        var score = 0f
-
-        // Frequency score
-        val totalMinutes = stat.totalTimeInForeground / 60000f
-        score += totalMinutes.coerceAtMost(100f) * 0.3f
-
-        // Recency score
-        val hoursSinceUse = (System.currentTimeMillis() - stat.lastTimeUsed) / 3600000f
-        score += (24f - hoursSinceUse.coerceAtMost(24f)) * 2f
-
-        // Time pattern score (simplified)
-        val lastUseHour = Calendar.getInstance().apply {
-            timeInMillis = stat.lastTimeUsed
-        }.get(Calendar.HOUR_OF_DAY)
-
-        if (Math.abs(lastUseHour - currentHour) <= 2) {
-            score += 20f // Bonus for apps used around this time
-        }
-
-        return score
-    }
-
-    private fun determineReason(score: Float, lastUsed: Long?): PredictionReason {
-        val hoursSinceUse = lastUsed?.let {
-            (System.currentTimeMillis() - it) / 3600000f
-        } ?: Float.MAX_VALUE
-
-        return when {
-            hoursSinceUse < 1 -> PredictionReason.RECENT_USE
-            score > 50 -> PredictionReason.FREQUENT_USE
-            else -> PredictionReason.TIME_PATTERN
-        }
-    }
+    fun getPredictedApps(limit: Int = 5): Result<List<AppPrediction>> = UsagePredictor.predict(this, limit)
 
     // ========== Actions ==========
 
@@ -708,15 +639,22 @@ class SystemIntelligenceHelper(private val context: Context) {
         return service?.extractTextFromScreen() ?: ""
     }
 
-    fun getCurrentMedia(): SystemIntelligenceService.MediaInfo? {
-        return service?.getCurrentMediaInfo()
-    }
+    /** See [SystemIntelligenceService.getCurrentMediaInfo]; works without the accessibility service. */
+    fun getCurrentMedia(): Result<SystemIntelligenceService.MediaInfo?> = MediaSessionReader.currentMedia(context)
 
-    fun getPredictedApps(limit: Int = 5): List<SystemIntelligenceService.AppPrediction> {
-        return service?.getPredictedApps(limit) ?: emptyList()
-    }
+    /** See [SystemIntelligenceService.getPredictedApps]; works without the accessibility service. */
+    fun getPredictedApps(limit: Int = 5): Result<List<SystemIntelligenceService.AppPrediction>> =
+        UsagePredictor.predict(context, limit)
 
     fun observeScreen(): Flow<SystemIntelligenceService.ScreenContent>? {
         return service?.observeScreenChanges()
     }
 }
+
+/**
+ * What the user was looking at in another app, as a block of text for the chat's system prompt,
+ * or null when the user has not enabled "Use screen context in chat" (Device integrations), the
+ * accessibility service is not running, or no recent screen was captured. See
+ * [SystemIntelligenceService.screenContextForPrompt].
+ */
+fun screenContextForPrompt(): String? = SystemIntelligenceService.screenContextForPrompt()

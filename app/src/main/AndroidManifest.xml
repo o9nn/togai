@@ -23,13 +23,11 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- Togai+ Termux Integration -->
+    <!-- Togai+ Termux Integration (dangerous: requested at runtime from Device integrations) -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 
     <!-- Togai+ System Intelligence -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
         tools:ignore="ProtectedPermissions" />
 
     <!-- Package visibility for Togai+ integrations (Android 11+) -->
@@ -37,13 +35,13 @@
         <!-- Termux -->
         <package android:name="com.termux" />
         <package android:name="com.termux.api" />
-        <!-- Total Commander and plugins -->
+        <!-- Total Commander -->
         <package android:name="com.ghisler.android.TotalCommander" />
-        <package android:name="com.ghisler.tcplugins.GoogleDrive" />
-        <package android:name="com.ghisler.tcplugins.Dropbox" />
-        <package android:name="com.ghisler.tcplugins.OneDrive" />
-        <package android:name="com.ghisler.tcplugins.WebDAV" />
-        <package android:name="com.ghisler.tcplugins.SFTP" />
+        <!-- Launchable apps: names and launch intents for usage-based app predictions -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <!-- Tasker (Layla's Locale/Tasker plugin) -->
         <package android:name="net.dinglisch.android.taskerm" />
     </queries>
@@ -169,6 +167,22 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Togai+ Termux: receives RUN_COMMAND results through this app's PendingIntents -->
+        <receiver
+            android:name="org.ninelym.togai.integration.TermuxResultReceiver"
+            android:exported="false" />
+
+        <!-- Togai+ System Intelligence: notification access, needed to read media sessions (Now Playing) -->
+        <service
+            android:name="org.ninelym.togai.integration.TogaiNotificationListener"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
 
         <!-- Layla notifications: action buttons (COPY / DELETE / REPLY / CUSTOM) -->

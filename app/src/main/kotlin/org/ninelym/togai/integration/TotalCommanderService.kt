@@ -1,57 +1,55 @@
 package org.ninelym.togai.integration
 
-import android.content.ComponentName
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.ninelym.togai.util.ErrorHandler
 import java.io.File
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
- * Total Commander Integration Service for Togai+
+ * File management for Togai+, with Total Commander as the optional viewer/editor.
  *
- * Provides advanced file management capabilities through Total Commander:
- * - File operations (copy, move, delete, rename)
- * - Cloud storage access (Google Drive, Dropbox, OneDrive, etc.)
- * - LAN/Network shares (SMB/CIFS, FTP, SFTP, WebDAV)
- * - Archive handling (ZIP, RAR, 7z)
- * - Directory watching and synchronization
- *
- * @see https://www.ghisler.com/androidapi.htm
+ * - Hand-offs (view, edit, send) share files through the app's FileProvider
+ *   (`${applicationId}.fileprovider`, see `res/xml/file_paths.xml`) with the standard
+ *   `ACTION_VIEW` / `ACTION_EDIT` / `ACTION_SEND` intents, addressed to Total Commander when it is
+ *   installed (`setPackage`) and to the system chooser otherwise. Total Commander documents no
+ *   other intent API, so nothing else is delegated to it.
+ * - Copy, move, delete, rename, mkdir, zip/unzip and folder sync run in-process (`java.io`,
+ *   `java.util.zip`). On Android 13+ only app-visible storage (the app's own directories and
+ *   media the user granted) is reachable through [File] paths.
+ * - Anywhere else, the user picks a folder with the system picker (Storage Access Framework); the
+ *   granted trees are remembered ([addTree], [trees]) and [documents] operates on them.
  */
-class TotalCommanderService private constructor(
+class TotalCommanderService internal constructor(
     private val context: Context
 ) {
 
     companion object {
         private const val TAG = "TotalCommanderService"
 
-        // Total Commander package
-        private const val TC_PACKAGE = "com.ghisler.android.TotalCommander"
-        private const val TC_ACTIVITY = "com.ghisler.android.TotalCommander.TotalCommander"
+        /** Total Commander's package name. */
+        const val TC_PACKAGE = "com.ghisler.android.TotalCommander"
 
-        // Intent actions
-        private const val ACTION_OPEN = "com.ghisler.android.TotalCommander.ACTION_OPEN"
-        private const val ACTION_SEND = "com.ghisler.android.TotalCommander.ACTION_SEND"
-
-        // Cloud plugin packages
-        private const val PLUGIN_GDRIVE = "com.ghisler.tcplugins.GoogleDrive"
-        private const val PLUGIN_DROPBOX = "com.ghisler.tcplugins.Dropbox"
-        private const val PLUGIN_ONEDRIVE = "com.ghisler.tcplugins.OneDrive"
-        private const val PLUGIN_WEBDAV = "com.ghisler.tcplugins.WebDAV"
-        private const val PLUGIN_SFTP = "com.ghisler.tcplugins.SFTP"
-        private const val PLUGIN_LAN = "com.ghisler.android.TotalCommander"
+        private const val PREFS = "total_commander"
+        private const val PREF_TREES = "saf_trees"
 
         @Volatile
         private var instance: TotalCommanderService? = null
 
+        /** The app-wide instance (bound to the application context). */
         fun getInstance(context: Context): TotalCommanderService {
             return instance ?: synchronized(this) {
                 instance ?: TotalCommanderService(context.applicationContext).also {
@@ -59,6 +57,10 @@ class TotalCommanderService private constructor(
                 }
             }
         }
+
+        /** MIME type for [file] from its extension, or `application/octet-stream`. */
+        fun mimeTypeOf(file: File): String =
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
     }
 
     // ========== Data Classes ==========
@@ -76,35 +78,26 @@ class TotalCommanderService private constructor(
         EXTRACT,
         VIEW,
         EDIT,
-        SEND,
-        SYNC
-    }
-
-    /**
-     * Cloud storage providers
-     */
-    enum class CloudProvider(val pluginPackage: String, val urlScheme: String) {
-        GOOGLE_DRIVE(PLUGIN_GDRIVE, "gdrive://"),
-        DROPBOX(PLUGIN_DROPBOX, "dropbox://"),
-        ONEDRIVE(PLUGIN_ONEDRIVE, "onedrive://"),
-        WEBDAV(PLUGIN_WEBDAV, "webdav://"),
-        SFTP(PLUGIN_SFTP, "sftp://"),
-        FTP(TC_PACKAGE, "ftp://"),
-        SMB(PLUGIN_LAN, "smb://")
+        SEND
     }
 
     /**
      * Sync modes
      */
     enum class SyncMode {
-        MIRROR,      // Make destination identical to source
-        TWO_WAY,     // Sync changes both ways
-        BACKUP,      // Copy new/changed files to destination
-        UPDATE       // Update existing files only
+        /** Make destination identical to source (extra destination files are deleted). */
+        MIRROR,
+        /** Copy the newer version of each file in either direction. */
+        TWO_WAY,
+        /** Copy new/changed files to destination. */
+        BACKUP,
+        /** Update files that already exist in destination. */
+        UPDATE
     }
 
     /**
-     * Archive formats
+     * Archive formats. Only [ZIP] (without password) is supported; the others fail with an
+     * explanation.
      */
     enum class ArchiveFormat(val extension: String) {
         ZIP(".zip"),
@@ -126,9 +119,11 @@ class TotalCommanderService private constructor(
         val isHidden: Boolean = false,
         val extension: String = ""
     ) {
+        /** Whether this is a regular file. */
         val isFile: Boolean get() = !isDirectory
 
         companion object {
+            /** Information about [file]. */
             fun fromFile(file: File): FileInfo = FileInfo(
                 path = file.absolutePath,
                 name = file.name,
@@ -161,6 +156,7 @@ class TotalCommanderService private constructor(
         val includeHidden: Boolean = false,
         val archiveFormat: ArchiveFormat = ArchiveFormat.ZIP,
         val compressionLevel: Int = 5, // 0-9
+        /** Not supported (java.util.zip cannot encrypt); a non-null password fails the operation. */
         val password: String? = null
     )
 
@@ -173,6 +169,7 @@ class TotalCommanderService private constructor(
         val timestamp: Long = System.currentTimeMillis()
     )
 
+    /** Kind of change reported by [watchDirectory]. */
     enum class ChangeType {
         CREATED,
         MODIFIED,
@@ -197,8 +194,7 @@ class TotalCommanderService private constructor(
      */
     data class TCStatus(
         val isInstalled: Boolean,
-        val version: String? = null,
-        val installedPlugins: List<CloudProvider> = emptyList()
+        val version: String? = null
     )
 
     // ========== Status & Availability ==========
@@ -207,37 +203,12 @@ class TotalCommanderService private constructor(
      * Check Total Commander availability
      */
     fun checkStatus(): TCStatus {
-        val pm = context.packageManager
-
-        val isInstalled = try {
-            pm.getPackageInfo(TC_PACKAGE, 0)
-            true
+        val info = try {
+            context.packageManager.getPackageInfo(TC_PACKAGE, 0)
         } catch (e: PackageManager.NameNotFoundException) {
-            false
+            null
         }
-
-        val version = if (isInstalled) {
-            try {
-                pm.getPackageInfo(TC_PACKAGE, 0).versionName
-            } catch (e: Exception) {
-                null
-            }
-        } else null
-
-        val installedPlugins = CloudProvider.values().filter { provider ->
-            try {
-                pm.getPackageInfo(provider.pluginPackage, 0)
-                true
-            } catch (e: PackageManager.NameNotFoundException) {
-                false
-            }
-        }
-
-        return TCStatus(
-            isInstalled = isInstalled,
-            version = version,
-            installedPlugins = installedPlugins
-        )
+        return TCStatus(isInstalled = info != null, version = info?.versionName)
     }
 
     /**
@@ -245,321 +216,219 @@ class TotalCommanderService private constructor(
      */
     fun isInstalled(): Boolean = checkStatus().isInstalled
 
-    // ========== File Operations ==========
+    // ========== Hand-offs (FileProvider) ==========
 
     /**
-     * Execute a file operation via Total Commander
+     * content:// URI for [file] from the app's FileProvider. Fails with
+     * [IllegalArgumentException] for files outside the roots in `res/xml/file_paths.xml`.
      */
-    fun executeOperation(operation: FileOperation): Boolean {
-        if (!isInstalled()) {
-            ErrorHandler.logError(TAG, "Total Commander is not installed", null)
-            return false
-        }
+    fun contentUriFor(file: File): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
-        return when (operation.type) {
-            OperationType.COPY -> copyFiles(operation.sources, operation.destination!!, operation.options)
-            OperationType.MOVE -> moveFiles(operation.sources, operation.destination!!, operation.options)
-            OperationType.DELETE -> deleteFiles(operation.sources)
-            OperationType.RENAME -> renameFile(operation.sources.first(), operation.destination!!)
-            OperationType.MKDIR -> createDirectory(operation.destination!!)
-            OperationType.ARCHIVE -> createArchive(operation.sources, operation.destination!!, operation.options)
-            OperationType.EXTRACT -> extractArchive(operation.sources.first(), operation.destination!!, operation.options)
-            OperationType.VIEW -> viewFile(operation.sources.first())
-            OperationType.EDIT -> editFile(operation.sources.first())
-            OperationType.SEND -> sendFiles(operation.sources)
-            OperationType.SYNC -> false // Use syncFolders() instead
+    private fun startHandOff(intent: Intent, title: String): Result<Unit> = runCatching {
+        val target = if (isInstalled()) {
+            intent.setPackage(TC_PACKAGE)
+        } else {
+            Intent.createChooser(intent, title)
+        }
+        context.startActivity(target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure { ErrorHandler.logError(TAG, "$title failed", it) }
+
+    /** Open [path] with `ACTION_VIEW` (in Total Commander when installed). */
+    fun viewFile(path: String): Result<Unit> = runCatching {
+        val file = File(path).also { require(it.isFile) { "No file at $path" } }
+        Intent(Intent.ACTION_VIEW).setDataAndType(contentUriFor(file), mimeTypeOf(file))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }.mapCatching { startHandOff(it, "Open file").getOrThrow() }
+
+    /** Open [path] with `ACTION_EDIT`, granting write access (Total Commander's editor when installed). */
+    fun editFile(path: String): Result<Unit> = runCatching {
+        val file = File(path).also { require(it.isFile) { "No file at $path" } }
+        Intent(Intent.ACTION_EDIT).setDataAndType(contentUriFor(file), mimeTypeOf(file))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }.mapCatching { startHandOff(it, "Edit file").getOrThrow() }
+
+    /**
+     * Send [paths] with `ACTION_SEND` / `ACTION_SEND_MULTIPLE`: to Total Commander (which saves
+     * them where the user chooses) when installed and [toTotalCommander], otherwise via the chooser.
+     */
+    fun sendFiles(paths: List<String>, toTotalCommander: Boolean = true): Result<Unit> = runCatching {
+        require(paths.isNotEmpty()) { "No files to send" }
+        val files = paths.map { File(it).also { f -> require(f.isFile) { "No file at $it" } } }
+        val uris = files.map { contentUriFor(it) }
+        val intent = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).setType(mimeTypeOf(files[0])).putExtra(Intent.EXTRA_STREAM, uris[0])
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*").putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        }
+        intent.clipData = ClipData.newRawUri("", uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (toTotalCommander) {
+            startHandOff(intent, "Send files").getOrThrow()
+        } else {
+            context.startActivity(Intent.createChooser(intent, "Send files").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 
+    /** Launch Total Commander. Fails when it is not installed. */
+    fun openTotalCommander(): Result<Unit> = runCatching {
+        val launch = context.packageManager.getLaunchIntentForPackage(TC_PACKAGE)
+            ?: throw IllegalStateException("Total Commander is not installed")
+        context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    // ========== Local file operations (in-process) ==========
+
     /**
-     * Open a path in Total Commander
+     * Run [operation]. Returns a description of what was done, or the failure.
      */
-    fun openPath(path: String): Boolean {
-        return try {
-            val intent = Intent(ACTION_OPEN).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse("file://$path")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    suspend fun executeOperation(operation: FileOperation): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            fun destination() = requireNotNull(operation.destination) { "${operation.type} needs a destination" }
+            when (operation.type) {
+                OperationType.COPY -> copyFiles(operation.sources, destination(), operation.options.overwrite)
+                    .let { "Copied ${it.size} item(s) to ${destination()}" }
+                OperationType.MOVE -> moveFiles(operation.sources, destination(), operation.options.overwrite)
+                    .let { "Moved ${it.size} item(s) to ${destination()}" }
+                OperationType.DELETE -> deleteFiles(operation.sources).let { "Deleted $it item(s)" }
+                OperationType.RENAME -> renameFile(operation.sources.first(), destination()).let { "Renamed to ${it.name}" }
+                OperationType.MKDIR -> createDirectory(destination()).let { "Created ${it.path}" }
+                OperationType.ARCHIVE -> createArchive(operation.sources, destination(), operation.options)
+                    .let { "Created ${it.path}" }
+                OperationType.EXTRACT -> extractArchive(operation.sources.first(), destination(), operation.options)
+                    .let { "Extracted ${it.size} file(s) to ${destination()}" }
+                OperationType.VIEW -> viewFile(operation.sources.first()).getOrThrow().let { "Opened ${operation.sources.first()}" }
+                OperationType.EDIT -> editFile(operation.sources.first()).getOrThrow().let { "Opened ${operation.sources.first()} for editing" }
+                OperationType.SEND -> sendFiles(operation.sources).getOrThrow().let { "Sent ${operation.sources.size} file(s)" }
             }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to open path in TC", e)
-            false
-        }
+        }.onFailure { ErrorHandler.logError(TAG, "${operation.type} failed", it) }
     }
 
-    /**
-     * Open cloud storage in Total Commander
-     */
-    fun openCloud(provider: CloudProvider, path: String = "/"): Boolean {
-        return try {
-            val uri = "${provider.urlScheme}$path"
-            val intent = Intent(ACTION_OPEN).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse(uri)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to open cloud storage", e)
-            false
-        }
+    private fun target(destinationDir: File, source: File, overwrite: Boolean): File {
+        val target = File(destinationDir, source.name)
+        if (target.exists() && !overwrite) throw FileAlreadyExistsException(target, reason = "already exists (overwrite not allowed)")
+        return target
     }
 
-    /**
-     * Open LAN/SMB share
-     */
-    fun openNetworkShare(
-        host: String,
-        share: String? = null,
-        username: String? = null,
-        password: String? = null
-    ): Boolean {
-        return try {
-            val uri = buildString {
-                append("smb://")
-                if (username != null) {
-                    append(username)
-                    if (password != null) append(":$password")
-                    append("@")
+    /** Copy files or directories (recursively) into [destination]; returns the copies. */
+    fun copyFiles(sources: List<String>, destination: String, overwrite: Boolean = false): List<File> {
+        val destDir = File(destination).apply { mkdirs() }
+        require(destDir.isDirectory) { "Not a directory: $destination" }
+        return sources.map { path ->
+            val source = File(path).also { require(it.exists()) { "No such file: $path" } }
+            val target = target(destDir, source, overwrite)
+            if (source.isDirectory) {
+                require(!destDir.canonicalPath.startsWith(source.canonicalPath + File.separator) && destDir.canonicalPath != source.canonicalPath) {
+                    "Cannot copy ${source.path} into itself"
                 }
-                append(host)
-                if (share != null) append("/$share")
+                source.copyRecursively(target, overwrite)
+            } else {
+                source.copyTo(target, overwrite)
+                target.setLastModified(source.lastModified())
             }
-
-            val intent = Intent(ACTION_OPEN).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse(uri)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to open network share", e)
-            false
+            target
         }
     }
 
-    /**
-     * Copy files
-     */
-    private fun copyFiles(
-        sources: List<String>,
-        destination: String,
-        options: FileOperationOptions
-    ): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                setPackage(TC_PACKAGE)
-                type = "*/*"
-                putParcelableArrayListExtra(
-                    Intent.EXTRA_STREAM,
-                    ArrayList(sources.map { Uri.parse("file://$it") })
-                )
-                putExtra("dest", destination)
-                putExtra("action", "copy")
-                putExtra("overwrite", options.overwrite)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /** Move files or directories into [destination] (rename, or copy and delete across volumes). */
+    fun moveFiles(sources: List<String>, destination: String, overwrite: Boolean = false): List<File> {
+        val destDir = File(destination).apply { mkdirs() }
+        require(destDir.isDirectory) { "Not a directory: $destination" }
+        return sources.map { path ->
+            val source = File(path).also { require(it.exists()) { "No such file: $path" } }
+            val target = target(destDir, source, overwrite)
+            if (overwrite && target.exists()) target.deleteRecursively()
+            if (!source.renameTo(target)) {
+                if (source.isDirectory) source.copyRecursively(target, overwrite) else source.copyTo(target, overwrite)
+                check(source.deleteRecursively()) { "Copied ${source.path} but could not delete the original" }
             }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to copy files", e)
-            false
+            target
         }
     }
 
-    /**
-     * Move files
-     */
-    private fun moveFiles(
-        sources: List<String>,
-        destination: String,
-        options: FileOperationOptions
-    ): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                setPackage(TC_PACKAGE)
-                type = "*/*"
-                putParcelableArrayListExtra(
-                    Intent.EXTRA_STREAM,
-                    ArrayList(sources.map { Uri.parse("file://$it") })
-                )
-                putExtra("dest", destination)
-                putExtra("action", "move")
-                putExtra("overwrite", options.overwrite)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to move files", e)
-            false
-        }
+    /** Delete files or directories (recursively); returns how many top-level items were deleted. */
+    fun deleteFiles(paths: List<String>): Int = paths.count { path ->
+        val file = File(path)
+        require(file.exists()) { "No such file: $path" }
+        check(file.deleteRecursively()) { "Could not delete $path" }
+        true
     }
 
-    /**
-     * Delete files
-     */
-    private fun deleteFiles(paths: List<String>): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_DELETE).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse("file://${paths.first()}")
-                if (paths.size > 1) {
-                    putExtra("files", paths.toTypedArray())
-                }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to delete files", e)
-            false
-        }
+    /** Rename [source] to [newName] within its directory. */
+    fun renameFile(source: String, newName: String): File {
+        require(newName.isNotBlank() && !newName.contains('/') && newName != "." && newName != "..") { "Invalid name: $newName" }
+        val file = File(source).also { require(it.exists()) { "No such file: $source" } }
+        val renamed = File(file.parentFile, newName)
+        require(!renamed.exists()) { "$newName already exists" }
+        check(file.renameTo(renamed)) { "Could not rename $source" }
+        return renamed
     }
 
-    /**
-     * Rename file
-     */
-    private fun renameFile(source: String, newName: String): Boolean {
-        return try {
-            val file = File(source)
-            val newFile = File(file.parent, newName)
-            file.renameTo(newFile)
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to rename file", e)
-            false
-        }
-    }
-
-    /**
-     * Create directory
-     */
-    private fun createDirectory(path: String): Boolean {
-        return try {
-            File(path).mkdirs()
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to create directory", e)
-            false
-        }
-    }
-
-    /**
-     * View file in Total Commander
-     */
-    private fun viewFile(path: String): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse("file://$path")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to view file", e)
-            false
-        }
-    }
-
-    /**
-     * Edit file in Total Commander's editor
-     */
-    private fun editFile(path: String): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_EDIT).apply {
-                setPackage(TC_PACKAGE)
-                data = Uri.parse("file://$path")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to edit file", e)
-            false
-        }
-    }
-
-    /**
-     * Send files via TC
-     */
-    private fun sendFiles(paths: List<String>): Boolean {
-        return try {
-            val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "*/*"
-                putParcelableArrayListExtra(
-                    Intent.EXTRA_STREAM,
-                    ArrayList(paths.map { Uri.parse("file://$it") })
-                )
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(Intent.createChooser(intent, "Send files"))
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to send files", e)
-            false
-        }
+    /** Create [path] and missing parents. */
+    fun createDirectory(path: String): File {
+        val dir = File(path)
+        check(dir.isDirectory || dir.mkdirs()) { "Could not create $path" }
+        return dir
     }
 
     // ========== Archive Operations ==========
 
-    /**
-     * Create archive
-     */
-    private fun createArchive(
-        sources: List<String>,
-        archivePath: String,
-        options: FileOperationOptions
-    ): Boolean {
-        return try {
-            val intent = Intent().apply {
-                setPackage(TC_PACKAGE)
-                action = "com.ghisler.android.TotalCommander.ACTION_PACK"
-                putExtra("files", sources.toTypedArray())
-                putExtra("archive", archivePath)
-                putExtra("format", options.archiveFormat.extension)
-                putExtra("level", options.compressionLevel)
-                if (options.password != null) {
-                    putExtra("password", options.password)
-                }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to create archive", e)
-            false
-        }
+    private fun requireZip(options: FileOperationOptions) {
+        require(options.archiveFormat == ArchiveFormat.ZIP) { "Only ZIP archives are supported, not ${options.archiveFormat}" }
+        require(options.password == null) { "Password-protected archives are not supported" }
     }
 
-    /**
-     * Extract archive
-     */
-    private fun extractArchive(
-        archivePath: String,
-        destination: String,
-        options: FileOperationOptions
-    ): Boolean {
-        return try {
-            val intent = Intent().apply {
-                setPackage(TC_PACKAGE)
-                action = "com.ghisler.android.TotalCommander.ACTION_UNPACK"
-                data = Uri.parse("file://$archivePath")
-                putExtra("dest", destination)
-                if (options.password != null) {
-                    putExtra("password", options.password)
+    /** Write a ZIP archive of [sources] (directories recursively) to [archivePath]. */
+    fun createArchive(sources: List<String>, archivePath: String, options: FileOperationOptions = FileOperationOptions()): File {
+        requireZip(options)
+        val archive = File(archivePath)
+        require(options.overwrite || !archive.exists()) { "$archivePath already exists" }
+        archive.parentFile?.mkdirs()
+        ZipOutputStream(archive.outputStream().buffered()).use { zip ->
+            zip.setLevel(options.compressionLevel.coerceIn(0, 9))
+            for (path in sources) {
+                val root = File(path).also { require(it.exists()) { "No such file: $path" } }
+                root.walkTopDown().forEach { file ->
+                    if (file.canonicalPath == archive.canonicalPath) return@forEach
+                    if (!options.includeHidden && file != root && file.isHidden) return@forEach
+                    val name = root.name + file.relativeTo(root).path.let { if (it.isEmpty()) "" else "/$it" }
+                    if (file.isDirectory) {
+                        zip.putNextEntry(ZipEntry("$name/").apply { time = file.lastModified() })
+                    } else {
+                        zip.putNextEntry(ZipEntry(name).apply { time = file.lastModified() })
+                        file.inputStream().use { it.copyTo(zip) }
+                    }
+                    zip.closeEntry()
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            ErrorHandler.logError(TAG, "Failed to extract archive", e)
-            false
         }
+        return archive
+    }
+
+    /** Extract the ZIP archive at [archivePath] into [destination]; returns the extracted files. */
+    fun extractArchive(archivePath: String, destination: String, options: FileOperationOptions = FileOperationOptions()): List<File> {
+        requireZip(options)
+        val archive = File(archivePath).also { require(it.isFile) { "No archive at $archivePath" } }
+        val destDir = File(destination).apply { mkdirs() }
+        val root = destDir.canonicalFile
+        val extracted = mutableListOf<File>()
+        ZipInputStream(archive.inputStream().buffered()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val out = File(root, ArchivePaths.safeEntryName(entry.name)).canonicalFile
+                require(out.path.startsWith(root.path + File.separator)) { "Archive entry escapes the destination: ${entry.name}" }
+                if (entry.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    require(options.overwrite || !out.exists()) { "${out.path} already exists" }
+                    out.parentFile?.mkdirs()
+                    out.outputStream().use { zip.copyTo(it) }
+                    if (entry.time > 0) out.setLastModified(entry.time)
+                    extracted += out
+                }
+            }
+        }
+        return extracted
     }
 
     // ========== Directory Operations ==========
@@ -770,7 +639,7 @@ class TotalCommanderService private constructor(
                         }
                         SyncMode.TWO_WAY -> {
                             !destFile.exists() ||
-                                    sourceFile.lastModified() != destFile.lastModified()
+                                    sourceFile.lastModified() > destFile.lastModified()
                         }
                         SyncMode.UPDATE -> {
                             destFile.exists() &&
@@ -791,6 +660,23 @@ class TotalCommanderService private constructor(
                 }
             }
 
+            // Two-way: files only in, or newer in, the destination flow back to the source
+            if (mode == SyncMode.TWO_WAY) {
+                for (destFile in destDir.walkTopDown().filter { it.isFile }.toList()) {
+                    val sourceFile = File(sourceDir, destFile.relativeTo(destDir).path)
+                    if (!sourceFile.exists() || destFile.lastModified() > sourceFile.lastModified()) {
+                        try {
+                            sourceFile.parentFile?.mkdirs()
+                            destFile.copyTo(sourceFile, overwrite = true)
+                            sourceFile.setLastModified(destFile.lastModified())
+                            filesCopied++
+                        } catch (e: Exception) {
+                            errors.add("Failed to copy ${destFile.path}: ${e.message}")
+                        }
+                    }
+                }
+            }
+
             // For mirror mode, delete files not in source
             if (mode == SyncMode.MIRROR) {
                 val destFiles = destDir.walkTopDown()
@@ -803,7 +689,7 @@ class TotalCommanderService private constructor(
 
                     if (!sourceFile.exists()) {
                         try {
-                            destFile.delete()
+                            check(destFile.delete()) { "delete refused" }
                             filesDeleted++
                         } catch (e: Exception) {
                             errors.add("Failed to delete ${destFile.path}: ${e.message}")
@@ -827,107 +713,47 @@ class TotalCommanderService private constructor(
         )
     }
 
-    // ========== Convenience Methods ==========
+    // ========== Common directories ==========
 
     /**
-     * Get common directories
+     * Common directories. On Android 13+ the public directories are only listable through
+     * MediaStore or a folder the user picked ([addTree]); [File] access works for the app's own
+     * directories.
      */
     object Paths {
-        val downloads: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_DOWNLOADS
-        ).absolutePath
-
-        val documents: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_DOCUMENTS
-        ).absolutePath
-
-        val pictures: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_PICTURES
-        ).absolutePath
-
-        val music: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_MUSIC
-        ).absolutePath
-
-        val movies: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_MOVIES
-        ).absolutePath
-
-        val dcim: String get() = Environment.getExternalStoragePublicDirectory(
-            Environment.DIRECTORY_DCIM
-        ).absolutePath
-
+        val downloads: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+        val documents: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS).absolutePath
+        val pictures: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).absolutePath
+        val music: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC).absolutePath
+        val movies: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES).absolutePath
+        val dcim: String get() = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).absolutePath
         val external: String get() = Environment.getExternalStorageDirectory().absolutePath
     }
 
-    /**
-     * Quick copy
-     */
-    fun copy(source: String, destination: String): Boolean {
-        return executeOperation(
-            FileOperation(
-                type = OperationType.COPY,
-                sources = listOf(source),
-                destination = destination
-            )
-        )
-    }
+    /** The app's own external files directory (always accessible), or its internal one. */
+    val appStorage: File get() = context.getExternalFilesDir(null) ?: context.filesDir
 
-    /**
-     * Quick move
-     */
-    fun move(source: String, destination: String): Boolean {
-        return executeOperation(
-            FileOperation(
-                type = OperationType.MOVE,
-                sources = listOf(source),
-                destination = destination
-            )
-        )
-    }
+    // ========== Convenience Methods ==========
 
-    /**
-     * Quick delete
-     */
-    fun delete(path: String): Boolean {
-        return executeOperation(
-            FileOperation(
-                type = OperationType.DELETE,
-                sources = listOf(path)
-            )
-        )
-    }
+    /** Copy one file or directory into [destination]. */
+    suspend fun copy(source: String, destination: String): Result<String> =
+        executeOperation(FileOperation(OperationType.COPY, listOf(source), destination))
 
-    /**
-     * Quick zip
-     */
-    fun zip(sources: List<String>, archivePath: String, password: String? = null): Boolean {
-        return executeOperation(
-            FileOperation(
-                type = OperationType.ARCHIVE,
-                sources = sources,
-                destination = archivePath,
-                options = FileOperationOptions(
-                    archiveFormat = ArchiveFormat.ZIP,
-                    password = password
-                )
-            )
-        )
-    }
+    /** Move one file or directory into [destination]. */
+    suspend fun move(source: String, destination: String): Result<String> =
+        executeOperation(FileOperation(OperationType.MOVE, listOf(source), destination))
 
-    /**
-     * Quick unzip
-     */
-    fun unzip(archivePath: String, destination: String, password: String? = null): Boolean {
-        return executeOperation(
-            FileOperation(
-                type = OperationType.EXTRACT,
-                sources = listOf(archivePath),
-                destination = destination,
-                options = FileOperationOptions(password = password)
-            )
-        )
-    }
+    /** Delete one file or directory. */
+    suspend fun delete(path: String): Result<String> =
+        executeOperation(FileOperation(OperationType.DELETE, listOf(path)))
+
+    /** ZIP [sources] into [archivePath]. */
+    suspend fun zip(sources: List<String>, archivePath: String): Result<String> =
+        executeOperation(FileOperation(OperationType.ARCHIVE, sources, archivePath))
+
+    /** Extract the ZIP at [archivePath] into [destination]. */
+    suspend fun unzip(archivePath: String, destination: String): Result<String> =
+        executeOperation(FileOperation(OperationType.EXTRACT, listOf(archivePath), destination))
 
     /**
      * Find files by extension
@@ -959,6 +785,48 @@ class TotalCommanderService private constructor(
         val extensions = listOf("mp4", "mkv", "avi", "mov", "wmv", "flv", "webm")
         return extensions.flatMap { findByExtension(directory, it) }
     }
+
+    // ========== Storage Access Framework trees ==========
+
+    /** Operations on user-picked folders (and any other [DocumentFile]). */
+    val documents: DocumentTreeOperations by lazy { DocumentTreeOperations(context.contentResolver) }
+
+    /**
+     * Remember the folder the user picked (`ACTION_OPEN_DOCUMENT_TREE` result) and keep read/write
+     * access to it across restarts.
+     */
+    fun addTree(treeUri: Uri) {
+        context.contentResolver.takePersistableUriPermission(
+            treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val trees = prefs.getStringSet(PREF_TREES, emptySet()).orEmpty() + treeUri.toString()
+        prefs.edit().putStringSet(PREF_TREES, trees).apply()
+    }
+
+    /** Forget a picked folder and release its permission. */
+    fun removeTree(treeUri: Uri) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(
+                treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(PREF_TREES, prefs.getStringSet(PREF_TREES, emptySet()).orEmpty() - treeUri.toString()).apply()
+    }
+
+    /** Folders the user picked whose permission is still held. */
+    fun trees(): List<Uri> {
+        val held = context.contentResolver.persistedUriPermissions.filter { it.isWritePermission }.map { it.uri.toString() }.toSet()
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet(PREF_TREES, emptySet()).orEmpty()
+            .filter { it in held }.map(Uri::parse)
+    }
+
+    /** The picked folder [treeUri] as a [DocumentFile]. */
+    fun treeDocument(treeUri: Uri): DocumentFile =
+        DocumentFile.fromTreeUri(context, treeUri) ?: throw IllegalArgumentException("Not a document tree: $treeUri")
+
+    // ========== Storage statistics ==========
 
     /**
      * Get storage stats

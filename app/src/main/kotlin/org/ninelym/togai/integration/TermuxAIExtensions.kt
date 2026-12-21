@@ -267,7 +267,7 @@ suspend fun TermuxIntegrationService.httpRequest(
     body: String? = null
 ): CommandResult {
     val command = buildString {
-        append("curl -s -X $method")
+        append("curl -s -X ").append(shellQuote(method))
         headers.forEach { (key, value) ->
             append(" -H ").append(shellQuote("$key: $value"))
         }
@@ -280,12 +280,13 @@ suspend fun TermuxIntegrationService.httpRequest(
 }
 
 /**
- * Monitor a log file in real-time
+ * The last [lines] lines of a log file, emitted line by line. A snapshot, not a follow
+ * (`tail -f` would never finish, and Termux only returns output when a command ends).
  */
 fun TermuxIntegrationService.tailLog(
     logPath: String,
     lines: Int = 50
-) = observeCommandOutput("tail -f -n $lines ${shellPath(logPath)}")
+) = observeCommandOutput("tail -n $lines ${shellPath(logPath)}")
 
 /**
  * Search for files matching a pattern
