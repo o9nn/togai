@@ -16,12 +16,18 @@ import kotlin.random.Random
  * - Artificial Bee Colony (ABC) for resource allocation
  * - Firefly Algorithm (FA) for synchronization and clustering
  *
- * These algorithms enable decentralized, emergent intelligence that can
- * solve complex optimization problems without centralized control.
+ * All four are classical randomised metaheuristics run in this process (the "swarm" is a set of
+ * simulated agents, not separate devices); they return a good solution found by stochastic
+ * search, not a guaranteed optimum. Their randomness is the algorithms' own sampling: set
+ * [SwarmConfig.randomSeed] to make runs reproducible (each engine instance owns its generator, so
+ * the same sequence of calls on a seeded engine gives the same results).
  */
 class SwarmIntelligenceEngine(
     private val config: SwarmConfig = SwarmConfig()
 ) {
+
+    /** Source of all sampling in this engine; seeded when [SwarmConfig.randomSeed] is set. */
+    private val random: Random = config.randomSeed?.let { Random(it) } ?: Random.Default
 
     private val activeSwarms = ConcurrentHashMap<String, SwarmState>()
     private val pheromoneTrails = ConcurrentHashMap<String, PheromoneMatrix>()
@@ -37,7 +43,9 @@ class SwarmIntelligenceEngine(
         val explorationRate: Float = 0.3f,
         val inertiaWeight: Float = 0.7f,
         val cognitiveCoefficient: Float = 1.5f,
-        val socialCoefficient: Float = 1.5f
+        val socialCoefficient: Float = 1.5f,
+        /** Seed for the engine's random generator; null uses the unseeded default generator. */
+        val randomSeed: Long? = null
     )
 
     /**
@@ -200,7 +208,7 @@ class SwarmIntelligenceEngine(
             val normalized = probabilities.map { it / sum }
 
             // Roulette wheel selection
-            val r = Random.nextFloat()
+            val r = random.nextFloat()
             var cumulative = 0f
             var selectedIndex = 0
 
@@ -265,10 +273,10 @@ class SwarmIntelligenceEngine(
         // Initialize particles
         val particles = (0 until populationSize).map { id ->
             val position = FloatArray(dimensions) {
-                Random.nextFloat() * (bounds.second - bounds.first) + bounds.first
+                random.nextFloat() * (bounds.second - bounds.first) + bounds.first
             }
             val velocity = FloatArray(dimensions) {
-                (Random.nextFloat() - 0.5f) * (bounds.second - bounds.first) * 0.1f
+                (random.nextFloat() - 0.5f) * (bounds.second - bounds.first) * 0.1f
             }
             val fitness = objectiveFunction(position)
 
@@ -300,9 +308,9 @@ class SwarmIntelligenceEngine(
                 // Update velocity
                 val newVelocity = FloatArray(dimensions) { d ->
                     val inertia = config.inertiaWeight * particle.velocity[d]
-                    val cognitive = config.cognitiveCoefficient * Random.nextFloat() *
+                    val cognitive = config.cognitiveCoefficient * random.nextFloat() *
                             (particle.personalBest[d] - particle.position[d])
-                    val social = config.socialCoefficient * Random.nextFloat() *
+                    val social = config.socialCoefficient * random.nextFloat() *
                             (globalBest.position[d] - particle.position[d])
 
                     (inertia + cognitive + social).coerceIn(
@@ -414,7 +422,7 @@ class SwarmIntelligenceEngine(
 
         val foodSources = (0 until numEmployed).map {
             val position = FloatArray(dimensions) {
-                Random.nextFloat() * (bounds.second - bounds.first) + bounds.first
+                random.nextFloat() * (bounds.second - bounds.first) + bounds.first
             }
             FoodSource(position, objectiveFunction(position))
         }.toMutableList()
@@ -432,11 +440,11 @@ class SwarmIntelligenceEngine(
             // Employed bee phase
             for (i in foodSources.indices) {
                 val source = foodSources[i]
-                val neighbor = (foodSources.indices - i).random()
+                val neighbor = (foodSources.indices - i).random(random)
 
                 // Generate new candidate solution
                 val newPosition = FloatArray(dimensions) { d ->
-                    val phi = Random.nextFloat() * 2 - 1
+                    val phi = random.nextFloat() * 2 - 1
                     (source.position[d] + phi * (source.position[d] - foodSources[neighbor].position[d]))
                         .coerceIn(bounds.first, bounds.second)
                 }
@@ -470,7 +478,7 @@ class SwarmIntelligenceEngine(
             // Onlooker bee phase
             repeat(numEmployed) {
                 // Select food source based on probability
-                val r = Random.nextFloat()
+                val r = random.nextFloat()
                 var cumulative = 0f
                 var selectedIndex = 0
 
@@ -483,10 +491,10 @@ class SwarmIntelligenceEngine(
                 }
 
                 val source = foodSources[selectedIndex]
-                val neighbor = (foodSources.indices - selectedIndex).random()
+                val neighbor = (foodSources.indices - selectedIndex).random(random)
 
                 val newPosition = FloatArray(dimensions) { d ->
-                    val phi = Random.nextFloat() * 2 - 1
+                    val phi = random.nextFloat() * 2 - 1
                     (source.position[d] + phi * (source.position[d] - foodSources[neighbor].position[d]))
                         .coerceIn(bounds.first, bounds.second)
                 }
@@ -505,7 +513,7 @@ class SwarmIntelligenceEngine(
             for (i in foodSources.indices) {
                 if (foodSources[i].trials > limitTrials) {
                     val position = FloatArray(dimensions) {
-                        Random.nextFloat() * (bounds.second - bounds.first) + bounds.first
+                        random.nextFloat() * (bounds.second - bounds.first) + bounds.first
                     }
                     foodSources[i] = FoodSource(position, objectiveFunction(position), 0)
                 }
@@ -576,7 +584,7 @@ class SwarmIntelligenceEngine(
         // Initialize fireflies
         val fireflies = (0 until populationSize).map {
             val position = FloatArray(dimensions) {
-                Random.nextFloat() * (bounds.second - bounds.first) + bounds.first
+                random.nextFloat() * (bounds.second - bounds.first) + bounds.first
             }
             Firefly(position, objectiveFunction(position))
         }.toMutableList()
@@ -616,7 +624,7 @@ class SwarmIntelligenceEngine(
 
                         // Move towards brighter firefly
                         for (d in 0 until dimensions) {
-                            val randomness = currentAlpha * (Random.nextFloat() - 0.5f) *
+                            val randomness = currentAlpha * (random.nextFloat() - 0.5f) *
                                     (bounds.second - bounds.first)
                             fireflies[i].position[d] = (
                                 fireflies[i].position[d] +

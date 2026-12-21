@@ -74,7 +74,7 @@ class Phase5Demo {
         // Process some Scheme expressions
         cognitiveEngine.processSchemeExpression("(similar visual_processing pattern_recognition)")
         cognitiveEngine.processSchemeExpression("(implies language_understanding communication)")
-        cognitiveEngine.processSchemeExpression("(evaluation decision_making context)")
+        cognitiveEngine.processSchemeExpression("(inherit decision_making cognition)")
         
         // Perform initial ECAN attention allocation
         cognitiveEngine.performAttentionAllocation()

@@ -67,6 +67,19 @@ class TensorFragmentProcessor {
         )
     }
     
+    /** Every stored fragment, in insertion order. */
+    fun getAllFragments(): List<TensorFragment> = fragments.values.toList()
+
+    /** Store [fragment] under its id, replacing any fragment with the same id. */
+    fun putFragment(fragment: TensorFragment) {
+        fragments[fragment.id] = fragment
+    }
+
+    /** Remove every stored fragment. */
+    fun clear() {
+        fragments.clear()
+    }
+
     /**
      * Cleanup old fragments based on age and attention
      */

@@ -3,6 +3,7 @@
 plugins {
     `java-library`
     kotlin("jvm")
+    // @Serializable wire/snapshot classes (mesh API, sync, hypergraph persistence); version from the root build
     kotlin("plugin.serialization")
     jacoco
 }
