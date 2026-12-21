@@ -19,11 +19,13 @@ import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.LlamaCppModel
 import org.ninelym.llm.ModelEndpointConfig
 import org.ninelym.native.NativeLibraryLoader
+import org.ninelym.togai.integration.TermuxIntegrationService
 import java.io.File
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * Runs on a device or emulator against the installed app: native libraries, on-device llama.cpp,
- * the ggml kernel, chat through a served model, memories and the launched UI.
+ * the ggml kernel, chat through a served model, memories, Termux commands and the launched UI.
  *
  * Instrumentation arguments (each test that needs one is skipped without it):
  * - `llmBaseUrl`, `llmModel`: an OpenAI-compatible server the device can reach
@@ -109,6 +111,19 @@ class DeviceSmokeTest {
         val found = store.search("where is the car parked").hits
         assertTrue("memory not found: $found", found.any { it.entry.content.contains("level 4") })
         store.delete(saved.entry.id)
+    }
+
+    @Test
+    fun termuxRunsACommandAndReportsItsOutput(): Unit = runBlocking {
+        // Needs Termux installed, allow-external-apps=true in ~/.termux/termux.properties,
+        // and "Run commands in Termux environment" granted to Togai
+        val termux = TermuxIntegrationService.getInstance(app)
+        assumeTrue("Termux not set up", termux.checkTermuxStatus().isFullyAvailable)
+        val marker = "togai-${System.nanoTime()}"
+        val result = termux.executeCommand("echo $marker; echo oops >&2; exit 3", timeout = 120.seconds)
+        assertEquals(result.toSummary(), 3, result.exitCode)
+        assertEquals(marker, result.stdout.trim())
+        assertEquals("oops", result.stderr.trim())
     }
 
     private companion object {
