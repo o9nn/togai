@@ -173,9 +173,9 @@ class AnalyticsMonitoringService(
     }
 
     /** A foreground session started (the first activity became visible). */
-    fun sessionStarted() {
+    fun sessionStarted(at: Long = clock()) {
         if (!settings.localEnabled || openSession != null) return
-        val session = SessionRecord(clock(), null)
+        val session = SessionRecord(at, null)
         openSession = session
         sessionLog.add(session)
         val id = CompletableDeferred<Long>()
@@ -186,10 +186,10 @@ class AnalyticsMonitoringService(
     }
 
     /** The foreground session ended (the last visible activity stopped). */
-    fun sessionEnded() {
+    fun sessionEnded(at: Long = clock()) {
         val session = openSession ?: return
         openSession = null
-        val ended = session.copy(endTime = clock())
+        val ended = session.copy(endTime = at)
         synchronized(sessionLog) {
             val index = sessionLog.indexOfFirst { it === session }
             if (index >= 0) sessionLog[index] = ended

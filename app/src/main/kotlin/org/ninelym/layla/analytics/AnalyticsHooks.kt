@@ -15,16 +15,47 @@ import org.ninelym.layla.chat.MessageState
  * activity becomes visible and ends when the last one stops (configuration changes don't end it).
  * Register it with `Application.registerActivityLifecycleCallbacks`.
  */
-class SessionTracker(private val analytics: AnalyticsMonitoringService) : Application.ActivityLifecycleCallbacks {
+class SessionTracker private constructor(
+    private val analytics: AnalyticsMonitoringService?,
+    private val events: kotlinx.coroutines.channels.Channel<(AnalyticsMonitoringService) -> Unit>?
+) : Application.ActivityLifecycleCallbacks {
+
+    /** Records sessions in [analytics] directly. */
+    constructor(analytics: AnalyticsMonitoringService) : this(analytics, null)
+
+    /**
+     * Records sessions in the analytics service [analytics] returns once it is available, so the
+     * tracker can be registered at startup without building the service on the main thread.
+     * Events keep their own timestamps and order.
+     */
+    constructor(scope: CoroutineScope, analytics: suspend () -> AnalyticsMonitoringService) :
+        this(null, kotlinx.coroutines.channels.Channel(kotlinx.coroutines.channels.Channel.UNLIMITED)) {
+        val queue = events!!
+        scope.launch {
+            val service = analytics()
+            for (event in queue) event(service)
+        }
+    }
+
     private var started = 0
 
+    private fun record(event: (AnalyticsMonitoringService) -> Unit) {
+        analytics?.let(event) ?: events?.trySend(event)
+    }
+
     override fun onActivityStarted(activity: Activity) {
-        if (started++ == 0) analytics.sessionStarted()
+        if (started++ == 0) {
+            val at = System.currentTimeMillis()
+            record { if (analytics != null) it.sessionStarted() else it.sessionStarted(at) }
+        }
     }
 
     override fun onActivityStopped(activity: Activity) {
         started = maxOf(0, started - 1)
-        if (started == 0 && !activity.isChangingConfigurations) analytics.sessionEnded()
+        if (started == 0 && !activity.isChangingConfigurations) {
+            val at = System.currentTimeMillis()
+            record { if (analytics != null) it.sessionEnded() else it.sessionEnded(at) }
+        }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

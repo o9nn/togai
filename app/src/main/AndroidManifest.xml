@@ -258,6 +258,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- Firebase Analytics runs only after the user opts in to cloud analytics: its components
+             stay disabled until then (enabled at runtime by FirebaseMeasurementComponents) -->
+        <service
+            android:name="com.google.android.gms.measurement.AppMeasurementService"
+            android:enabled="false"
+            tools:replace="android:enabled" />
+        <service
+            android:name="com.google.android.gms.measurement.AppMeasurementJobService"
+            android:enabled="false"
+            tools:replace="android:enabled" />
+        <receiver
+            android:name="com.google.android.gms.measurement.AppMeasurementReceiver"
+            android:enabled="false"
+            tools:replace="android:enabled" />
+
     </application>
 
 </manifest>
