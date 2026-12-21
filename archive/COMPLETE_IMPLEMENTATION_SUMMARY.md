@@ -388,7 +388,7 @@ This document provides a comprehensive overview of the complete 9mly implementat
 │   └── ai/                             # Base AI components
 ├── src/test/kotlin/                    # Test suites
 │   ├── org/ninelym/layla/              # Layla tests (118+ tests)
-│   └── org/ninelym/cognitive/          # Cognitive tests (89+ tests)
+│   └── org/ninecog/cognitive/          # Cognitive tests (89+ tests)
 │       ├── metacognition/              # Phase 5 tests
 │       │   ├── MetaCognitivePathwaySystemTest.kt (215 lines)
 │       │   ├── EvolutionaryOptimizerTest.kt (224 lines)

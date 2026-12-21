@@ -8,10 +8,10 @@ echo ""
 echo "📁 Checking Phase 5 file structure..."
 
 FILES=(
-    "src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt"
-    "src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt"
-    "src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt"
-    "src/main/kotlin/org/ninelym/cognitive/Phase5Demo.kt"
+    "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt"
+    "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt"
+    "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt"
+    "cognitive/src/main/kotlin/org/ninecog/cognitive/Phase5Demo.kt"
     "docs/PHASE5_RECURSIVE_META_COGNITION.md"
 )
 
@@ -29,64 +29,64 @@ echo "🧠 Analyzing Phase 5 implementation..."
 
 # Check key components in MetaCognitivePathwaySystem
 echo "🔍 Meta-Cognitive Pathways:"
-if grep -q "performIntrospection" src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
+if grep -q "performIntrospection" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
     echo "  ✅ Introspection capability"
 fi
-if grep -q "extractCognitiveRules" src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
+if grep -q "extractCognitiveRules" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
     echo "  ✅ Rule extraction"
 fi
-if grep -q "selfObservationPatterns" src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
+if grep -q "selfObservationPatterns" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt; then
     echo "  ✅ Self-observation patterns"
 fi
 
 # Check key components in EvolutionaryOptimizer
 echo "🧬 Evolutionary Optimization:"
-if grep -q "evolveSystem" src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt; then
+if grep -q "evolveSystem" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt; then
     echo "  ✅ System evolution"
 fi
-if grep -q "geneticAlgorithm\|crossover\|mutate" src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt; then
+if grep -q "geneticAlgorithm\|crossover\|mutate" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt; then
     echo "  ✅ Genetic algorithms"
 fi
-if grep -q "evaluateFitness" src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt; then
+if grep -q "evaluateFitness" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt; then
     echo "  ✅ Fitness evaluation"
 fi
 
 # Check key components in RecursiveVerificationSystem
 echo "🔄 Recursive Verification:"
-if grep -q "performRecursiveVerification" src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt; then
+if grep -q "performRecursiveVerification" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt; then
     echo "  ✅ Recursive verification"
 fi
-if grep -q "feedbackLoop\|applyFeedback" src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt; then
+if grep -q "feedbackLoop\|applyFeedback" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt; then
     echo "  ✅ Feedback loops"
 fi
-if grep -q "metaVerification\|MetaMetaVerification" src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt; then
+if grep -q "metaVerification\|MetaMetaVerification" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt; then
     echo "  ✅ Meta-verification"
 fi
 
 # Check CognitiveEngine integration
 echo "🤖 Cognitive Engine Integration:"
-if grep -q "performMetaCognitiveIntrospection" src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt; then
+if grep -q "performMetaCognitiveIntrospection" cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt; then
     echo "  ✅ Meta-cognitive methods"
 fi
-if grep -q "evolveCognitiveSystem" src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt; then
+if grep -q "evolveCognitiveSystem" cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt; then
     echo "  ✅ Evolution methods"
 fi
-if grep -q "performRecursiveVerification" src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt; then
+if grep -q "performRecursiveVerification" cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt; then
     echo "  ✅ Verification methods"
 fi
-if grep -q "getPhase5TensorSignature" src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt; then
+if grep -q "getPhase5TensorSignature" cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt; then
     echo "  ✅ Phase 5 tensor signature"
 fi
 
 # Check tensor signature implementation
 echo "🎯 Tensor Signature Analysis:"
-if grep -q "rules.*mutability.*fitness.*introspect" src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt; then
+if grep -q "rules.*mutability.*fitness.*introspect" cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt; then
     echo "  ✅ Tensor signature [rules, mutability, fitness, introspect]"
 fi
 
 # Check demo comprehensiveness
 echo "🎪 Demo Implementation:"
-demo_functions=$(grep -c "demonstrate.*" src/main/kotlin/org/ninelym/cognitive/Phase5Demo.kt)
+demo_functions=$(grep -c "demonstrate.*" cognitive/src/main/kotlin/org/ninecog/cognitive/Phase5Demo.kt)
 echo "  ✅ $demo_functions demonstration functions"
 
 # Count total lines of Phase 5 code
@@ -121,7 +121,7 @@ concepts=(
 )
 
 for concept in "${concepts[@]}"; do
-    count=$(grep -ri "$concept" src/main/kotlin/org/ninelym/cognitive/metacognition/ docs/PHASE5_RECURSIVE_META_COGNITION.md | wc -l)
+    count=$(grep -ri "$concept" cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/ docs/PHASE5_RECURSIVE_META_COGNITION.md | wc -l)
     echo "  • $concept: $count references"
 done
 

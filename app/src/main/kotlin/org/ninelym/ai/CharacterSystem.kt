@@ -1,7 +1,7 @@
 package org.ninelym.ai
 
 import org.ninelym.llm.PersonaPrompt
-import org.ninelym.cognitive.CognitiveTensor
+import org.ninecog.cognitive.CognitiveTensor
 import java.util.concurrent.ConcurrentHashMap
 
 /**

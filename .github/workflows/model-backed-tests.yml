@@ -87,7 +87,7 @@ jobs:
         run: |
           chmod +x gradlew
           # Runs the unit tests and writes the JaCoCo coverage report
-          ./gradlew :app:createDebugUnitTestCoverageReport --stacktrace
+          ./gradlew :cognitive:test :app:createDebugUnitTestCoverageReport --stacktrace
 
       - name: Upload test reports and server logs
         if: always()
@@ -98,7 +98,9 @@ jobs:
             app/build/reports/tests/
             app/build/test-results/
             app/build/reports/coverage/
-            app/build/reports/docmetrics/
+            cognitive/build/reports/tests/
+            cognitive/build/reports/jacoco/
+            cognitive/build/reports/docmetrics/
             chat.log
             media.log
             vision.log

@@ -88,7 +88,7 @@
   - Throughput measurements (ops/sec)
   - Comparative benchmarks across backends
   - Performance recommendations generation
-  - **Location**: `app/src/main/kotlin/org/ninelym/cognitive/neural/TensorBenchmarkFramework.kt`
+  - **Location**: `cognitive/src/main/kotlin/org/ninecog/cognitive/neural/TensorBenchmarkFramework.kt`
   - **Status**: Validated and ready to use native kernel
 
 ### Benchmark Features:
@@ -128,7 +128,7 @@
   - Tensor signature validation
   - Cross-backend verification
   - Comprehensive test reports
-  - **Location**: `app/src/main/kotlin/org/ninelym/cognitive/neural/NeuralSymbolicVerificationSystem.kt`
+  - **Location**: `cognitive/src/main/kotlin/org/ninecog/cognitive/neural/NeuralSymbolicVerificationSystem.kt`
   - **Status**: Validated and ready to use native kernel
 
 ### Verification Features:
@@ -166,7 +166,7 @@
     - Tensor signature compliance
     - Cognitive system integration
   - Graceful handling of native library absence
-  - **Location**: `app/src/test/kotlin/org/ninelym/cognitive/neural/Phase3IntegrationTest.kt`
+  - **Location**: `cognitive/src/test/kotlin/org/ninecog/cognitive/neural/Phase3IntegrationTest.kt`
 
 ### Test Cases:
 
@@ -291,7 +291,7 @@
 ./gradlew :app:externalNativeBuildDebug
 
 # 2. Run tests
-./gradlew :app:testDebugUnitTest --tests "*.Phase3IntegrationTest"
+./gradlew :cognitive:test --tests "*.Phase3IntegrationTest"
 
 # 3. Deploy to device
 ./gradlew :app:installDebug

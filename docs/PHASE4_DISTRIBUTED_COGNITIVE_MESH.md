@@ -447,7 +447,7 @@ meshStream.collect { update ->
 ## File Structure
 
 ```
-src/main/kotlin/org/ninelym/cognitive/
+cognitive/src/main/kotlin/org/ninecog/cognitive/
 ├── api/
 │   └── CognitiveMeshAPI.kt           # Core API server implementation
 ├── embodiment/

@@ -99,14 +99,14 @@ Total Compilation Errors: 200+
 ## Files Requiring Immediate Attention
 
 ### Critical Priority
-1. `src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt` - Syntax error
-2. `src/main/kotlin/org/ninelym/cognitive/hypergraph/Hypergraph.kt` - Missing methods
-3. `src/main/kotlin/org/ninelym/cognitive/ecan/ECANScheduler.kt` - Incomplete implementation
+1. `cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt` - Syntax error
+2. `cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/Hypergraph.kt` - Missing methods
+3. `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANScheduler.kt` - Incomplete implementation
 
 ### High Priority
 4. `src/main/kotlin/org/ninelym/layla/ui/ResponsiveUIFramework.kt` - Missing dependencies
-5. `src/main/kotlin/org/ninelym/cognitive/Phase6Demo.kt` - Multiple errors
-6. `src/main/kotlin/org/ninelym/cognitive/Phase4Demo.kt` - Deprecated patterns
+5. `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase6Demo.kt` - Multiple errors
+6. `cognitive/src/main/kotlin/org/ninecog/cognitive/Phase4Demo.kt` - Deprecated patterns
 
 ### Medium Priority
 7. All test files - Need dependency updates

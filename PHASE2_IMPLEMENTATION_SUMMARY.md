@@ -38,7 +38,7 @@ val reconstructed = ecanTaskToTensor(ecanTask, context = 0.7f)
 
 ### 1. ECANKernel (313 lines)
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/ecan/ECANKernel.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANKernel.kt`
 
 **Key Features**:
 - Economic attention allocation with resource banking
@@ -66,7 +66,7 @@ fun runAttentionCycle(): AttentionAllocationResult
 
 ### 2. ECANScheduler (343 lines)
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/ecan/ECANScheduler.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANScheduler.kt`
 
 **Key Features**:
 - Dynamic task prioritization based on multiple factors
@@ -103,7 +103,7 @@ priority = basePriority
 
 ### 3. Hypergraph Integration
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/hypergraph/Hypergraph.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/Hypergraph.kt`
 
 **Mesh Connectivity** (150 lines):
 ```kotlin
@@ -139,7 +139,7 @@ Features:
 
 ### 4. CognitiveEngine Integration
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt`
 
 **ECAN API** (10 methods):
 ```kotlin
@@ -159,7 +159,7 @@ Provides unified access to all ECAN functionality through a single interface.
 
 ### 5. Verification System
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/verification/CognitiveVerificationSystem.kt`
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/verification/CognitiveVerificationSystem.kt`
 
 **ECAN Verification** (150 lines):
 ```kotlin
@@ -188,7 +188,7 @@ fun verifyECANSystem(
 
 ### 6. Demonstration System
 
-**File**: `src/main/kotlin/org/ninelym/cognitive/ecan/ECANDemo.kt` (272 lines)
+**File**: `cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANDemo.kt` (272 lines)
 
 **Comprehensive demos** (6 scenarios):
 1. ECAN Kernel & Resource Management
@@ -202,7 +202,7 @@ Demonstrates all Phase 2 capabilities with realistic examples.
 
 ### 7. Test Suite
 
-**File**: `src/test/kotlin/org/ninelym/cognitive/ecan/ECANTest.kt` (288 lines)
+**File**: `cognitive/src/test/kotlin/org/ninecog/cognitive/ecan/ECANTest.kt` (288 lines)
 
 **Test Coverage** (14 tests):
 1. `testECANKernelCreation` - Initialization

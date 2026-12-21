@@ -40,30 +40,34 @@ gradle test
 
 ```
 togai/
-├── src/
-│   ├── main/kotlin/org/ninelym/    # Kotlin source code
-│   │   ├── ai/                     # AI system (characters, inference, privacy)
-│   │   │   └── wonderful/          # Advanced AI features (Toga, emotions, memory)
-│   │   ├── cognitive/              # Cognitive computing engine
-│   │   │   ├── ecan/               # ECAN attention system
-│   │   │   ├── hypergraph/         # Hypergraph data structures
-│   │   │   ├── metacognition/      # Meta-cognitive systems
-│   │   │   ├── planetary/          # Planetary neural network
-│   │   │   └── unification/        # Cognitive unification
-│   │   └── layla/                  # Layla assistant services
-│   │       ├── auth/               # Authentication
-│   │       ├── billing/            # Billing system
-│   │       ├── calendar/           # Calendar integration
-│   │       ├── chat/               # Chat service
-│   │       ├── character/          # Character system
-│   │       ├── document/           # Document processing
-│   │       ├── inference/          # AI inference
-│   │       ├── privacy/            # Privacy features
-│   │       ├── sd/                 # Stable Diffusion
-│   │       ├── tasker/             # Tasker integration
-│   │       └── voice/              # Voice I/O
-│   ├── test/kotlin/                # Kotlin tests
-│   └── smali/                      # Decompiled Android bytecode
+├── cognitive/                      # Cognitive engine: Gradle module :cognitive (plain Kotlin/JVM library)
+│   ├── src/main/kotlin/org/ninecog/cognitive/
+│   │   ├── ecan/                   # ECAN attention system
+│   │   ├── hypergraph/             # Hypergraph data structures
+│   │   ├── metacognition/          # Meta-cognitive systems
+│   │   ├── planetary/              # Planetary neural network
+│   │   └── unification/            # Cognitive unification
+│   └── src/test/kotlin/org/ninecog/cognitive/   # Engine tests (./gradlew :cognitive:test)
+├── app/                            # Android app: Gradle module :app, depends on :cognitive
+│   └── src/
+│       ├── main/kotlin/org/ninelym/
+│       │   ├── ai/                 # AI system (characters, inference, privacy); CognitiveAIIntegration
+│       │   │   └── wonderful/      # Advanced AI features (Toga, emotions, memory)
+│       │   └── layla/              # Layla assistant services
+│       │       ├── auth/           # Authentication
+│       │       ├── billing/        # Billing system
+│       │       ├── calendar/       # Calendar integration
+│       │       ├── chat/           # Chat service
+│       │       ├── character/      # Character system
+│       │       ├── document/       # Document processing
+│       │       ├── inference/      # AI inference
+│       │       ├── privacy/        # Privacy features
+│       │       ├── sd/             # Stable Diffusion
+│       │       ├── tasker/         # Tasker integration
+│       │       └── voice/          # Voice I/O
+│       ├── main/cpp/               # Native code (JNI bridge, incl. the cognitive GGML kernel)
+│       └── test/kotlin/            # App tests
+├── src/                            # Mirror of app/src (not built), plus src/smali decompiled bytecode
 ├── python/
 │   ├── helpers/
 │   │   └── toga_personality.py     # Himiko Toga personality system
@@ -72,7 +76,7 @@ togai/
 ├── docs/                           # Documentation
 ├── ref/                            # Reference materials
 ├── build.gradle.kts                # Gradle build configuration
-└── settings.gradle.kts             # Gradle settings
+└── settings.gradle.kts             # Gradle settings (includes :app and :cognitive)
 ```
 
 ## Key Technologies
@@ -136,7 +140,7 @@ gradle test
 
 ### Run Specific Test Class
 ```bash
-gradle test --tests "org.ninelym.cognitive.CognitivePrimitivesTest"
+gradle :cognitive:test --tests "org.ninecog.cognitive.CognitivePrimitivesTest"
 ```
 
 ### Python Tests
@@ -153,7 +157,7 @@ python python/examples/demo_toga.py
 4. Write tests in `src/test/kotlin/`
 
 ### Adding Cognitive Features
-1. Implement in `src/main/kotlin/org/ninelym/cognitive/`
+1. Implement in `cognitive/src/main/kotlin/org/ninecog/cognitive/`
 2. Create appropriate data types and interfaces
 3. Integrate with existing cognitive engine
 4. Add tests in corresponding test directory
@@ -224,7 +228,8 @@ Key dependencies (from build.gradle.kts):
   tensor, property-based invariant tests, unit-test coverage reports and documentation checked
   against the code (see [PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md](./PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md))
 
-Current test counts and coverage come from running `./gradlew :app:createDebugUnitTestCoverageReport`,
+Current test counts and coverage come from running `./gradlew :cognitive:test` (the cognitive
+engine) and `./gradlew :app:createDebugUnitTestCoverageReport` (the app),
 not from this file.
 
 ## Related Documentation

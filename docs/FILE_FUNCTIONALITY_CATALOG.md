@@ -104,7 +104,7 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 ## 3. Cognitive Computing Module
 
-### 3.1 Core (`app/src/main/kotlin/org/ninelym/cognitive/`)
+### 3.1 Core (`cognitive/src/main/kotlin/org/ninecog/cognitive/`)
 
 | File | Purpose | Key Functions |
 |------|---------|---------------|

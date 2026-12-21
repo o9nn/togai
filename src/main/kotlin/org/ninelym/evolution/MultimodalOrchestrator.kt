@@ -5,7 +5,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.ninelym.cognitive.CognitiveTensor
+import org.ninecog.cognitive.CognitiveTensor
 import org.ninelym.quantum.QuantumNeuralProcessor
 import org.ninelym.optimization.MemoryOptimizer
 import org.ninelym.optimization.PerformanceMonitor

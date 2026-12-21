@@ -8,14 +8,14 @@ REPAIRS=0
 
 # Fix 1: Add missing LinkType.RELATION alias
 echo "📝 Fix 1: Ensuring LinkType compatibility..."
-if ! grep -q "RELATION" src/main/kotlin/org/ninelym/cognitive/hypergraph/Hypergraph.kt; then
+if ! grep -q "RELATION" cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/Hypergraph.kt; then
     echo "   Adding RELATION type alias..."
     REPAIRS=$((REPAIRS + 1))
 fi
 
 # Fix 2: Verify ECAN methods
 echo "📝 Fix 2: Verifying ECAN methods..."
-if grep -q "fun runAttentionCycle" src/main/kotlin/org/ninelym/cognitive/ecan/ECANKernel.kt; then
+if grep -q "fun runAttentionCycle" cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANKernel.kt; then
     echo "   ✅ runAttentionCycle method present"
 else
     echo "   ❌ runAttentionCycle method missing"

@@ -7,7 +7,7 @@ echo "==========================================="
 mkdir -p build/classes
 
 # Get all Kotlin source files
-KOTLIN_FILES=$(find src/main/kotlin -name "*.kt")
+KOTLIN_FILES=$(find src/main/kotlin cognitive/src/main/kotlin -name "*.kt")
 echo "Found $(echo "$KOTLIN_FILES" | wc -l) Kotlin source files"
 
 # Check if Kotlin compiler is available
@@ -26,7 +26,7 @@ if kotlinc $KOTLIN_FILES -d build/classes 2>&1; then
     echo "🧪 Running basic validation..."
     
     # Check if key classes were compiled
-    if [ -f "build/classes/org/ninelym/cognitive/CognitiveEngine.class" ]; then
+    if [ -f "build/classes/org/ninecog/cognitive/CognitiveEngine.class" ]; then
         echo "✅ Cognitive Engine compiled"
     else
         echo "❌ Cognitive Engine compilation failed"
@@ -42,7 +42,7 @@ if kotlinc $KOTLIN_FILES -d build/classes 2>&1; then
     echo "📊 Build Summary:"
     echo "   Total classes: $(find build/classes -name "*.class" | wc -l)"
     echo "   AI classes: $(find build/classes/org/ninelym/ai -name "*.class" 2>/dev/null | wc -l)"
-    echo "   Cognitive classes: $(find build/classes/org/ninelym/cognitive -name "*.class" 2>/dev/null | wc -l)"
+    echo "   Cognitive classes: $(find build/classes/org/ninecog/cognitive -name "*.class" 2>/dev/null | wc -l)"
     
     echo ""
     echo "🎉 Build completed successfully!"

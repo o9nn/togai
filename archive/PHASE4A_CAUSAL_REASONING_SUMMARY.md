@@ -31,12 +31,12 @@ Successfully implemented a comprehensive Causal Reasoning Engine based on Judea 
 
 ### Files Created
 
-1. **`src/main/kotlin/org/ninelym/cognitive/causal/CausalReasoningEngine.kt`** (483 lines)
+1. **`cognitive/src/main/kotlin/org/ninecog/cognitive/causal/CausalReasoningEngine.kt`** (483 lines)
    - Core implementation of causal reasoning
    - Pearl's three-level causal hierarchy
    - Integration with hypergraph system
 
-2. **`src/test/kotlin/org/ninelym/cognitive/causal/CausalReasoningEngineTest.kt`** (400 lines)
+2. **`cognitive/src/test/kotlin/org/ninecog/cognitive/causal/CausalReasoningEngineTest.kt`** (400 lines)
    - 13 comprehensive test cases
    - Tests for all major features
    - Edge case coverage
@@ -476,10 +476,10 @@ The Causal Reasoning Engine implementation successfully brings Pearl's causal hi
 ```
 togai/
 ├── src/
-│   ├── main/kotlin/org/ninelym/cognitive/
+│   ├── main/kotlin/org/ninecog/cognitive/
 │   │   └── causal/
 │   │       └── CausalReasoningEngine.kt (483 lines)
-│   └── test/kotlin/org/ninelym/cognitive/
+│   └── test/kotlin/org/ninecog/cognitive/
 │       └── causal/
 │           └── CausalReasoningEngineTest.kt (400 lines)
 ├── docs/

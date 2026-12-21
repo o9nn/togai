@@ -9,8 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.lang.ref.WeakReference
-import org.ninelym.cognitive.CognitiveTensor
-import org.ninelym.cognitive.hypergraph.Atom
+import org.ninecog.cognitive.CognitiveTensor
+import org.ninecog.cognitive.hypergraph.Atom
 import kotlin.math.max
 
 /**

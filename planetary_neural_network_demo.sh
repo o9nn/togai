@@ -195,14 +195,14 @@ if ! command -v kotlinc &> /dev/null; then
     echo "  docs/PLANETARY_NEURAL_NETWORK.md"
     echo ""
     echo "Source code:"
-    echo "  src/main/kotlin/org/ninelym/cognitive/planetary/"
+    echo "  cognitive/src/main/kotlin/org/ninecog/cognitive/planetary/"
     echo "    ├─ CityAttentionHead.kt"
     echo "    ├─ EconomicBackpropagation.kt"
     echo "    ├─ PlanetaryTransformer.kt"
     echo "    └─ PlanetaryNeuralNetworkDemo.kt"
     echo ""
     echo "Tests:"
-    echo "  src/test/kotlin/org/ninelym/cognitive/planetary/"
+    echo "  cognitive/src/test/kotlin/org/ninecog/cognitive/planetary/"
     echo "    └─ PlanetaryNeuralNetworkTest.kt"
     echo ""
     
@@ -216,7 +216,7 @@ else
     
     # Compile planetary neural network sources
     if kotlinc \
-        src/main/kotlin/org/ninelym/cognitive/planetary/*.kt \
+        cognitive/src/main/kotlin/org/ninecog/cognitive/planetary/*.kt \
         -d build/classes 2>&1; then
         
         echo "✅ Compilation successful!"
@@ -224,7 +224,7 @@ else
         print_section "🚀 RUNNING DEMONSTRATION"
         
         # Run the demo
-        kotlin -cp build/classes org.ninelym.cognitive.planetary.PlanetaryNeuralNetworkDemoKt
+        kotlin -cp build/classes org.ninecog.cognitive.planetary.PlanetaryNeuralNetworkDemoKt
         
     else
         echo "❌ Compilation encountered issues (expected in sandbox environment)"

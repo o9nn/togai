@@ -9,7 +9,7 @@ from pathlib import Path
 
 def fix_cognitive_engine():
     """Fix CognitiveEngine.kt issues"""
-    file_path = "src/main/kotlin/org/ninelym/cognitive/CognitiveEngine.kt"
+    file_path = "cognitive/src/main/kotlin/org/ninecog/cognitive/CognitiveEngine.kt"
     
     with open(file_path, 'r') as f:
         content = f.read()
@@ -22,8 +22,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 """
-        content = content.replace("package org.ninelym.cognitive\n", 
-                                 f"package org.ninelym.cognitive\n{import_section}")
+        content = content.replace("package org.ninecog.cognitive\n", 
+                                 f"package org.ninecog.cognitive\n{import_section}")
     
     with open(file_path, 'w') as f:
         f.write(content)
@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 def fix_hypergraph():
     """Fix Hypergraph.kt missing methods"""
-    file_path = "src/main/kotlin/org/ninelym/cognitive/hypergraph/Hypergraph.kt"
+    file_path = "cognitive/src/main/kotlin/org/ninecog/cognitive/hypergraph/Hypergraph.kt"
     
     with open(file_path, 'r') as f:
         content = f.read()
@@ -67,7 +67,7 @@ def fix_hypergraph():
 
 def fix_ecan_scheduler():
     """Fix ECANScheduler.kt incomplete implementations"""
-    file_path = "src/main/kotlin/org/ninelym/cognitive/ecan/ECANScheduler.kt"
+    file_path = "cognitive/src/main/kotlin/org/ninecog/cognitive/ecan/ECANScheduler.kt"
     
     if not os.path.exists(file_path):
         print(f"✗ File not found: {file_path}")
@@ -78,8 +78,8 @@ def fix_ecan_scheduler():
     
     # Add missing imports if needed
     if "import kotlinx.coroutines" not in content:
-        content = content.replace("package org.ninelym.cognitive.ecan\n",
-                                 "package org.ninelym.cognitive.ecan\n\nimport kotlinx.coroutines.*\n")
+        content = content.replace("package org.ninecog.cognitive.ecan\n",
+                                 "package org.ninecog.cognitive.ecan\n\nimport kotlinx.coroutines.*\n")
     
     with open(file_path, 'w') as f:
         f.write(content)
@@ -88,7 +88,7 @@ def fix_ecan_scheduler():
 
 def fix_phase6_demo():
     """Fix Phase6Demo.kt errors"""
-    file_path = "src/main/kotlin/org/ninelym/cognitive/Phase6Demo.kt"
+    file_path = "cognitive/src/main/kotlin/org/ninecog/cognitive/Phase6Demo.kt"
     
     if not os.path.exists(file_path):
         print(f"✗ File not found: {file_path}")
@@ -102,8 +102,8 @@ def fix_phase6_demo():
     
     # Add missing imports
     if "import kotlinx.coroutines.CoroutineScope" not in content:
-        content = content.replace("package org.ninelym.cognitive\n",
-                                 "package org.ninelym.cognitive\n\nimport kotlinx.coroutines.*\n")
+        content = content.replace("package org.ninecog.cognitive\n",
+                                 "package org.ninecog.cognitive\n\nimport kotlinx.coroutines.*\n")
     
     with open(file_path, 'w') as f:
         f.write(content)

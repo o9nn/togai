@@ -61,7 +61,7 @@ class CrossPhaseIntegrationValidator:
         # Check 2: Phase 3 test exists
         phase3_test = (
             self.base_path
-            / "app/src/test/kotlin/org/ninelym/cognitive/neural/Phase3IntegrationTest.kt"
+            / "cognitive/src/test/kotlin/org/ninecog/cognitive/neural/Phase3IntegrationTest.kt"
         )
         test_exists = phase3_test.exists()
         results["checks"].append(
@@ -158,9 +158,9 @@ class CrossPhaseIntegrationValidator:
 
         # Check 1: Phase 5 files exist
         phase5_files = [
-            "src/main/kotlin/org/ninelym/cognitive/metacognition/MetaCognitivePathwaySystem.kt",
-            "src/main/kotlin/org/ninelym/cognitive/metacognition/EvolutionaryOptimizer.kt",
-            "src/main/kotlin/org/ninelym/cognitive/metacognition/RecursiveVerificationSystem.kt",
+            "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/MetaCognitivePathwaySystem.kt",
+            "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/EvolutionaryOptimizer.kt",
+            "cognitive/src/main/kotlin/org/ninecog/cognitive/metacognition/RecursiveVerificationSystem.kt",
         ]
 
         for file_path in phase5_files:

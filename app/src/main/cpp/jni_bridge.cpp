@@ -125,7 +125,7 @@ extern "C" {
  * Java signature: private external fun initializeNative(backend: String): Boolean
  */
 JNIEXPORT jboolean JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative(
     JNIEnv* env,
     jobject thiz,
     jstring backend
@@ -156,7 +156,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_initializeNative(
  * Java signature: private external fun forwardPass(input: FloatArray, weights: FloatArray): FloatArray
  */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass(
     JNIEnv* env,
     jobject thiz,
     jfloatArray input,
@@ -199,7 +199,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_forwardPass(
  * Java signature: private external fun backwardPass(input: FloatArray, weights: FloatArray): FloatArray
  */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass(
     JNIEnv* env,
     jobject thiz,
     jfloatArray input,
@@ -242,7 +242,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_backwardPass(
  * Java signature: private external fun attentionMechanism(input: FloatArray, weights: FloatArray): FloatArray
  */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism(
     JNIEnv* env,
     jobject thiz,
     jfloatArray input,
@@ -285,7 +285,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_attentionMechanism(
  * Java signature: private external fun symbolicReasoning(input: FloatArray, weights: FloatArray): FloatArray
  */
 JNIEXPORT jfloatArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning(
     JNIEnv* env,
     jobject thiz,
     jfloatArray input,
@@ -328,7 +328,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_symbolicReasoning(
  * Java signature: private external fun parallelInference(batch: Array<FloatArray>): Array<FloatArray>
  */
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference(
     JNIEnv* env,
     jobject thiz,
     jobjectArray batch
@@ -373,7 +373,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_parallelInference(
  * Java signature: private external fun sequentialProcessing(batch: Array<FloatArray>): Array<FloatArray>
  */
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing(
     JNIEnv* env,
     jobject thiz,
     jobjectArray batch
@@ -418,7 +418,7 @@ Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_sequentialProcessing(
  * Java signature: private external fun attentionPooling(batch: Array<FloatArray>): Array<FloatArray>
  */
 JNIEXPORT jobjectArray JNICALL
-Java_org_ninelym_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling(
+Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_attentionPooling(
     JNIEnv* env,
     jobject thiz,
     jobjectArray batch

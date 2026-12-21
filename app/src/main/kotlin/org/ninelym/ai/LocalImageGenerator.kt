@@ -1,6 +1,6 @@
 package org.ninelym.ai
 
-import org.ninelym.cognitive.CognitiveTensor
+import org.ninecog.cognitive.CognitiveTensor
 import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.OpenAICompatibleModel
 import java.io.ByteArrayOutputStream
