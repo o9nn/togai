@@ -44,6 +44,8 @@
         <package android:name="com.ghisler.tcplugins.OneDrive" />
         <package android:name="com.ghisler.tcplugins.WebDAV" />
         <package android:name="com.ghisler.tcplugins.SFTP" />
+        <!-- Tasker (Layla's Locale/Tasker plugin) -->
+        <package android:name="net.dinglisch.android.taskerm" />
     </queries>
     
     <!-- Hardware features -->
@@ -126,6 +128,57 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- Layla notifications: action buttons (COPY / DELETE / REPLY / CUSTOM) -->
+        <receiver
+            android:name="org.ninelym.layla.notification.NotificationActionReceiver"
+            android:exported="false" />
+
+        <!-- WorkManager foreground runs (expedited work before Android 12) use dataSync -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <!-- Layla Tasker / Locale plugin: action -->
+        <activity
+            android:name="org.ninelym.layla.tasker.plugin.TaskerActionEditActivity"
+            android:exported="true"
+            android:label="Layla AI"
+            android:icon="@mipmap/ic_launcher"
+            android:theme="@style/Theme.Togai">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.EDIT_SETTING" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name="org.ninelym.layla.tasker.plugin.TaskerFireReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.FIRE_SETTING" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Layla Tasker / Locale plugin: events (inference_ready, task_complete) -->
+        <activity
+            android:name="org.ninelym.layla.tasker.plugin.TaskerEventEditActivity"
+            android:exported="true"
+            android:label="Layla AI event"
+            android:icon="@mipmap/ic_launcher"
+            android:theme="@style/Theme.Togai">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.EDIT_CONDITION" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name="org.ninelym.layla.tasker.plugin.TaskerQueryReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="com.twofortyfouram.locale.intent.action.QUERY_CONDITION" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

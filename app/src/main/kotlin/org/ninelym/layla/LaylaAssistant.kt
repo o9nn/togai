@@ -91,9 +91,11 @@ class LaylaAssistant(
     val voiceInputService = VoiceInputService()
     val voiceOutputService = VoiceOutputService()
     val characterService = EnhancedCharacterService()
-    val taskerService = TaskerPluginService(inferenceService, outputDir = java.io.File(cacheDir, "tasker"))
-    val calendarService = CalendarService()
-    val taskManagerService = EnhancedTaskManagerService()
+    val taskerService = TaskerPluginService(inferenceService, outputDir = java.io.File(cacheDir, "tasker"), context = context)
+    /** Device calendar (CalendarContract); needs the calendar permissions at runtime. */
+    val calendarService = CalendarService(context)
+    /** In-process priority queue plus WorkManager-backed durable tasks. */
+    val taskManagerService = EnhancedTaskManagerService(context)
 
     // Phase 3 Integration services
     val documentService = DocumentProcessingService()
@@ -103,8 +105,11 @@ class LaylaAssistant(
         context = context,
         exportDir = java.io.File(cacheDir, "exports")
     )
+    /** AI workflows, stored in [org.ninelym.layla.tasker.WorkflowDatabase] and scheduled with WorkManager. */
     val advancedWorkflowService = AdvancedTaskerWorkflowService(
-        notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") }
+        notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") },
+        store = context?.let { org.ninelym.layla.tasker.RoomWorkflowStore(org.ninelym.layla.tasker.WorkflowDatabase.get(it).workflowDao()) },
+        scheduler = context?.let { org.ninelym.layla.tasker.WorkflowScheduler(it) }
     )
     val cloudSyncService = CloudSyncService()
 
@@ -195,7 +200,9 @@ class LaylaAssistant(
             
             // Initialize calendar service
             println("  → Initializing calendar service...")
-            calendarService.initialize().getOrThrow()
+            // The calendar needs a runtime permission the user may not have granted yet
+            calendarService.initialize()
+                .onFailure { println("    calendar unavailable: ${it.message}") }
             
             // Initialize task manager
             println("  → Initializing enhanced task manager...")
@@ -246,7 +253,8 @@ class LaylaAssistant(
             
             // Initialize Advanced Tasker Workflow service
             println("  → Initializing advanced Tasker workflow service...")
-            // Advanced workflow service doesn't need initialization, it's ready to use
+            advancedWorkflowService.initialize()
+                .onFailure { println("    stored workflows not loaded: ${it.message}") }
             
             // Initialize Cloud Sync service (optional)
             println("  → Initializing cloud sync service (optional)...")
@@ -666,8 +674,9 @@ suspend fun main() {
         }
         
         println("  Getting upcoming events...")
-        val upcomingEvents = calendarService.getUpcomingEvents(5)
-        println("  ✅ Found ${upcomingEvents.size} upcoming events")
+        calendarService.getUpcomingEvents(5)
+            .onSuccess { println("  ✅ Found ${it.size} upcoming events") }
+            .onFailure { println("  ❌ Calendar: ${it.message}") }
         println()
         
         // Phase 12: Task Manager Demo

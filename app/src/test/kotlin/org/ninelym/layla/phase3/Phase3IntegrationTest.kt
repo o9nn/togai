@@ -273,7 +273,7 @@ class Phase3IntegrationTest {
     // ===== Advanced Workflow Service Tests =====
     
     @Test
-    fun testWorkflowCreation() {
+    fun testWorkflowCreation(): Unit = runBlocking {
         val workflow = workflowService.createWorkflow(
             name = "Test Workflow",
             description = "A test workflow",
@@ -314,7 +314,7 @@ class Phase3IntegrationTest {
     }
     
     @Test
-    fun testWorkflowAnalytics() {
+    fun testWorkflowAnalytics(): Unit = runBlocking {
         val workflow = workflowService.createWorkflow(
             name = "Analytics Test",
             description = "Test analytics",
