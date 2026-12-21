@@ -255,6 +255,12 @@ private fun ConversationScreen(viewModel: ChatViewModel, conversation: Conversat
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Conversation actions") }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
+                            DropdownMenuItem(text = { Text("Share as PDF") }, onClick = {
+                                menu = false; viewModel.share(conversation.id, org.ninelym.layla.sharing.ExportFormat.PDF)
+                            })
+                            DropdownMenuItem(text = { Text("Share as text") }, onClick = {
+                                menu = false; viewModel.share(conversation.id, org.ninelym.layla.sharing.ExportFormat.TXT)
+                            })
                             DropdownMenuItem(
                                 text = { Text("Clear messages") },
                                 enabled = !isGenerating,
@@ -289,6 +295,13 @@ private fun ConversationScreen(viewModel: ChatViewModel, conversation: Conversat
                 }
             }
             HorizontalDivider()
+            val notice by viewModel.notice.collectAsState()
+            notice?.let {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    TextButton(onClick = viewModel::dismissNotice) { Text("Dismiss") }
+                }
+            }
             Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = input,
@@ -297,6 +310,7 @@ private fun ConversationScreen(viewModel: ChatViewModel, conversation: Conversat
                     placeholder = { Text("Message ${character.name}") },
                     maxLines = 5
                 )
+                VoiceInputButton(viewModel) { spoken -> input = if (input.isBlank()) spoken else "$input $spoken" }
                 Spacer(Modifier.width(8.dp))
                 if (isGenerating) {
                     CircularProgressIndicator(Modifier.size(32.dp).padding(4.dp))
@@ -455,5 +469,24 @@ private fun rememberNotificationPermissionRequest(): () -> Unit {
             asked = true
             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+}
+
+/** Microphone button: records while toggled on, then puts the transcription into the message field. */
+@Composable
+private fun VoiceInputButton(viewModel: ChatViewModel, onText: (String) -> Unit) {
+    val context = LocalContext.current
+    val recording by viewModel.recording.collectAsState()
+    val transcribing by viewModel.transcribing.collectAsState()
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.startVoice()
+    }
+    when {
+        transcribing -> CircularProgressIndicator(Modifier.size(24.dp).padding(2.dp), strokeWidth = 2.dp)
+        recording != null -> TextButton(onClick = { viewModel.stopVoice(onText) }) { Text("Stop") }
+        else -> TextButton(onClick = {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) viewModel.startVoice()
+            else permission.launch(Manifest.permission.RECORD_AUDIO)
+        }) { Text("Mic") }
     }
 }

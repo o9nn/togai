@@ -249,7 +249,8 @@ class ChatService(
         }
         persist { upsertMessage(userMessage.toEntity()); upsertMessage(assistantMessage.toEntity()) }
 
-        val basePrompt = parameters.systemPrompt ?: character(conversation.characterId).persona.system()
+        val character = character(conversation.characterId)
+        val basePrompt = parameters.systemPrompt ?: character.persona.system()
         val extraContext = try {
             promptContext(text)?.takeIf { it.isNotBlank() }
         } catch (e: CancellationException) {
@@ -263,7 +264,10 @@ class ChatService(
         val inferenceResult = try {
             inferenceService.generate(history, parameters.copy(systemPrompt = systemPrompt)) { token ->
                 val soFar = synchronized(streamed) { streamed.append(token); streamed.toString() }
-                updateMessage(conversationId, assistantMessageId, persist = false) { it.copy(content = soFar) }
+                // A reply that must pass the character's check is shown only once it has passed
+                if (character.replyCheck == null) {
+                    updateMessage(conversationId, assistantMessageId, persist = false) { it.copy(content = soFar) }
+                }
             }
         } catch (e: CancellationException) {
             updateMessage(conversationId, assistantMessageId) {
@@ -274,16 +278,35 @@ class ChatService(
             Result.failure(e)
         }
 
-        inferenceResult.fold(
+        // The character's check (e.g. Toga's ethical constraints) must approve the reply
+        val checked = inferenceResult.mapCatching { response ->
+            character.replyCheck?.check(text, response.text)?.getOrThrow()
+            response
+        }
+
+        checked.fold(
             onSuccess = { response ->
+                character.onExchange?.let { hook ->
+                    scope.launch {
+                        try { hook(text, response.text) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                            android.util.Log.w("ChatService", "Character update after reply failed", e)
+                        }
+                    }
+                }
                 val final = updateMessage(conversationId, assistantMessageId) { msg ->
                     msg.copy(content = response.text, state = MessageState.SENT, error = null, inferenceTimeMs = response.inferenceTimeMs)
                 }
                 Result.success(final ?: assistantMessage.copy(content = response.text, state = MessageState.SENT))
             },
             onFailure = { error ->
+                val withheld = inferenceResult.isSuccess
                 updateMessage(conversationId, assistantMessageId) { msg ->
-                    msg.copy(state = MessageState.ERROR, error = error.message ?: error.javaClass.simpleName)
+                    // A reply the character's check rejected is not shown
+                    msg.copy(
+                        content = if (withheld) "" else msg.content,
+                        state = MessageState.ERROR,
+                        error = error.message ?: error.javaClass.simpleName
+                    )
                 }
                 Result.failure(error)
             }

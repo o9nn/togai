@@ -13,21 +13,30 @@ import java.io.RandomAccessFile
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Voice Input Service
- * Phase 2: Enhancement - Speech-to-Text capabilities
- * 
- * Records the microphone (16 kHz mono PCM) and transcribes the recording with the served
- * speech model (a Whisper-compatible `/audio/transcriptions` endpoint, e.g. a local
- * whisper.cpp server). Requires the RECORD_AUDIO permission.
+ * Voice Input Service: speech-to-text with one of two engines ([SpeechEngine]).
+ *
+ * - WHISPER (also DEFAULT): records the microphone (16 kHz mono PCM) and transcribes the recording
+ *   with the served speech model (a Whisper-compatible `/audio/transcriptions` endpoint, e.g. a
+ *   local whisper.cpp server). The session's language is sent with the request.
+ * - GOOGLE: Android's [android.speech.SpeechRecognizer], on-device when the device has an
+ *   on-device recognizer; needs an Android [context].
+ *
+ * Both need the RECORD_AUDIO permission. [getSupportedLanguages] reports the current engine's
+ * languages.
  */
 class VoiceInputService(
+    /** Needed for the GOOGLE engine. */
+    private val context: android.content.Context? = null,
     private val endpointProvider: () -> Result<OpenAICompatibleModel> = { LanguageModels.currentMediaEndpoint() },
     private val transcriptionModel: String = "whisper-1"
 ) {
     
     private var isInitialized = false
-    private var isRecording = false
-    private var currentEngine: SpeechEngine = SpeechEngine.DEFAULT
+    @Volatile private var isRecording = false
+    @Volatile private var currentEngine: SpeechEngine = SpeechEngine.DEFAULT
+
+    /** The engine recordings are transcribed with. */
+    val engine: SpeechEngine get() = currentEngine
     
     private val recognitionListeners = mutableListOf<RecognitionListener>()
     private val recordingSessions = ConcurrentHashMap<String, RecordingSession>()
@@ -69,6 +78,21 @@ class VoiceInputService(
             continuous = continuous
         )
         
+        if (currentEngine == SpeechEngine.GOOGLE) {
+            val ctx = context ?: return Result.failure(IllegalStateException("The GOOGLE engine needs an Android Context"))
+            val recognition = PlatformSpeechRecognition(ctx, language)
+            try {
+                recognition.start()
+            } catch (e: Exception) {
+                runCatching { recognition.cancel() }
+                return Result.failure(e)
+            }
+            recordingSessions[sessionId] = session
+            recognitions[sessionId] = recognition
+            isRecording = true
+            return Result.success(sessionId)
+        }
+
         val recorder = try {
             startCapture()
         } catch (e: SecurityException) {
@@ -82,6 +106,8 @@ class VoiceInputService(
         
         return Result.success(sessionId)
     }
+
+    private val recognitions = ConcurrentHashMap<String, PlatformSpeechRecognition>()
     
     private class Capture(val record: AudioRecord, val pcm: ByteArrayOutputStream, val thread: Thread)
     
@@ -123,6 +149,20 @@ class VoiceInputService(
     suspend fun stopRecording(sessionId: String): Result<TranscriptionResult> {
         val session = recordingSessions[sessionId]
             ?: return Result.failure(Exception("Session not found"))
+
+        recognitions.remove(sessionId)?.let { recognition ->
+            isRecording = false
+            recordingSessions.remove(sessionId)
+            return try {
+                val (text, confidence) = recognition.stop()
+                val result = TranscriptionResult(text, confidence, System.currentTimeMillis() - session.startTime, session.language)
+                recognitionListeners.forEach { it.onRecognitionComplete(result) }
+                Result.success(result)
+            } catch (e: Exception) {
+                recognitionListeners.forEach { it.onRecognitionError(e.message ?: "Recognition failed") }
+                Result.failure(e)
+            }
+        }
         
         val capture = captures.remove(sessionId)
             ?: return Result.failure(Exception("No audio captured for session"))
@@ -131,7 +171,7 @@ class VoiceInputService(
             
             val wav = withContext(Dispatchers.IO) { writeWav(finishCapture(capture)) }
             val transcribedText = try {
-                transcribe(wav).getOrThrow()
+                transcribe(wav, session.language).getOrThrow()
             } finally {
                 wav.delete()
             }
@@ -157,19 +197,21 @@ class VoiceInputService(
     }
     
     /**
-     * Transcribe an existing audio file with the served speech model
+     * Transcribes an existing audio file with the served speech model. [language] is a BCP-47 tag
+     * such as `de-DE` (sent as its ISO-639-1 part, `de`); null lets the model detect the language.
      */
-    suspend fun transcribe(audio: File): Result<String> {
+    suspend fun transcribe(audio: File, language: String? = null): Result<String> {
         val endpoint = endpointProvider().getOrElse { return Result.failure(it) }
-        return endpoint.transcribe(audio, transcriptionModel)
+        return endpoint.transcribe(audio, transcriptionModel, language?.let(::isoLanguage))
     }
     
     /**
      * Cancel ongoing recording
      */
-    fun cancelRecording(sessionId: String): Result<Unit> {
+    suspend fun cancelRecording(sessionId: String): Result<Unit> {
         return try {
             recordingSessions.remove(sessionId)
+            recognitions.remove(sessionId)?.cancel()
             captures.remove(sessionId)?.let { finishCapture(it) }
             isRecording = false
             Result.success(Unit)
@@ -206,13 +248,17 @@ class VoiceInputService(
     }
     
     /**
-     * Get supported languages
+     * Languages the current engine recognizes: for WHISPER the languages of the Whisper model
+     * ([WHISPER_LANGUAGES], ISO-639-1 codes), for GOOGLE the languages the device's recognizer
+     * reports (BCP-47 tags).
      */
-    fun getSupportedLanguages(): List<String> {
-        return listOf(
-            "en-US", "en-GB", "es-ES", "fr-FR", "de-DE",
-            "it-IT", "pt-BR", "ja-JP", "ko-KR", "zh-CN"
-        )
+    suspend fun getSupportedLanguages(): Result<List<String>> = runCatching {
+        when (currentEngine) {
+            SpeechEngine.GOOGLE -> PlatformSpeechRecognition.supportedLanguages(
+                context ?: throw IllegalStateException("The GOOGLE engine needs an Android Context")
+            )
+            SpeechEngine.DEFAULT, SpeechEngine.WHISPER -> WHISPER_LANGUAGES
+        }
     }
     
     /**
@@ -221,10 +267,15 @@ class VoiceInputService(
     fun isRecording(): Boolean = isRecording
     
     private fun initializeEngine(engine: SpeechEngine) {
-        if (engine != SpeechEngine.DEFAULT && engine != SpeechEngine.WHISPER) {
-            throw UnsupportedOperationException("$engine recognition isn't bundled; use a Whisper-compatible server")
+        when (engine) {
+            SpeechEngine.GOOGLE -> {
+                val ctx = context ?: throw IllegalStateException("The GOOGLE engine needs an Android Context")
+                if (!android.speech.SpeechRecognizer.isRecognitionAvailable(ctx)) {
+                    throw IllegalStateException("No speech recognition service is available on this device")
+                }
+            }
+            SpeechEngine.DEFAULT, SpeechEngine.WHISPER -> endpointProvider().getOrThrow()
         }
-        endpointProvider().getOrThrow()
     }
     
     /** Wraps 16-bit mono PCM in a WAV container. */
@@ -247,17 +298,32 @@ class VoiceInputService(
     
     companion object {
         private const val SAMPLE_RATE = 16000
+
+        /** ISO-639-1 part of a BCP-47 tag (`de-DE` -> `de`), as Whisper expects. */
+        fun isoLanguage(tag: String): String = tag.substringBefore('-').substringBefore('_').lowercase()
+
+        /** Languages of OpenAI's Whisper models (multilingual), as ISO-639-1 codes. */
+        val WHISPER_LANGUAGES: List<String> = listOf(
+            "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs", "cy", "da", "de", "el",
+            "en", "es", "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu", "ha", "haw", "he", "hi", "hr", "ht", "hu", "hy",
+            "id", "is", "it", "ja", "jw", "ka", "kk", "km", "kn", "ko", "la", "lb", "ln", "lo", "lt", "lv", "mg", "mi",
+            "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl", "nn", "no", "oc", "pa", "pl", "ps", "pt", "ro", "ru",
+            "sa", "sd", "si", "sk", "sl", "sn", "so", "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl",
+            "tr", "tt", "uk", "ur", "uz", "vi", "yi", "yo", "zh", "yue"
+        )
     }
 }
 
 /**
- * Speech recognition engine types
+ * Speech recognition engines
  */
 enum class SpeechEngine {
+    /** Same as [WHISPER]. */
     DEFAULT,
+    /** Android's SpeechRecognizer (on-device when available). */
     GOOGLE,
-    WHISPER,
-    VOSK
+    /** The served Whisper-compatible transcription model. */
+    WHISPER
 }
 
 /**

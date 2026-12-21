@@ -428,42 +428,43 @@ enum class UserEmotionalState {
 }
 
 /**
- * Emotional context detector
+ * Emotional context detector: the configured model labels the user's emotional state; only when
+ * the model is unavailable are whole-word cue words used, and [lastSource] says which was used.
  */
-class EmotionalContextDetector {
+class EmotionalContextDetector(
+    private val analyzer: org.ninelym.layla.character.SentimentAnalyzer = org.ninelym.layla.character.SentimentAnalyzer()
+) {
+
+    /** How the most recent [detectUserEmotion] result was obtained. */
+    @Volatile
+    var lastSource: org.ninelym.layla.character.LabelSource? = null
+        private set
     
     /**
      * Detect user emotional state from message
      */
-    fun detectUserEmotion(message: String): UserEmotionalState {
-        val lowerMessage = message.lowercase()
-        
-        // Sad indicators
-        if (lowerMessage.contains(Regex("sad|unhappy|depressed|down|upset|crying"))) {
-            return UserEmotionalState.SAD
-        }
-        
-        // Stressed indicators
-        if (lowerMessage.contains(Regex("stress|anxious|worried|overwhelmed|panic|pressure"))) {
-            return UserEmotionalState.STRESSED
-        }
-        
-        // Excited indicators
-        if (lowerMessage.contains(Regex("excited|amazing|awesome|fantastic|wonderful|yay|!!!"))) {
-            return UserEmotionalState.EXCITED
-        }
-        
-        // Happy indicators
-        if (lowerMessage.contains(Regex("happy|joy|glad|pleased|great|good|:\\)|😊"))) {
-            return UserEmotionalState.HAPPY
-        }
-        
-        // Confused indicators
-        if (lowerMessage.contains(Regex("confused|don't understand|what|how|\\?"))) {
-            return UserEmotionalState.CONFUSED
-        }
-        
-        return UserEmotionalState.NEUTRAL
+    suspend fun detectUserEmotion(message: String): UserEmotionalState {
+        val labels = UserEmotionalState.values().map { it.name }
+        val reading = analyzer.classify(
+            text = message,
+            labels = labels,
+            what = "the emotional state of the person who wrote this message",
+            lexicon = FALLBACK_CUES,
+            default = UserEmotionalState.NEUTRAL.name
+        )
+        lastSource = reading.source
+        return UserEmotionalState.valueOf(reading.label)
+    }
+
+    private companion object {
+        /** Whole-word cues for the fallback (used only without a model). */
+        val FALLBACK_CUES = mapOf(
+            UserEmotionalState.SAD.name to listOf("sad", "unhappy", "depressed", "down", "upset", "crying", "lonely"),
+            UserEmotionalState.STRESSED.name to listOf("stress", "stressed", "anxious", "worried", "overwhelmed", "panic", "pressure"),
+            UserEmotionalState.EXCITED.name to listOf("excited", "amazing", "awesome", "fantastic", "wonderful", "yay"),
+            UserEmotionalState.HAPPY.name to listOf("happy", "joy", "glad", "pleased", "great", "good"),
+            UserEmotionalState.CONFUSED.name to listOf("confused", "lost", "unclear", "understand")
+        )
     }
     
     /**

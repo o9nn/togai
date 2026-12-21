@@ -16,8 +16,21 @@ data class ChatCharacter(
     /** One-line description shown in the character picker. */
     val description: String,
     /** The system prompt that makes the model speak as this character. */
-    val persona: PersonaPrompt
+    val persona: PersonaPrompt,
+    /**
+     * Checks each finished reply before it is accepted (e.g. a character's ethical constraints); a
+     * failure withholds the reply and shows the failure's message instead. Null: no check.
+     */
+    val replyCheck: ReplyCheck? = null,
+    /** Called after each accepted reply (e.g. to update the character's emotional state). */
+    val onExchange: (suspend (userMessage: String, reply: String) -> Unit)? = null
 ) {
+    /** Approves or rejects a character's reply. */
+    fun interface ReplyCheck {
+        /** Success approves [reply] to [userMessage]; a failure's message says why it is withheld. */
+        suspend fun check(userMessage: String, reply: String): Result<Unit>
+    }
+
     companion object {
         /** Id of the default character, Layla. */
         const val DEFAULT_ID = "assistant"
