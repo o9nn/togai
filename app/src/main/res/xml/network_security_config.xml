@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The language, speech and image models are served by endpoints the user configures, typically
+  Ollama, llama.cpp or whisper.cpp on this device (127.0.0.1) or on their own LAN, which serve plain
+  HTTP. Android blocks cleartext HTTP by default from API 28, which would make every model call
+  fail, so cleartext is permitted. Public HTTPS endpoints keep full certificate validation.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -69,40 +69,51 @@ import kotlinx.coroutines.*
  * 
  * Based on the Layla Development Roadmap from AndroidManifest.xml analysis.
  */
-class LaylaAssistant {
-    
+class LaylaAssistant(
+    /** Android context: services that post notifications, share or access files need it. */
+    val context: android.content.Context? = null,
+    /** Private directory for persistent service data (the app's filesDir on Android). */
+    dataDir: java.io.File = context?.filesDir ?: java.io.File(System.getProperty("java.io.tmpdir"), "layla"),
+    /** Directory for regenerable output such as exports and generated images (cacheDir on Android). */
+    cacheDir: java.io.File = context?.cacheDir ?: java.io.File(System.getProperty("java.io.tmpdir"), "layla-cache")
+) {
+
     // Phase 1 Core services
-    private val inferenceService = LaylaInferenceService()
-    private val chatService = ChatService(inferenceService)
-    private val textProcessingService = TextProcessingService(inferenceService, chatService)
-    private val fileAccessService = FileAccessService()
-    private val authService = AuthenticationService()
-    private val notificationService = NotificationService()
-    
+    val inferenceService = LaylaInferenceService()
+    val chatService = ChatService(inferenceService)
+    val textProcessingService = TextProcessingService(inferenceService, chatService)
+    val fileAccessService = FileAccessService(context = context)
+    val authService = AuthenticationService(storageDir = java.io.File(dataDir, "auth"))
+    val notificationService = NotificationService(context = context)
+
     // Phase 2 Enhancement services
-    private val sdService = StableDiffusionService()
-    private val voiceInputService = VoiceInputService()
-    private val voiceOutputService = VoiceOutputService()
-    private val characterService = EnhancedCharacterService()
-    private val taskerService = TaskerPluginService(inferenceService)
-    private val calendarService = CalendarService()
-    private val taskManagerService = EnhancedTaskManagerService()
-    
+    val sdService = StableDiffusionService(outputDir = java.io.File(cacheDir, "sd"))
+    val voiceInputService = VoiceInputService()
+    val voiceOutputService = VoiceOutputService()
+    val characterService = EnhancedCharacterService()
+    val taskerService = TaskerPluginService(inferenceService, outputDir = java.io.File(cacheDir, "tasker"))
+    val calendarService = CalendarService()
+    val taskManagerService = EnhancedTaskManagerService()
+
     // Phase 3 Integration services
-    private val documentService = DocumentProcessingService()
-    private val billingService = BillingService()
-    private val sharingService = SharingService(conversations = { chatService.getConversation(it) })
-    private val advancedWorkflowService = AdvancedTaskerWorkflowService(
+    val documentService = DocumentProcessingService()
+    val billingService = BillingService()
+    val sharingService = SharingService(
+        conversations = { chatService.getConversation(it) },
+        context = context,
+        exportDir = java.io.File(cacheDir, "exports")
+    )
+    val advancedWorkflowService = AdvancedTaskerWorkflowService(
         notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") }
     )
-    private val cloudSyncService = CloudSyncService()
-    
+    val cloudSyncService = CloudSyncService()
+
     // Phase 4 Polish & Scale services
-    private val uiFramework = ResponsiveUIFramework()
-    private val performanceService = PerformanceOptimizationService()
-    private val privacyService = PrivacyEnhancementService()
-    private val analyticsService = AnalyticsMonitoringService()
-    
+    val uiFramework = ResponsiveUIFramework()
+    val performanceService = PerformanceOptimizationService()
+    val privacyService = PrivacyEnhancementService()
+    val analyticsService = AnalyticsMonitoringService()
+
     // Activities
     private val rememberActivity = RememberActivity()
     private val chatActivity = ChatActivity()
@@ -371,16 +382,6 @@ class LaylaAssistant {
     }
     
     /**
-     * Get access to core services (for advanced usage)
-     */
-    fun getInferenceService() = inferenceService
-    fun getChatService() = chatService
-    fun getTextProcessingService() = textProcessingService
-    fun getFileAccessService() = fileAccessService
-    fun getAuthService() = authService
-    fun getNotificationService() = notificationService
-    
-    /**
      * Shutdown Layla AI Assistant
      */
     fun shutdown() {
@@ -412,62 +413,7 @@ class LaylaAssistant {
      */
     fun getStableDiffusionService(): StableDiffusionService = sdService
     
-    /**
-     * Get Voice Input service
-     */
-    fun getVoiceInputService(): VoiceInputService = voiceInputService
-    
-    /**
-     * Get Voice Output service
-     */
-    fun getVoiceOutputService(): VoiceOutputService = voiceOutputService
-    
-    /**
-     * Get Enhanced Character service
-     */
-    fun getCharacterService(): EnhancedCharacterService = characterService
-    
-    /**
-     * Get Tasker Plugin service
-     */
-    fun getTaskerService(): TaskerPluginService = taskerService
-    
-    /**
-     * Get Calendar service
-     */
-    fun getCalendarService(): CalendarService = calendarService
-    
-    /**
-     * Get Task Manager service
-     */
-    fun getTaskManagerService(): EnhancedTaskManagerService = taskManagerService
-    
     // ===== Phase 3 Service Accessors =====
-    
-    /**
-     * Get Document Processing service
-     */
-    fun getDocumentService(): DocumentProcessingService = documentService
-    
-    /**
-     * Get Billing service
-     */
-    fun getBillingService(): BillingService = billingService
-    
-    /**
-     * Get Sharing service
-     */
-    fun getSharingService(): SharingService = sharingService
-    
-    /**
-     * Get Advanced Tasker Workflow service
-     */
-    fun getAdvancedWorkflowService(): AdvancedTaskerWorkflowService = advancedWorkflowService
-    
-    /**
-     * Get Cloud Sync service
-     */
-    fun getCloudSyncService(): CloudSyncService = cloudSyncService
     
     // ===== Phase 4 Service Accessors =====
     
@@ -476,20 +422,6 @@ class LaylaAssistant {
      */
     fun getUIFramework(): ResponsiveUIFramework = uiFramework
     
-    /**
-     * Get Performance Optimization service
-     */
-    fun getPerformanceService(): PerformanceOptimizationService = performanceService
-    
-    /**
-     * Get Privacy Enhancement service
-     */
-    fun getPrivacyService(): PrivacyEnhancementService = privacyService
-    
-    /**
-     * Get Analytics & Monitoring service
-     */
-    fun getAnalyticsService(): AnalyticsMonitoringService = analyticsService
 }
 
 /**
@@ -543,7 +475,7 @@ suspend fun main() {
         println("─".repeat(60))
         println("  Signing in user...")
         // Local accounts: create one if it doesn't exist yet, then sign in
-        layla.getAuthService().signUp("john.doe@example.com", "password123", "John Doe")
+        layla.authService.signUp("john.doe@example.com", "password123", "John Doe")
         val signInResult = layla.signIn("john.doe@example.com", "password123")
         if (signInResult.isSuccess) {
             println("  ✅ ${signInResult.getOrThrow()}")
@@ -560,11 +492,11 @@ suspend fun main() {
         println("  Conversation: $conversationId")
         
         println("  Sending follow-up message...")
-        layla.getChatService().setActiveConversation(conversationId)
+        layla.chatService.setActiveConversation(conversationId)
         val followUp = layla.sendMessage("What are qubits?")
         
         // Show what the model actually said (or why it couldn't)
-        layla.getChatService().getConversation(conversationId)?.messages?.forEach { msg ->
+        layla.chatService.getConversation(conversationId)?.messages?.forEach { msg ->
             val text = if (msg.error != null) "❌ ${msg.error}" else msg.content
             println("  ${msg.role.name.lowercase()}: $text")
         }
@@ -599,7 +531,7 @@ suspend fun main() {
         println("📋 Phase 5: Notification System Demo")
         println("─".repeat(60))
         
-        val notificationService = layla.getNotificationService()
+        val notificationService = layla.notificationService
         
         println("  Showing AI response notification...")
         val question = "What is quantum computing?"
@@ -613,7 +545,7 @@ suspend fun main() {
         // Phase 6: File Access Demo
         println("📋 Phase 6: File Access Demo")
         println("─".repeat(60))
-        val fileAccess = layla.getFileAccessService()
+        val fileAccess = layla.fileAccessService
         listOf(
             org.ninelym.layla.file.Permission.READ_MEDIA_IMAGES,
             org.ninelym.layla.file.Permission.POST_NOTIFICATIONS
@@ -644,8 +576,8 @@ suspend fun main() {
         println("📋 Phase 8: Voice Input/Output Demo")
         println("─".repeat(60))
         
-        val voiceInput = layla.getVoiceInputService()
-        val voiceOutput = layla.getVoiceOutputService()
+        val voiceInput = layla.voiceInputService
+        val voiceOutput = layla.voiceOutputService
         
         println("  Starting voice recording...")
         val recordSession = voiceInput.startRecording()
@@ -674,7 +606,7 @@ suspend fun main() {
         println("📋 Phase 9: Enhanced Character System Demo")
         println("─".repeat(60))
         
-        val characterService = layla.getCharacterService()
+        val characterService = layla.characterService
         
         println("  Setting active character...")
         characterService.setActiveCharacter("creative")
@@ -698,7 +630,7 @@ suspend fun main() {
         println("📋 Phase 10: Tasker Plugin Integration Demo")
         println("─".repeat(60))
         
-        val taskerService = layla.getTaskerService()
+        val taskerService = layla.taskerService
         
         println("  Executing AI inference action...")
         val actionResult = taskerService.executeAction(
@@ -723,7 +655,7 @@ suspend fun main() {
         println("📋 Phase 11: Calendar Integration Demo")
         println("─".repeat(60))
         
-        val calendarService = layla.getCalendarService()
+        val calendarService = layla.calendarService
         
         println("  Creating event from natural language...")
         val eventDesc = "Team meeting tomorrow at 2pm for 1 hour to discuss project roadmap"
@@ -742,7 +674,7 @@ suspend fun main() {
         println("📋 Phase 12: Background Task Manager Demo")
         println("─".repeat(60))
         
-        val taskManager = layla.getTaskManagerService()
+        val taskManager = layla.taskManagerService
         
         println("  Scheduling background tasks...")
         val task1 = taskManager.scheduleTask(
@@ -776,7 +708,7 @@ suspend fun main() {
         println("📋 Phase 13: Document Processing Demo")
         println("─".repeat(60))
         
-        val docService = layla.getDocumentService()
+        val docService = layla.documentService
         
         println("  Loading a document...")
         val docResult = docService.loadDocument("/tmp/sample.txt")
@@ -804,7 +736,7 @@ suspend fun main() {
         println("📋 Phase 14: Billing & Monetization Demo")
         println("─".repeat(60))
         
-        val billing = layla.getBillingService()
+        val billing = layla.billingService
         
         println("  Loading available products...")
         val products = billing.products.value
@@ -822,7 +754,7 @@ suspend fun main() {
         println("📋 Phase 15: Advanced Sharing Demo")
         println("─".repeat(60))
         
-        val sharing = layla.getSharingService()
+        val sharing = layla.sharingService
         
         println("  Sharing conversation...")
         val shareResult = sharing.shareText(
@@ -849,7 +781,7 @@ suspend fun main() {
         println("📋 Phase 16: Advanced Tasker Workflows Demo")
         println("─".repeat(60))
         
-        val advWorkflow = layla.getAdvancedWorkflowService()
+        val advWorkflow = layla.advancedWorkflowService
         
         println("  Creating AI-powered workflow...")
         val workflow = advWorkflow.createWorkflow(
@@ -882,7 +814,7 @@ suspend fun main() {
         println("📋 Phase 17: Cloud Sync Demo (Optional)")
         println("─".repeat(60))
         
-        val cloudSync = layla.getCloudSyncService()
+        val cloudSync = layla.cloudSyncService
         
         println("  Cloud sync is disabled by default for privacy")
         val syncStats = cloudSync.getSyncStatistics()
@@ -921,7 +853,7 @@ suspend fun main() {
         println("📋 Phase 19: Performance Optimization Demo")
         println("─".repeat(60))
         
-        val performanceService = layla.getPerformanceService()
+        val performanceService = layla.performanceService
         
         // Measure performance of an operation
         val perfResult = performanceService.measurePerformance("test_operation") {
@@ -954,7 +886,7 @@ suspend fun main() {
         println("📋 Phase 20: Privacy Enhancement Demo")
         println("─".repeat(60))
         
-        val privacyService = layla.getPrivacyService()
+        val privacyService = layla.privacyService
         
         // Get privacy dashboard
         val dashboard = privacyService.getPrivacyDashboard()
@@ -985,7 +917,7 @@ suspend fun main() {
         println("📋 Phase 21: Analytics & Monitoring Demo")
         println("─".repeat(60))
         
-        val analyticsService = layla.getAnalyticsService()
+        val analyticsService = layla.analyticsService
         
         // Track some events
         analyticsService.trackEvent("demo_completed")

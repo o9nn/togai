@@ -65,8 +65,8 @@ class Phase2IntegrationTest {
     fun `test Voice services access`(): Unit = runBlocking {
         layla.initialize()
         
-        val voiceInput = layla.getVoiceInputService()
-        val voiceOutput = layla.getVoiceOutputService()
+        val voiceInput = layla.voiceInputService
+        val voiceOutput = layla.voiceOutputService
         
         assertNotNull("Voice input service should be accessible", voiceInput)
         assertNotNull("Voice output service should be accessible", voiceOutput)
@@ -76,7 +76,7 @@ class Phase2IntegrationTest {
     fun `test Character service access`(): Unit = runBlocking {
         layla.initialize()
         
-        val characterService = layla.getCharacterService()
+        val characterService = layla.characterService
         assertNotNull("Character service should be accessible", characterService)
         
         val characters = characterService.getAvailableCharacters()
@@ -87,7 +87,7 @@ class Phase2IntegrationTest {
     fun `test Tasker service access`(): Unit = runBlocking {
         layla.initialize()
         
-        val taskerService = layla.getTaskerService()
+        val taskerService = layla.taskerService
         assertNotNull("Tasker service should be accessible", taskerService)
         
         val actions = taskerService.getAvailableActions()
@@ -98,7 +98,7 @@ class Phase2IntegrationTest {
     fun `test Calendar service access`(): Unit = runBlocking {
         layla.initialize()
         
-        val calendarService = layla.getCalendarService()
+        val calendarService = layla.calendarService
         assertNotNull("Calendar service should be accessible", calendarService)
         
         val calendars = calendarService.getCalendars()
@@ -109,7 +109,7 @@ class Phase2IntegrationTest {
     fun `test Task Manager service access`(): Unit = runBlocking {
         layla.initialize()
         
-        val taskManager = layla.getTaskManagerService()
+        val taskManager = layla.taskManagerService
         assertNotNull("Task manager should be accessible", taskManager)
         
         val stats = taskManager.getQueueStatistics()
@@ -137,11 +137,11 @@ class Phase2IntegrationTest {
         layla.initialize()
         
         // Set active character
-        val characterService = layla.getCharacterService()
+        val characterService = layla.characterService
         characterService.setActiveCharacter("creative")
         
         // Simulate voice input
-        val voiceInput = layla.getVoiceInputService()
+        val voiceInput = layla.voiceInputService
         val recordSession = voiceInput.startRecording()
         
         if (recordSession.isSuccess) {
@@ -149,7 +149,7 @@ class Phase2IntegrationTest {
             
             if (transcript.isSuccess) {
                 // Generate character response with TTS
-                val voiceOutput = layla.getVoiceOutputService()
+                val voiceOutput = layla.voiceOutputService
                 val speakResult = voiceOutput.speak(
                     "I understood your message",
                     characterId = "creative"
@@ -165,7 +165,7 @@ class Phase2IntegrationTest {
         layla.initialize()
         
         // Create calendar event
-        val calendarService = layla.getCalendarService()
+        val calendarService = layla.calendarService
         val eventResult = calendarService.createEventFromNaturalLanguage(
             "Team meeting tomorrow at 2pm"
         )
@@ -173,7 +173,7 @@ class Phase2IntegrationTest {
         assertTrue("Event creation should succeed", eventResult.isSuccess)
         
         // Schedule reminder task
-        val taskManager = layla.getTaskManagerService()
+        val taskManager = layla.taskManagerService
         val taskResult = taskManager.scheduleTask(
             name = "Meeting reminder",
             executeAfter = 3600000L // 1 hour before
@@ -189,7 +189,7 @@ class Phase2IntegrationTest {
         requireImageModel()
         layla.initialize()
         
-        val taskerService = layla.getTaskerService()
+        val taskerService = layla.taskerService
         
         // Execute AI inference action
         val inferenceResult = taskerService.executeAction(
@@ -220,11 +220,11 @@ class Phase2IntegrationTest {
         
         // Verify all Phase 2 services are accessible
         assertNotNull(layla.getStableDiffusionService())
-        assertNotNull(layla.getVoiceInputService())
-        assertNotNull(layla.getVoiceOutputService())
-        assertNotNull(layla.getCharacterService())
-        assertNotNull(layla.getTaskerService())
-        assertNotNull(layla.getCalendarService())
-        assertNotNull(layla.getTaskManagerService())
+        assertNotNull(layla.voiceInputService)
+        assertNotNull(layla.voiceOutputService)
+        assertNotNull(layla.characterService)
+        assertNotNull(layla.taskerService)
+        assertNotNull(layla.calendarService)
+        assertNotNull(layla.taskManagerService)
     }
 }

@@ -233,7 +233,7 @@ class CharacterProvenanceTest {
         try {
             val layla = LaylaAssistant()
             val conversation = layla.startChat()
-            layla.getChatService().setActiveConversation(conversation)
+            layla.chatService.setActiveConversation(conversation)
             model.assertFromModel("LaylaAssistant.sendMessage", layla.sendMessage("What are qubits?").getOrThrow())
             model.assertFromModel("LaylaAssistant.reply", layla.reply("Name one planet.").getOrThrow())
         } finally {
@@ -248,7 +248,7 @@ class CharacterProvenanceTest {
         try {
             val layla = LaylaAssistant()
             val conversation = layla.startChat()
-            layla.getChatService().setActiveConversation(conversation)
+            layla.chatService.setActiveConversation(conversation)
             assertTrue("LaylaAssistant.sendMessage answered without a model", layla.sendMessage("hello").isFailure)
             assertTrue("LaylaAssistant.reply answered without a model", layla.reply("hello").isFailure)
         } finally {

@@ -4,22 +4,25 @@ import android.util.Log
 import java.io.File
 
 /**
- * Native Library Loader for ARM64-v8a libraries
- * 
- * Manages loading of 87 native libraries for AI, ML, and cognitive computing
+ * Loads the app's optional native (arm64-v8a) libraries.
+ *
+ * The lists below name every library a feature can use, but only the ones actually packaged in
+ * the APK load; a missing library never stops the app. Each failure is recorded with its reason
+ * ([getFailedLibraries]), and a feature that cannot work without a library asks for it with
+ * [requireLibrary], which throws a descriptive error instead.
  */
 object NativeLibraryLoader {
     private const val TAG = "NativeLibraryLoader"
-    private val loadedLibraries = mutableSetOf<String>()
+    private val loadedLibraries: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val failedLibraries = java.util.concurrent.ConcurrentHashMap<String, String>()
     
     /**
      * Core libraries that must be loaded first
      */
     private val coreLibraries = listOf(
         "c++_shared",
-        "folly_runtime",
-        "fbjni",
-        "glog"
+        // Built from app/src/main/cpp (neural-symbolic kernel used by the cognitive engine)
+        "ggml-neural-symbolic"
     )
     
     /**
@@ -210,38 +213,44 @@ object NativeLibraryLoader {
     /**
      * Load a list of libraries
      */
-    private fun loadLibraries(libraries: List<String>, optional: Boolean = false) {
+    private fun loadLibraries(libraries: List<String>, @Suppress("UNUSED_PARAMETER") optional: Boolean = true) {
         for (lib in libraries) {
-            loadLibrary(lib, optional)
+            loadLibrary(lib)
         }
     }
-    
+
     /**
-     * Load a single library
+     * Load a single library. Never throws: an unavailable library (UnsatisfiedLinkError, which is
+     * an Error, or a SecurityException) is recorded in [failedLibraries] and logged.
      */
-    private fun loadLibrary(name: String, optional: Boolean = false) {
-        if (loadedLibraries.contains(name)) {
-            Log.d(TAG, "Library already loaded: $name")
-            return
-        }
-        
-        try {
+    private fun loadLibrary(name: String): Boolean {
+        if (loadedLibraries.contains(name)) return true
+        return try {
             System.loadLibrary(name)
             loadedLibraries.add(name)
-            Log.d(TAG, "✓ Loaded library: lib$name.so")
-        } catch (e: UnsatisfiedLinkError) {
-            if (optional) {
-                Log.w(TAG, "✗ Optional library not available: lib$name.so")
-            } else {
-                Log.e(TAG, "✗ Failed to load required library: lib$name.so", e)
-                throw e
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "✗ Error loading library: lib$name.so", e)
-            if (!optional) throw e
+            failedLibraries.remove(name)
+            Log.d(TAG, "Loaded library: lib$name.so")
+            true
+        } catch (t: Throwable) {
+            failedLibraries[name] = t.message ?: t.javaClass.simpleName
+            Log.w(TAG, "Library not available: lib$name.so (${t.javaClass.simpleName})")
+            false
         }
     }
-    
+
+    /**
+     * Load [name] if it isn't loaded yet and throw [IllegalStateException] naming the library when
+     * it is not packaged, for features that cannot run without it.
+     */
+    fun requireLibrary(name: String) {
+        check(loadLibrary(name)) {
+            "Native library lib$name.so is not available: ${failedLibraries[name]}"
+        }
+    }
+
+    /** Libraries that failed to load, with the reason each one failed. */
+    fun getFailedLibraries(): Map<String, String> = failedLibraries.toMap()
+
     /**
      * Check if a library is loaded
      */

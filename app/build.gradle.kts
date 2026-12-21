@@ -97,6 +97,13 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            // Robolectric reads the merged manifest and resources
+            isIncludeAndroidResources = true
+        }
+    }
+
     lint {
         abortOnError = false
         checkReleaseBuilds = false
@@ -233,6 +240,12 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.0")
     testImplementation("androidx.arch.core:core-testing:2.2.0")
     testImplementation("io.mockk:mockk:1.13.9")
+    // Android framework in JVM unit tests (Context, ContentResolver, notifications, Room, WorkManager)
+    testImplementation("org.robolectric:robolectric:4.11.1")
+    testImplementation("androidx.test:core-ktx:1.5.0")
+    testImplementation("androidx.test.ext:junit-ktx:1.1.5")
+    testImplementation("androidx.work:work-testing:2.9.0")
+    testImplementation("androidx.room:room-testing:2.6.1")
     
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")

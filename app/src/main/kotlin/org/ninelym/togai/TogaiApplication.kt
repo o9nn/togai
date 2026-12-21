@@ -17,8 +17,8 @@ import org.ninelym.togai.ai.ModelSettings
 /**
  * Main Application class for Togai (9mly)
  * 
- * Initializes core systems:
- * - Native library loading (87 ARM64 libraries)
+ * Initializes core systems and owns the app's service container, [layla]:
+ * - Native library loading (only libraries packaged in the APK load; none is fatal)
  * - Memory optimization
  * - Performance monitoring
  * - Quantum neural processing
@@ -43,6 +43,12 @@ class TogaiApplication : Application() {
     
     lateinit var multimodalOrchestrator: MultimodalOrchestrator
         private set
+
+    /**
+     * The app's feature services (chat, memories, documents, calendar, voice, ...), created on
+     * first use with this application's context and private storage.
+     */
+    val layla: org.ninelym.layla.LaylaAssistant by lazy { org.ninelym.layla.LaylaAssistant(this) }
     
     override fun onCreate() {
         super.onCreate()
@@ -50,6 +56,14 @@ class TogaiApplication : Application() {
         Log.i(TAG, "Togai Application starting...")
         Log.i(TAG, "Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
         
+        // Key-value store used by ResponseCache; must be initialised before any MMKV instance
+        try {
+            com.tencent.mmkv.MMKV.initialize(this)
+        } catch (e: Throwable) {
+            // MMKV's native library is missing (e.g. on a host JVM); ResponseCache then can't be used
+            Log.w(TAG, "MMKV unavailable: ${e.message}")
+        }
+
         // All character/AI text comes from this model endpoint
         LanguageModels.configure(ModelSettings.load(this))
         ModelSettings.loadMedia(this)?.let { LanguageModels.configureMedia(it) }
@@ -92,37 +106,14 @@ class TogaiApplication : Application() {
     private fun loadNativeLibraries() {
         try {
             performanceMonitor.measureSync("load_native_libraries") {
-                // Load core libraries first
+                // Only libraries the app ships are loaded at startup; features load the rest on
+                // demand with NativeLibraryLoader.requireLibrary and report a clear error if absent.
                 NativeLibraryLoader.loadCoreLibraries()
-                
-                // Check available memory for additional libraries
-                val availableMemory = memoryOptimizer.memoryStats.value.availableMemoryMB
-                
-                when {
-                    availableMemory > 2000 -> {
-                        // High memory mode - load everything
-                        Log.i(TAG, "High memory mode: Loading all libraries")
-                        NativeLibraryLoader.loadAllLibraries(enableGPU = true)
-                    }
-                    availableMemory > 1000 -> {
-                        // Medium memory mode - load essentials
-                        Log.i(TAG, "Medium memory mode: Loading essential libraries")
-                        NativeLibraryLoader.loadAILibraries(enableGPU = true)
-                        NativeLibraryLoader.loadSpeechLibraries()
-                        NativeLibraryLoader.loadStorageLibraries()
-                    }
-                    else -> {
-                        // Low memory mode - minimal libraries
-                        Log.i(TAG, "Low memory mode: Loading minimal libraries")
-                        NativeLibraryLoader.loadAILibraries(enableGPU = false)
-                        NativeLibraryLoader.loadStorageLibraries()
-                    }
-                }
-                
                 val stats = NativeLibraryLoader.getStatistics()
-                Log.i(TAG, "✓ Loaded ${stats.totalLoaded} native libraries")
+                Log.i(TAG, "Loaded ${stats.totalLoaded} native libraries; unavailable: " +
+                    NativeLibraryLoader.getFailedLibraries().keys.joinToString())
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "Failed to load native libraries", e)
             // Continue with reduced functionality
         }
