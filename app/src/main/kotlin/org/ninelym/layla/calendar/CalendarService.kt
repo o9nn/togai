@@ -92,14 +92,28 @@ class CalendarService(
 
     /**
      * Parse [description] with the language model ("lunch with Ana Friday 1pm at Rosa's") and insert
-     * the resulting event into the default calendar.
+     * the resulting event into the default calendar. To let the user check the event first, use
+     * [parseEvent] and then [createEvent].
      */
     suspend fun createEventFromNaturalLanguage(description: String): Result<CalendarEvent> = runCatching {
+        requireWrite()
+        val event = parseEvent(description).getOrThrow()
+        val id = insertEvent(event)
+        event.copy(id = id)
+    }
+
+    /**
+     * Parse [description] with the language model into an event for the default calendar WITHOUT
+     * inserting it (its [CalendarEvent.id] is blank), so the user can review and edit it before
+     * [createEvent]. Fails without calendar write permission, without a writable calendar, or when
+     * the model is missing or returns no title/start time.
+     */
+    suspend fun parseEvent(description: String): Result<CalendarEvent> = runCatching {
         requireWrite()
         val calendarId = defaultCalendarId ?: run { initialize().getOrThrow(); defaultCalendarId }
             ?: throw IllegalStateException("No writable calendar on this device to add the event to")
         val details = parseEventDetails(description)
-        val event = CalendarEvent(
+        CalendarEvent(
             id = "",
             calendarId = calendarId,
             title = details.title,
@@ -109,8 +123,6 @@ class CalendarService(
             location = details.location,
             reminder = details.reminder
         )
-        val id = insertEvent(event)
-        event.copy(id = id)
     }
 
     /**

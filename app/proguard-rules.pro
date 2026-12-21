@@ -192,3 +192,11 @@
 
 # Keep service classes
 -keep class org.ninelym.togai.service.** { *; }
+
+# Cognitive Mesh API server (Ktor CIO, started from the Engine screen): Ktor loads plugins and the
+# engine reflectively; JVM-only management/logging classes it references are absent on Android.
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
+-dontwarn java.lang.management.**
+-dontwarn org.slf4j.**
+-dontwarn javax.naming.**

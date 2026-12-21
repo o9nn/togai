@@ -2,6 +2,10 @@ package org.ninelym.togai.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Star
@@ -67,8 +71,20 @@ object AppDestinations {
     /** Privacy dashboard: data flows, stored data, export/delete, analytics and battery. */
     val Privacy = AppDestination("privacy", "Privacy", Icons.Filled.Lock) { PrivacyScreen(it) }
 
+    /** Device calendar: upcoming events, natural-language events, free-time search. */
+    val Calendar = AppDestination("calendar", "Calendar", Icons.Filled.DateRange) { org.ninelym.togai.ui.calendar.CalendarScreen(it) }
+
+    /** Background tasks (in-process and WorkManager). */
+    val Tasks = AppDestination("tasks", "Background tasks", Icons.Filled.List) { org.ninelym.togai.ui.tasks.TasksScreen(it) }
+
+    /** AI workflows: presets, schedules, run history. */
+    val Workflows = AppDestination("workflows", "Workflows", Icons.Filled.PlayArrow) { org.ninelym.togai.ui.tasks.WorkflowsScreen(it) }
+
+    /** The cognitive engine: statistics, hypergraph browser, Mesh API server. */
+    val Engine = AppDestination("engine", "Cognitive engine", Icons.Filled.Share) { org.ninelym.togai.ui.engine.EngineScreen(it) }
+
     /** Every destination, in drawer order. */
-    val all: List<AppDestination> = listOf(Chat, Memories, Models, Account, Billing, Privacy, Status)
+    val all: List<AppDestination> = listOf(Chat, Memories, Calendar, Tasks, Workflows, Engine, Models, Account, Billing, Privacy, Status)
 
     /** The screen the app opens on. */
     val start: AppDestination get() = all.first()

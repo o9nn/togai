@@ -160,6 +160,22 @@ class LaylaAssistant(
         store = context?.let { org.ninelym.layla.tasker.RoomWorkflowStore(org.ninelym.layla.tasker.WorkflowDatabase.get(it).workflowDao()) },
         scheduler = context?.let { org.ninelym.layla.tasker.WorkflowScheduler(it) }
     )
+    /**
+     * The app's cognitive engine (module :cognitive), persisted in dataDir/cognition and fed by chat
+     * and saved memories once started (see TogaiApplication).
+     */
+    val cognition = org.ninelym.layla.cognition.CognitionService(java.io.File(dataDir, "cognition/engine.json"))
+
+    /** Background tasks the user can schedule from the Tasks screen; their handlers are registered at creation. */
+    val appTasks = org.ninelym.layla.taskmgr.AppTaskKinds(
+        notify = { title, body -> notificationService.showSimpleNotification(title, body, "task_completion") },
+        saveEngine = { cognition.save() },
+        embedMemories = {
+            if (context == null) Result.failure(IllegalStateException("Memories need an Android Context"))
+            else memoryStore.embedPending()
+        }
+    ).also { it.register() }
+
     /** Battery/power/memory measurements and the network settings applied to [httpClient]. */
     val performanceService = PerformanceOptimizationService(context)
 
@@ -566,6 +582,8 @@ class LaylaAssistant(
         cloudSyncService.disconnect()
         analyticsService.shutdown()
         analyticsDatabase?.close()
+        cognition.stop()
+        cognition.stopMesh()
         
         phase1Initialized = false
         phase2Initialized = false
