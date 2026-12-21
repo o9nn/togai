@@ -92,7 +92,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 | File | Purpose | Standards |
 |------|---------|-----------|
-| `AccessibilityManager.kt` | A11y management | WCAG AA/AAA compliance |
 
 ### 2.4 Sync (`app/src/main/kotlin/org/ninelym/togai/sync/`)
 
@@ -343,9 +342,7 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 | File | Purpose | Native Binding |
 |------|---------|----------------|
-| `CTranslate2Jni.kt` | Translation | M2M100, OPUS models |
 | `LlamaCppJni.kt` | LLM inference | LLaMA model interface |
-| `SDJni.kt` | Image generation | Stable Diffusion interface |
 
 ### 8.3 Database (`app/src/main/kotlin/org/ninelym/db/`)
 
@@ -362,11 +359,11 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 ### 8.5 Removed engines
 
-`mlc/MLCChatEngine.kt`, `executorch/ExecutorchRuntime.kt`, `tokenizer/TokenizerEngine.kt` and
-`bridge/ReactNativeBridge.kt` were removed: the MLC/ExecuTorch classes only forwarded to the HTTP
+mlc/MLCChatEngine.kt, executorch/ExecutorchRuntime.kt, tokenizer/TokenizerEngine.kt and
+bridge/ReactNativeBridge.kt were removed: the MLC/ExecuTorch classes only forwarded to the HTTP
 model under misleading names, the tokenizer was used only by the React Native bridge, and the app UI
-is Jetpack Compose (no React Native). On-device llama.cpp lives behind `jni/LlamaCppJni.kt`, whose
-calls fail with a clear error until `libllama-jni.so` is packaged.
+is Jetpack Compose (no React Native). On-device llama.cpp lives behind `jni/LlamaCppJni.kt` and `llm/LlamaCppModel.kt`; the APK packages
+`libllama.so`, `libllama-jni.so` and ggml (see `app/src/main/cpp/README.md`).
 
 ### 8.8 Animation (`app/src/main/kotlin/org/ninelym/animation/`)
 
