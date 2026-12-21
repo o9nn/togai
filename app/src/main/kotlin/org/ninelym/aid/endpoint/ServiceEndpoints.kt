@@ -413,7 +413,9 @@ class ImageEndpoint(
  * and extractions are written by the language model from that text.
  */
 class DocumentEndpoint(
-    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
+    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
+    /** The app's document service; PDFs (text layer via PDFBox) are read through it. */
+    private val documentService: org.ninelym.layla.document.DocumentProcessingService? = null
 ) : BaseEndpointAdapter(
     endpointName = "document",
     endpointDescription = "Document processing endpoint for PDF, text, and structured documents",
@@ -444,15 +446,25 @@ class DocumentEndpoint(
         }
     }
 
-    private fun handleLoad(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleLoad(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
         val path = request.parameters["path"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Document path required")
         val file = File(path)
         if (!file.isFile) return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Document not found: $path")
-        if (path.endsWith(".pdf", ignoreCase = true)) {
-            return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "PDF text extraction isn't available here; use DocumentProcessingService")
+        val text = if (path.endsWith(".pdf", ignoreCase = true)) {
+            val service = documentService ?: return AIDResult.Error(
+                AIDErrorCode.INVALID_REQUEST,
+                "Reading PDFs needs the app's document service (AIDDeviceServices.documents)"
+            )
+            val loaded = service.loadDocument(path).getOrElse {
+                return AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Couldn't open $path: ${it.message}")
+            }
+            service.extractText(loaded.id).getOrElse {
+                return AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Couldn't read $path: ${it.message}")
+            }
+        } else {
+            file.readText()
         }
-        val text = file.readText()
         val id = UUID.randomUUID().toString()
         documents[id] = LoadedDocument(path, text)
         return AIDResult.Success(mapOf(
@@ -1021,6 +1033,8 @@ class PrivacyEndpoint(
  */
 data class AIDDeviceServices(
     val calendar: CalendarService? = null,
+    /** The app's document service, used by the document endpoint to read PDFs. */
+    val documents: org.ninelym.layla.document.DocumentProcessingService? = null,
     val memories: (() -> MemoryStore)? = null,
     val privacyCipher: () -> PrivacyCipher = { AndroidKeyStoreCipher() }
 )
@@ -1038,7 +1052,7 @@ object EndpointFactory {
         InferenceEndpoint(),
         VoiceEndpoint(),
         ImageEndpoint(),
-        DocumentEndpoint(),
+        DocumentEndpoint(documentService = services.documents),
         CalendarEndpoint(services.calendar),
         AutomationEndpoint(),
         MemoryEndpoint(services.memories),

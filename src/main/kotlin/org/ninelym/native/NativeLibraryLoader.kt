@@ -16,9 +16,7 @@ object NativeLibraryLoader {
     private val loadedLibraries: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private val failedLibraries = java.util.concurrent.ConcurrentHashMap<String, String>()
     
-    /**
-     * Core libraries that must be loaded first
-     */
+    /** Loaded at startup: the C++ runtime, ggml and the cognitive engine's neural-symbolic kernel. */
     private val coreLibraries = listOf(
         "c++_shared",
         // ggml from the pinned llama.cpp release (app/src/main/cpp/CMakeLists.txt). Its CPU backend
@@ -28,163 +26,53 @@ object NativeLibraryLoader {
         // Built from app/src/main/cpp (neural-symbolic kernel used by the cognitive engine)
         "ggml-neural-symbolic"
     )
-    
+
+    /** On-device language models: llama.cpp and its JNI bridge (org.ninelym.jni.LlamaCppJni). */
+    private val aiLibraries = listOf("llama", "llama-jni")
+
+    /** Key-value storage (MMKV, from its Maven package). */
+    private val storageLibraries = listOf("mmkv")
+
     /**
-     * AI/ML core libraries
+     * Live2D Cubism: proprietary, not shipped. Present only if you build and package
+     * `libcubism-jni.so` yourself (see org.ninelym.animation.CubismEngine).
      */
-    private val aiLibraries = listOf(
-        // llama.cpp and its JNI bridge (org.ninelym.jni.LlamaCppJni), built from app/src/main/cpp
-        "llama",
-        "llama-jni",
-        // not built by this project:
-        "onnxruntime",
-        "onnxruntime4j_jni",
-        "ncnn",
-        "tvm4j_runtime_packed"
-    )
-    
-    /**
-     * GPU acceleration libraries
-     */
-    private val gpuLibraries = listOf(
-        // The ggml build is CPU-only (no ggml-opencl / ggml-vulkan backend is built)
-        "OpenCL"
-    )
-    
-    /**
-     * Image generation libraries
-     */
-    private val imageLibraries = listOf(
-        "sd-jni",
-        "imaegenerator_gpu",
-        "mediapipe_tasks_vision_image_generator_jni"
-    )
-    
-    /**
-     * Speech processing libraries
-     */
-    private val speechLibraries = listOf(
-        "kaldi-decoder-core",
-        "kaldi-native-fbank-core",
-        "sherpa-onnx-jni",
-        "piper_phonemize",
-        "sentencepiece",
-        "sentencepiece_train",
-        "ssentencepiece_core",
-        "tokenizers-jni",
-        "espeak-ng"
-    )
-    
-    /**
-     * Storage and data libraries
-     */
-    private val storageLibraries = listOf(
-        "lvdb-jni",
-        "mmkv"
-    )
-    
-    /**
-     * Animation libraries
-     */
-    private val animationLibraries = listOf(
-        "rive-android",
-        "cubism"
-    )
-    
-    /**
-     * Cognitive computing libraries
-     */
-    private val cognitiveLibraries = listOf(
-        "ucd"
-    )
-    
-    /**
-     * Performance optimization libraries
-     */
-    private val performanceLibraries = listOf(
-        "openblas",
-        "omp",
-        "spdlog"
-    )
-    
-    /**
-     * Load all core libraries required for basic functionality
-     */
+    private val animationLibraries = listOf("cubism-jni")
+
+    /** Load the libraries every launch needs ([coreLibraries]). */
     fun loadCoreLibraries() {
         Log.i(TAG, "Loading core libraries...")
         loadLibraries(coreLibraries)
     }
-    
-    /**
-     * Load AI/ML libraries for language models and inference
-     */
-    fun loadAILibraries(enableGPU: Boolean = true) {
-        Log.i(TAG, "Loading AI/ML libraries...")
-        loadLibraries(performanceLibraries)
+
+    /** Load llama.cpp for on-device language models. [enableGPU] is ignored: the build is CPU-only. */
+    fun loadAILibraries(@Suppress("UNUSED_PARAMETER") enableGPU: Boolean = true) {
+        Log.i(TAG, "Loading AI libraries...")
         loadLibraries(aiLibraries)
-        
-        if (enableGPU) {
-            loadLibraries(gpuLibraries, optional = true)
-        }
     }
-    
-    /**
-     * Load image generation libraries
-     */
-    fun loadImageGenerationLibraries() {
-        Log.i(TAG, "Loading image generation libraries...")
-        loadLibraries(imageLibraries, optional = true)
-    }
-    
-    /**
-     * Load speech processing libraries
-     */
-    fun loadSpeechLibraries() {
-        Log.i(TAG, "Loading speech processing libraries...")
-        loadLibraries(speechLibraries, optional = true)
-    }
-    
-    /**
-     * Load storage and database libraries
-     */
+
+    /** Load the storage libraries. */
     fun loadStorageLibraries() {
         Log.i(TAG, "Loading storage libraries...")
         loadLibraries(storageLibraries)
     }
-    
-    /**
-     * Load animation libraries for character system
-     */
+
+    /** Load the Live2D library if one was packaged. */
     fun loadAnimationLibraries() {
         Log.i(TAG, "Loading animation libraries...")
-        loadLibraries(animationLibraries, optional = true)
+        loadLibraries(animationLibraries)
     }
-    
-    /**
-     * Load cognitive computing libraries
-     */
-    fun loadCognitiveLibraries() {
-        Log.i(TAG, "Loading cognitive computing libraries...")
-        loadLibraries(cognitiveLibraries, optional = true)
-    }
-    
-    /**
-     * Load all libraries (full initialization)
-     */
-    fun loadAllLibraries(enableGPU: Boolean = true) {
+
+    /** Load every library the app can use; missing ones are recorded in [getFailedLibraries]. */
+    fun loadAllLibraries(@Suppress("UNUSED_PARAMETER") enableGPU: Boolean = true) {
         Log.i(TAG, "Loading all native libraries...")
-        
         loadCoreLibraries()
         loadStorageLibraries()
-        loadAILibraries(enableGPU)
-        loadImageGenerationLibraries()
-        loadSpeechLibraries()
+        loadAILibraries()
         loadAnimationLibraries()
-        loadCognitiveLibraries()
-        
         Log.i(TAG, "Loaded ${loadedLibraries.size} native libraries")
     }
-    
+
     /**
      * Load a list of libraries
      */
@@ -247,8 +135,7 @@ object NativeLibraryLoader {
         return LibraryStatistics(
             totalLoaded = loadedLibraries.size,
             coreLoaded = coreLibraries.count { loadedLibraries.contains(it) },
-            aiLoaded = aiLibraries.count { loadedLibraries.contains(it) },
-            speechLoaded = speechLibraries.count { loadedLibraries.contains(it) }
+            aiLoaded = aiLibraries.count { loadedLibraries.contains(it) }
         )
     }
 }
@@ -259,6 +146,5 @@ object NativeLibraryLoader {
 data class LibraryStatistics(
     val totalLoaded: Int,
     val coreLoaded: Int,
-    val aiLoaded: Int,
-    val speechLoaded: Int
+    val aiLoaded: Int
 )

@@ -142,4 +142,28 @@ class DocumentProcessingServiceTest {
         assertTrue(File(document.filePath).parentFile!!.path.endsWith("store"))
         assertEquals("Plain text from the picker.", docs.extractText(document.id).getOrThrow())
     }
+
+    @Test
+    fun `the AID document endpoint reads PDFs through the document service`(): Unit = runBlocking {
+        val file = pdf("aid.pdf", "Quarterly revenue grew by twelve percent.")
+        val withService = org.ninelym.aid.endpoint.DocumentEndpoint(model, documentService = service())
+        withService.initialize()
+        val loaded = withService.handle(
+            org.ninelym.aid.hub.EndpointRequest(action = "load", payload = null, parameters = mapOf("path" to file.path)),
+            org.ninelym.aid.core.AIDTensor()
+        )
+        assertTrue("$loaded", loaded is org.ninelym.aid.core.AIDResult.Success)
+        val data = (loaded as org.ninelym.aid.core.AIDResult.Success).data as Map<*, *>
+        assertEquals(6, data["wordCount"])
+        assertEquals(0, visionCalls)
+
+        val withoutService = org.ninelym.aid.endpoint.DocumentEndpoint(model)
+        withoutService.initialize()
+        val refused = withoutService.handle(
+            org.ninelym.aid.hub.EndpointRequest(action = "load", payload = null, parameters = mapOf("path" to file.path)),
+            org.ninelym.aid.core.AIDTensor()
+        )
+        assertTrue("$refused", refused is org.ninelym.aid.core.AIDResult.Error &&
+            refused.message.contains("document service"))
+    }
 }

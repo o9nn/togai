@@ -490,27 +490,18 @@ open class BasePersonaDriver(
         intensity: Float,
         category: TraitCategory
     ): EmotionalState {
+        // The model reads the stimulus (whole-word fallback only when it's unavailable)
+        val valenceShift = sentimentAnalyzer.sentiment(stimulus).score * intensity * 0.3f
+        val arousalShift = when (sentimentAnalyzer.classify(
+            stimulus, listOf(EXCITED, CALM, NEUTRAL_AROUSAL), "how energising or calming a stimulus is",
+            AROUSAL_LEXICON, NEUTRAL_AROUSAL
+        ).label) {
+            EXCITED -> intensity * 0.2f
+            CALM -> -intensity * 0.2f
+            else -> 0f
+        }
         return stateMutex.withLock {
             val currentEmotion = _state.emotionalState
-
-            // Simple stimulus processing
-            val valenceShift = when {
-                stimulus.contains("happy", ignoreCase = true) ||
-                stimulus.contains("good", ignoreCase = true) ||
-                stimulus.contains("love", ignoreCase = true) -> intensity * 0.3f
-                stimulus.contains("sad", ignoreCase = true) ||
-                stimulus.contains("bad", ignoreCase = true) ||
-                stimulus.contains("hate", ignoreCase = true) -> -intensity * 0.3f
-                else -> 0f
-            }
-
-            val arousalShift = when {
-                stimulus.contains("exciting", ignoreCase = true) ||
-                stimulus.contains("amazing", ignoreCase = true) -> intensity * 0.2f
-                stimulus.contains("calm", ignoreCase = true) ||
-                stimulus.contains("relaxed", ignoreCase = true) -> -intensity * 0.2f
-                else -> 0f
-            }
 
             val newState = currentEmotion.copy(
                 valence = (currentEmotion.valence + valenceShift).coerceIn(0f, 1f),
@@ -575,18 +566,14 @@ open class BasePersonaDriver(
         (context["topic"] as? String)?.let { append(" The topic is ").append(it).append('.') }
     }
 
-    protected open fun processEmotionalResponse(input: String, tensor: AIDTensor): EmotionalState {
+    /**
+     * The persona's mood after reading [input]: valence moves with the message's sentiment as read
+     * by the model (whole-word fallback only when the model is unavailable), arousal with the
+     * input tensor's salience.
+     */
+    protected open suspend fun processEmotionalResponse(input: String, tensor: AIDTensor): EmotionalState {
+        val valenceShift = sentimentAnalyzer.sentiment(input).score * 0.1f
         val current = _state.emotionalState
-
-        // Simple keyword-based emotional processing
-        val positiveKeywords = listOf("happy", "good", "great", "love", "wonderful", "amazing", "cute")
-        val negativeKeywords = listOf("sad", "bad", "hate", "terrible", "awful", "wrong")
-
-        val positiveCount = positiveKeywords.count { input.contains(it, ignoreCase = true) }
-        val negativeCount = negativeKeywords.count { input.contains(it, ignoreCase = true) }
-
-        val valenceShift = (positiveCount - negativeCount) * 0.1f
-
         return current.copy(
             valence = (current.valence + valenceShift).coerceIn(0f, 1f),
             arousal = (current.arousal + tensor.salience * 0.1f).coerceIn(0f, 1f),
@@ -594,8 +581,18 @@ open class BasePersonaDriver(
         )
     }
 
+    /** Reads sentiment and arousal of messages and stimuli with the persona's model. */
+    private val sentimentAnalyzer by lazy { org.ninelym.layla.character.SentimentAnalyzer(modelProvider) }
+
     companion object {
         private const val MAX_HISTORY_MESSAGES = 20
+        private const val EXCITED = "EXCITED"
+        private const val CALM = "CALM"
+        private const val NEUTRAL_AROUSAL = "NEUTRAL"
+        private val AROUSAL_LEXICON = mapOf(
+            EXCITED to listOf("exciting", "excited", "amazing", "thrilling", "wow"),
+            CALM to listOf("calm", "relaxed", "peaceful", "quiet", "sleepy")
+        )
     }
 }
 
