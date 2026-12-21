@@ -105,6 +105,8 @@ data class FrameworkConfiguration(
     val autoRegisterDefaultPersonas: Boolean = true,
     val autoRegisterDefaultEndpoints: Boolean = true,
     val enableCognitiveIntegration: Boolean = true,
+    val enableIntrospection: Boolean = true,
+    val defaultPersona: String = "layla",
     val debugMode: Boolean = false
 )
 
@@ -491,7 +493,89 @@ class AIDFramework private constructor(
         _events.emit(event)
     }
 
+    // ============= Component Accessors =============
+
+    /**
+     * Get the integration hub instance
+     */
+    fun getIntegrationHub(): IntegrationHub {
+        ensureInitialized()
+        return integrationHub
+    }
+
+    /**
+     * Get the persona bus instance
+     */
+    fun getPersonaBus(): PersonaBus {
+        ensureInitialized()
+        return personaBus
+    }
+
+    /**
+     * Get the self kernel instance
+     */
+    fun getSelfKernel(): SelfKernel {
+        ensureInitialized()
+        return selfKernel
+    }
+
+    /**
+     * Get the AID core instance
+     */
+    fun getAIDCore(): AIDCore {
+        ensureInitialized()
+        return aidCore
+    }
+
+    /**
+     * Get current framework state
+     */
+    fun getState(): FrameworkState = _state.value
+
+    /**
+     * Switch to a different persona by ID or name
+     */
+    suspend fun switchPersona(personaIdOrName: String): AIDResult<Unit> {
+        ensureInitialized()
+        // Try by ID first, then by name
+        val byId = setActivePersona(personaIdOrName)
+        if (byId is AIDResult.Success) return byId
+        return setActivePersonaByName(personaIdOrName)
+    }
+
+    /**
+     * Process input (alias for process method)
+     */
+    suspend fun processInput(
+        input: String,
+        context: Map<String, Any> = emptyMap()
+    ): AIDResult<ProcessingOutput> = process(input, context)
+
     companion object {
+        @Volatile
+        private var instance: AIDFramework? = null
+
+        /**
+         * Get singleton instance of the framework
+         */
+        fun getInstance(configuration: FrameworkConfiguration = FrameworkConfiguration()): AIDFramework {
+            return instance ?: synchronized(this) {
+                instance ?: create(configuration).also { instance = it }
+            }
+        }
+
+        /**
+         * Reset the singleton instance (for testing)
+         */
+        suspend fun resetInstance() {
+            synchronized(this) {
+                instance?.let {
+                    kotlinx.coroutines.runBlocking { it.shutdown() }
+                }
+                instance = null
+            }
+        }
+
         /**
          * Create a new AID Framework instance
          */
