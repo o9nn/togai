@@ -95,7 +95,10 @@ class LaylaInferenceService(
     }
 
     /**
-     * Generate the next reply from the model, using the conversation so far as context.
+     * Generate the next reply from the model for this service's single default session: [prompt]
+     * is appended to the service's own history ([getHistory]) and that history is the context.
+     * Callers that keep their own conversations (such as [org.ninelym.layla.chat.ChatService])
+     * use [generate] instead, so their context never mixes with this session or each other.
      */
     suspend fun infer(
         prompt: String,
@@ -111,7 +114,10 @@ class LaylaInferenceService(
         }
         try {
             conversationHistory.add(ConversationTurn("user", prompt, System.currentTimeMillis()))
-            val response = performInference(activeModel, parameters, onToken).getOrElse {
+            val history = conversationHistory.map {
+                if (it.role == "assistant") ChatMessage.assistant(it.content) else ChatMessage.user(it.content)
+            }
+            val response = performInference(activeModel, history, parameters, onToken).getOrElse {
                 conversationHistory.removeAt(conversationHistory.lastIndex)
                 return Result.failure(it)
             }
@@ -120,6 +126,36 @@ class LaylaInferenceService(
         } finally {
             isInferencing.set(false)
         }
+    }
+
+    /**
+     * Generate the next reply for a conversation whose messages are given in full: [history] is the
+     * conversation so far, ending with the user's new message. Only these messages (the most recent
+     * [MAX_HISTORY_TURNS]) and the system prompt are sent; nothing from other conversations or the
+     * default session is. Several conversations may generate at the same time.
+     */
+    suspend fun generate(
+        history: List<ChatMessage>,
+        parameters: InferenceParameters = InferenceParameters.default(),
+        onToken: ((String) -> Unit)? = null
+    ): Result<InferenceResponse> {
+        if (history.isEmpty()) return Result.failure(IllegalArgumentException("Nothing to reply to"))
+        if (!isInitialized.get()) {
+            initialize().onFailure { return Result.failure(it) }
+        }
+        val activeModel = model ?: return Result.failure(IllegalStateException("No model loaded"))
+        return performInference(activeModel, history, parameters, onToken)
+    }
+
+    /**
+     * Forget the connected model so the next request connects again with the model configured in
+     * [LanguageModels] at that time (call after the model settings change).
+     */
+    fun reconfigure() {
+        isInitialized.set(false)
+        model = null
+        currentModel = null
+        _modelState.value = ModelState.Unloaded
     }
 
     fun clearHistory() {
@@ -146,14 +182,13 @@ class LaylaInferenceService(
 
     private suspend fun performInference(
         activeModel: LanguageModel,
+        history: List<ChatMessage>,
         parameters: InferenceParameters,
         onToken: ((String) -> Unit)?
     ): Result<InferenceResponse> {
         val startTime = System.currentTimeMillis()
-        val history = conversationHistory.takeLast(MAX_HISTORY_TURNS).map {
-            if (it.role == "assistant") ChatMessage.assistant(it.content) else ChatMessage.user(it.content)
-        }
-        val messages = listOf(ChatMessage.system(parameters.systemPrompt ?: LAYLA.system())) + history
+        val messages = listOf(ChatMessage.system(parameters.systemPrompt ?: LAYLA.system())) +
+            history.filter { it.role != org.ninelym.llm.Role.SYSTEM }.takeLast(MAX_HISTORY_TURNS)
         var chunks = 0
         val options = GenerationOptions(
             temperature = parameters.temperature,
@@ -172,7 +207,8 @@ class LaylaInferenceService(
     }
 
     companion object {
-        private const val MAX_HISTORY_TURNS = 20
+        /** Most recent messages of a conversation sent to the model as context. */
+        const val MAX_HISTORY_TURNS = 20
 
         val LAYLA = PersonaPrompt(
             name = "Layla",

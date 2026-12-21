@@ -1,0 +1,58 @@
+package org.ninelym.togai.ui
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
+import org.ninelym.togai.ui.chat.ChatScreen
+import org.ninelym.togai.ui.settings.ModelSettingsScreen
+import org.ninelym.togai.ui.status.StatusScreen
+
+/** What the app shell gives each screen. */
+class ScreenContext(
+    /** Opens the navigation drawer (screens show a menu button in their top bar that calls this). */
+    val openDrawer: () -> Unit,
+    /** Switches to the destination with [route]. */
+    val navigate: (route: String) -> Unit
+)
+
+/**
+ * One top-level screen of the app, listed in the navigation drawer. Each screen draws its own
+ * Scaffold and top bar.
+ */
+class AppDestination(
+    /** Unique, stable id (saved across process death). */
+    val route: String,
+    /** Label in the navigation drawer. */
+    val label: String,
+    /** Icon in the navigation drawer. */
+    val icon: ImageVector,
+    /** The screen. */
+    val content: @Composable (ScreenContext) -> Unit
+)
+
+/**
+ * The app's screens, in drawer order. To add a screen, append one [AppDestination] to [all];
+ * the shell in [org.ninelym.togai.MainActivity] needs no other change.
+ */
+object AppDestinations {
+    /** Chat with the characters. */
+    val Chat = AppDestination("chat", "Chat", Icons.Filled.Email) { ChatScreen(it) }
+
+    /** Model endpoint settings. */
+    val Models = AppDestination("models", "Model settings", Icons.Filled.Settings) { ModelSettingsScreen(it) }
+
+    /** Measured state of the app's models and native libraries. */
+    val Status = AppDestination("status", "Status", Icons.Filled.Info) { StatusScreen(it) }
+
+    /** Every destination, in drawer order. */
+    val all: List<AppDestination> = listOf(Chat, Models, Status)
+
+    /** The screen the app opens on. */
+    val start: AppDestination get() = all.first()
+
+    /** The destination with [route], or [start] if there is none (e.g. a route removed since it was saved). */
+    fun find(route: String?): AppDestination = all.firstOrNull { it.route == route } ?: start
+}

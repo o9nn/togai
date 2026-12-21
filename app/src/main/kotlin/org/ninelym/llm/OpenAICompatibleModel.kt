@@ -331,6 +331,16 @@ object LanguageModels {
     }
 
     /**
+     * Applies the optional media and vision endpoints: a non-null config is configured as in
+     * [configureMedia] / [configureVision]; null removes it, so that role falls back to the
+     * environment or the main endpoint.
+     */
+    fun configureOptional(media: ModelEndpointConfig?, vision: ModelEndpointConfig?) {
+        this.media = media?.let { OpenAICompatibleModel(it) }
+        this.vision = vision?.let { OpenAICompatibleModel(it) }
+    }
+
+    /**
      * Endpoint serving speech (transcription, TTS) and image generation: the one configured with
      * [configureMedia] or TOGAI_MEDIA_BASE_URL, otherwise the main endpoint (one server for all).
      */
