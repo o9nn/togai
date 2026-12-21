@@ -88,6 +88,48 @@
             </intent-filter>
         </activity>
         
+        <!-- System-wide text actions: text selection toolbar (PROCESS_TEXT) and share sheet (SEND) -->
+        <activity
+            android:name=".text.RememberTextActivity"
+            android:exported="true"
+            android:label="@string/text_action_remember"
+            android:theme="@style/Theme.Togai.TextAction"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".text.ChatWithTextActivity"
+            android:exported="true"
+            android:label="@string/text_action_chat"
+            android:theme="@style/Theme.Togai.TextAction"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- AI Service -->
         <service
             android:name=".service.AIInferenceService"

@@ -1,319 +1,99 @@
 package org.ninelym.layla.text
 
-import org.ninelym.layla.chat.ChatService
-import org.ninelym.layla.inference.LaylaInferenceService
-import kotlinx.coroutines.*
-import java.util.UUID
+import org.ninelym.layla.memory.MemorySearchResult
+import org.ninelym.layla.memory.MemoryStore
+import org.ninelym.layla.memory.SaveOutcome
+import org.ninelym.llm.ChatMessage
+import org.ninelym.llm.GenerationOptions
+import org.ninelym.llm.LanguageModel
+import org.ninelym.llm.LanguageModels
 
 /**
- * Text Processing Service
- * 
- * Handles Android PROCESS_TEXT intents for system-wide text selection integration.
- * Provides "Layla, remember this!" and "Chat with Layla" functionality from any app.
- * 
- * Features:
- * - Remember text (knowledge storage)
- * - Quick AI chat with selected text
- * - Context-aware responses
- * - Cross-app text processing
+ * Text Processing Service: the logic behind the system-wide "Remember this" and "Chat with text"
+ * actions (text selection toolbar and share sheet, see `org.ninelym.togai.text`).
+ *
+ * - [rememberText] stores the selected text in the persistent [MemoryStore] with its source app.
+ * - [askAboutText] asks the configured language model about the selected text; it fails when no
+ *   model is configured or reachable, never substituting a canned answer.
+ *
+ * @param memories supplies the memory store (resolved lazily because it needs an Android Context).
+ * @param modelProvider the language model that answers questions about text.
  */
 class TextProcessingService(
-    private val inferenceService: LaylaInferenceService,
-    private val chatService: ChatService
+    private val memories: () -> MemoryStore,
+    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
 ) {
-    
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    private val memoryStore = mutableMapOf<String, MemoryEntry>()
-    
+
     /**
-     * Process PROCESS_TEXT intent - "Layla, remember this!"
-     * Store text as a memory entry for later recall
+     * "Layla, remember this!": save [text] as a memory. [sourcePackage]/[sourceLabel] identify the
+     * app the text came from; [tags] default to [autoTags].
      */
     suspend fun rememberText(
         text: String,
-        source: String? = null,
-        tags: List<String> = emptyList()
-    ): Result<MemoryEntry> {
-        return withContext(Dispatchers.IO) {
-            try {
-                // Create memory entry
-                val entry = MemoryEntry(
-                    id = UUID.randomUUID().toString(),
-                    content = text,
-                    source = source,
-                    tags = tags,
-                    createdAt = System.currentTimeMillis(),
-                    accessCount = 0
-                )
-                
-                // Store in memory
-                memoryStore[entry.id] = entry
-                
-                // Optionally: Generate embeddings for semantic search (future enhancement)
-                // val embedding = generateEmbedding(text)
-                // entry.embedding = embedding
-                
-                Result.success(entry)
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
-    
+        sourcePackage: String? = null,
+        sourceLabel: String? = null,
+        tags: List<String> = autoTags(text)
+    ): Result<SaveOutcome> = runCatching { memories() }.fold(
+        onSuccess = { it.remember(text, sourcePackage, sourceLabel, tags) },
+        onFailure = { Result.failure(it) }
+    )
+
     /**
-     * Process PROCESS_TEXT intent - "Chat with Layla"
-     * Start a new conversation with the selected text as context
+     * "Chat with text": ask the model [question] about [text] (by default, to explain it), with
+     * the user's relevant memories as context. [onToken] receives the reply as it streams.
      */
-    suspend fun chatWithText(
+    suspend fun askAboutText(
         text: String,
-        source: String? = null
-    ): Result<ChatContext> {
-        return withContext(Dispatchers.Default) {
-            try {
-                // Create a new conversation with the selected text
-                val conversationId = chatService.createConversation(
-                    title = "Chat about: ${text.take(30)}..."
-                )
-                
-                // Build initial prompt with context
-                val prompt = buildContextPrompt(text, source)
-                
-                // Send the message
-                val messageResult = chatService.sendMessage(conversationId, prompt)
-                
-                if (messageResult.isSuccess) {
-                    val context = ChatContext(
-                        conversationId = conversationId,
-                        originalText = text,
-                        source = source,
-                        startedAt = System.currentTimeMillis()
-                    )
-                    
-                    Result.success(context)
-                } else {
-                    Result.failure(messageResult.exceptionOrNull() ?: Exception("Failed to start chat"))
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        question: String? = null,
+        sourceLabel: String? = null,
+        onToken: ((String) -> Unit)? = null
+    ): Result<String> = runCatching {
+        val selected = text.trim()
+        require(selected.isNotEmpty()) { "No text was selected" }
+        val model = modelProvider().getOrThrow()
+        val ask = question?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_QUESTION
+        val memoryContext = memories().memoryContextFor("$ask\n${selected.take(MAX_TEXT_CHARS)}")
+        val messages = buildList {
+            add(ChatMessage.system(SYSTEM_PROMPT))
+            if (memoryContext.isNotEmpty()) add(ChatMessage.system(memoryContext))
+            add(ChatMessage.user(buildUserMessage(selected, ask, sourceLabel)))
         }
+        model.chat(messages, GenerationOptions(maxTokens = 768), onToken).getOrThrow()
     }
-    
-    /**
-     * Search memory entries
-     */
-    fun searchMemories(
-        query: String,
-        limit: Int = 10
-    ): List<MemoryEntry> {
-        // Simple text search (would be enhanced with semantic search)
-        return memoryStore.values
-            .filter { it.content.contains(query, ignoreCase = true) }
-            .sortedByDescending { it.accessCount }
-            .take(limit)
-    }
-    
-    /**
-     * Get a specific memory entry
-     */
-    fun getMemory(id: String): MemoryEntry? {
-        val entry = memoryStore[id] ?: return null
-        
-        // Increment access count
-        val updated = entry.copy(
-            accessCount = entry.accessCount + 1,
-            lastAccessedAt = System.currentTimeMillis()
-        )
-        memoryStore[id] = updated
-        
-        return updated
-    }
-    
-    /**
-     * Get all memories
-     */
-    fun getAllMemories(): List<MemoryEntry> {
-        return memoryStore.values
-            .sortedByDescending { it.createdAt }
-    }
-    
-    /**
-     * Delete a memory entry
-     */
-    fun deleteMemory(id: String): Boolean {
-        return memoryStore.remove(id) != null
-    }
-    
-    /**
-     * Clear all memories
-     */
-    fun clearMemories() {
-        memoryStore.clear()
-    }
-    
-    /**
-     * Tag a memory entry
-     */
-    fun tagMemory(id: String, tags: List<String>): Boolean {
-        val entry = memoryStore[id] ?: return false
-        memoryStore[id] = entry.copy(tags = tags)
-        return true
-    }
-    
-    /**
-     * Get memories by tag
-     */
-    fun getMemoriesByTag(tag: String): List<MemoryEntry> {
-        return memoryStore.values
-            .filter { it.tags.contains(tag) }
-            .sortedByDescending { it.createdAt }
-    }
-    
-    /**
-     * Shutdown the service
-     */
-    fun shutdown() {
-        scope.cancel()
-    }
-    
-    // Private helper methods
-    
-    private fun buildContextPrompt(text: String, source: String?): String {
-        val builder = StringBuilder()
-        
-        if (source != null) {
-            builder.append("From $source:\n\n")
-        }
-        
-        builder.append("\"$text\"\n\n")
-        builder.append("What can you tell me about this text?")
-        
-        return builder.toString()
-    }
-}
 
-/**
- * Memory entry for remembered text
- */
-data class MemoryEntry(
-    val id: String,
-    val content: String,
-    val source: String?,
-    val tags: List<String>,
-    val createdAt: Long,
-    val lastAccessedAt: Long? = null,
-    val accessCount: Int
-)
+    /** Search over the saved memories (see [MemoryStore.search]). */
+    suspend fun searchMemories(query: String, limit: Int = 10): MemorySearchResult = memories().search(query, limit)
 
-/**
- * Chat context for text-initiated conversations
- */
-data class ChatContext(
-    val conversationId: String,
-    val originalText: String,
-    val source: String?,
-    val startedAt: Long
-)
+    /** Releases resources; the service holds none of its own. */
+    fun shutdown() = Unit
 
-/**
- * RememberActivity logic
- * 
- * Handles the "Layla, remember this!" functionality.
- * Called when user selects text in any app and chooses "Layla, remember this!"
- */
-class RememberActivity {
-    
-    suspend fun processIntent(
-        selectedText: String,
-        textProcessingService: TextProcessingService
-    ): ProcessResult {
-        return try {
-            // Extract source if available (app name, URL, etc.)
-            val source = extractSource()
-            
-            // Auto-categorize with simple tags
-            val tags = autoGenerateTags(selectedText)
-            
-            // Remember the text
-            val result = textProcessingService.rememberText(selectedText, source, tags)
-            
-            if (result.isSuccess) {
-                ProcessResult.Success("Text remembered successfully!")
-            } else {
-                ProcessResult.Error("Failed to remember text: ${result.exceptionOrNull()?.message}")
-            }
-        } catch (e: Exception) {
-            ProcessResult.Error("Error: ${e.message}")
-        }
-    }
-    
-    private fun extractSource(): String {
-        // Would extract from intent extras in actual Android implementation
-        return "Unknown Source"
-    }
-    
-    private fun autoGenerateTags(text: String): List<String> {
-        val tags = mutableListOf<String>()
-        
-        // Simple heuristics for auto-tagging
-        if (text.contains("http://") || text.contains("https://")) {
-            tags.add("url")
-        }
-        if (text.contains("@")) {
-            tags.add("email")
-        }
-        if (text.split(" ").size > 50) {
-            tags.add("long-form")
-        } else {
-            tags.add("short-form")
-        }
-        
-        return tags
-    }
-}
+    companion object {
+        /** Question asked when the user doesn't type one. */
+        const val DEFAULT_QUESTION = "What does this text say, and is there anything notable about it?"
 
-/**
- * ChatActivity logic
- * 
- * Handles the "Chat with Layla" functionality.
- * Called when user selects text in any app and chooses "Chat with Layla"
- */
-class ChatActivity {
-    
-    suspend fun processIntent(
-        selectedText: String,
-        textProcessingService: TextProcessingService
-    ): ProcessResult {
-        return try {
-            // Extract source if available
-            val source = extractSource()
-            
-            // Start chat with the selected text
-            val result = textProcessingService.chatWithText(selectedText, source)
-            
-            if (result.isSuccess) {
-                val context = result.getOrThrow()
-                ProcessResult.Success(
-                    "Chat started! Conversation ID: ${context.conversationId}"
-                )
-            } else {
-                ProcessResult.Error("Failed to start chat: ${result.exceptionOrNull()?.message}")
-            }
-        } catch (e: Exception) {
-            ProcessResult.Error("Error: ${e.message}")
+        /** Longest selection sent to the model; longer text is cut and the model is told so. */
+        const val MAX_TEXT_CHARS = 12_000
+
+        private const val SYSTEM_PROMPT =
+            "You are Layla, the user's personal assistant. The user selected some text in another app " +
+                "and wants to talk about it. Answer the user's question about the text helpfully and concisely."
+
+        /** Tags derived from the text's shape: links, email addresses, and long passages. */
+        fun autoTags(text: String): List<String> = buildList {
+            if (Regex("https?://\\S+").containsMatchIn(text)) add("url")
+            if (Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+").containsMatchIn(text)) add("email")
+            if (text.trim().split(Regex("\\s+")).size > 50) add("long-form")
+        }
+
+        /** The user turn sent to the model: the quoted selection, its source, and the question. */
+        fun buildUserMessage(text: String, question: String, sourceLabel: String?): String = buildString {
+            append("Selected text")
+            sourceLabel?.let { append(" (from ").append(it).append(")") }
+            append(":\n\"\"\"\n")
+            append(text.take(MAX_TEXT_CHARS))
+            append("\n\"\"\"\n")
+            if (text.length > MAX_TEXT_CHARS) append("(The selection was cut to its first $MAX_TEXT_CHARS characters.)\n")
+            append("\n").append(question)
         }
     }
-    
-    private fun extractSource(): String {
-        // Would extract from intent extras in actual Android implementation
-        return "Unknown Source"
-    }
-}
-
-/**
- * Process result for text processing operations
- */
-sealed class ProcessResult {
-    data class Success(val message: String) : ProcessResult()
-    data class Error(val message: String) : ProcessResult()
 }
