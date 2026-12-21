@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -45,12 +46,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.ninelym.togai.ui.ScreenContext
 
 /**
  * The Avatar destination: the selected character drawn and animated (expressions, blinking, lip
- * sync to its speech), its current mood, and a short spoken conversation with it.
+ * sync to its speech), its current mood, and a short spoken conversation with it. A character with
+ * an imported Live2D model is shown as that model ([Live2DAvatarView]); the overflow menu imports a
+ * model (a .zip or a folder with a .model3.json, picked with the system file picker) and chooses
+ * the selected character's model.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -64,6 +72,12 @@ fun AvatarScreen(screen: ScreenContext, viewModel: AvatarViewModel = viewModel(f
     val note by viewModel.note.collectAsState()
     val speakAloud by viewModel.speakAloud.collectAsState()
     var picker by remember { mutableStateOf(false) }
+    var live2dMenu by remember { mutableStateOf(false) }
+    val live2d by viewModel.live2d.collectAsState()
+    val importedModels by viewModel.importedModels.collectAsState()
+    val importing by viewModel.importing.collectAsState()
+    val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(viewModel::importZip) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(viewModel::importFolder) }
     var input by rememberSaveable { mutableStateOf("") }
     val character = viewModel.available.first { it.id == selected }
     val conversation = lines[selected].orEmpty()
@@ -93,17 +107,78 @@ fun AvatarScreen(screen: ScreenContext, viewModel: AvatarViewModel = viewModel(f
                             }
                         }
                     }
+                    if (viewModel.live2dAvailable) Box {
+                        IconButton(onClick = { live2dMenu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Live2D model") }
+                        DropdownMenu(expanded = live2dMenu, onDismissRequest = { live2dMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Import Live2D model (.zip)\u2026") },
+                                enabled = !importing,
+                                onClick = { live2dMenu = false; zipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import Live2D model folder\u2026") },
+                                enabled = !importing,
+                                onClick = { live2dMenu = false; folderPicker.launch(null) }
+                            )
+                            HorizontalDivider()
+                            val current = when (val status = live2d) {
+                                is Live2DStatus.Ready -> status.model.id
+                                is Live2DStatus.Loading -> status.model.id
+                                is Live2DStatus.Failed -> status.model.id
+                                Live2DStatus.None -> null
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Drawn avatar (no Live2D model)") },
+                                leadingIcon = { RadioButton(selected = current == null, onClick = null) },
+                                onClick = { live2dMenu = false; viewModel.assignLive2D(null) }
+                            )
+                            importedModels.forEach { model ->
+                                DropdownMenuItem(
+                                    text = { Text(model.name) },
+                                    leadingIcon = { RadioButton(selected = current == model.id, onClick = null) },
+                                    trailingIcon = {
+                                        TextButton(onClick = { live2dMenu = false; viewModel.deleteLive2D(model.id) }) { Text("Delete") }
+                                    },
+                                    onClick = { live2dMenu = false; viewModel.assignLive2D(model.id) }
+                                )
+                            }
+                        }
+                    }
                 }
             )
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-            AvatarFace(
-                characterId = avatar.characterId,
-                expression = avatar.expression,
-                mouthOpen = mouth,
-                modifier = Modifier.fillMaxWidth().height(260.dp)
-            )
+            val avatarModifier = Modifier.fillMaxWidth().height(260.dp)
+            when (val status = live2d) {
+                Live2DStatus.None -> AvatarFace(
+                    characterId = avatar.characterId,
+                    expression = avatar.expression,
+                    mouthOpen = mouth,
+                    modifier = avatarModifier
+                )
+                is Live2DStatus.Ready -> Live2DAvatarView(
+                    avatar = status.avatar,
+                    background = MaterialTheme.colorScheme.surface,
+                    modifier = avatarModifier,
+                    onHitArea = viewModel::live2dTapped,
+                    onError = viewModel::live2dRenderingFailed
+                )
+                is Live2DStatus.Loading -> Box(avatarModifier, contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                is Live2DStatus.Failed -> Box(
+                    avatarModifier.background(MaterialTheme.colorScheme.errorContainer).padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "Live2D model \"${status.model.name}\" cannot be shown: ${status.message}",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            if (importing) Text("Importing Live2D model\u2026", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp))
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     buildString {

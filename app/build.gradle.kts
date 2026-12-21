@@ -107,6 +107,10 @@ android {
             jniLibs.srcDirs("src/main/jniLibs")
             java.srcDirs("src/main/kotlin")
         }
+        // The CC0 Live2D test model (PurismCore testdata) for Live2DDeviceTest, as Java resources
+        getByName("androidTest") {
+            resources.srcDirs("src/test/resources/live2d")
+        }
     }
 
     testOptions {
@@ -288,7 +292,7 @@ tasks.withType<Test>().configureEach {
 // Output: app/build/host-native/bin. Uses cmake.dir from local.properties when set, else cmake on PATH.
 val buildHostNative by tasks.registering(Exec::class) {
     group = "build"
-    description = "Builds libllama-jni and libggml-neural-symbolic for the host JVM (tests load them with System.load)"
+    description = "Builds libllama-jni, libggml-neural-symbolic and libcubism-jni for the host JVM (tests load them with System.load)"
     val script = file("src/main/cpp/build-host.sh")
     inputs.dir("src/main/cpp")
     outputs.dir(layout.buildDirectory.dir("host-native/bin"))

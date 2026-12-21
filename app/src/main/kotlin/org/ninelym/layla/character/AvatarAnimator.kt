@@ -18,18 +18,20 @@ data class AvatarState(
     /** Facial expression. */
     val expression: Expression = Expression.NEUTRAL,
     /** Mouth opening from text-timed lip sync, 0 (closed) to 1 (wide open). */
-    val lipSync: Float = 0f
+    val lipSync: Float = 0f,
+    /** Last motion requested with [AvatarAnimator.playMotion] (a Live2D motion group or `.motion3.json` file), or null. */
+    val motion: String? = null,
+    /** Counts the motion requests, so a repeated request of the same motion is seen as new. */
+    val motionSerial: Int = 0
 )
 
 /**
- * The state behind the app's own avatar renderer (the Compose avatar in
- * `org.ninelym.togai.ui.avatar`): receives expressions and lip-sync keyframes as a
- * [CharacterAnimationSink] and publishes them as [state]. The renderer adds blinking, breathing and
- * the measured loudness of TTS playback.
- *
- * Live2D motions ([playMotion]) are ignored here: they are for a Live2D renderer, which can be
- * added next to this one with [CompositeAnimationSink] (see
- * [org.ninelym.animation.CubismEngine]).
+ * The state behind the app's avatars (the Avatar screen in `org.ninelym.togai.ui.avatar`): receives
+ * expressions, lip-sync keyframes and motion requests as a [CharacterAnimationSink] and publishes
+ * them as [state]. The screen draws either the Compose avatar (adding blinking, breathing and the
+ * measured loudness of TTS playback) or, when the character has an imported Live2D model, the
+ * model ([org.ninelym.animation.Live2DAvatar]), which maps the expression to the model's
+ * expressions and motions and plays the requested motions.
  */
 class AvatarAnimator(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -54,8 +56,12 @@ class AvatarAnimator(
         _state.update { if (it.characterId == characterId) it.copy(expression = expression) else AvatarState(characterId, expression) }
     }
 
+    /** Publishes the motion request in [state] (the Live2D avatar plays it; the drawn avatar has no motions). */
     override fun playMotion(characterId: String, motionFile: String) {
-        // Live2D motion files need a Live2D renderer; the drawn avatar animates from expressions
+        _state.update {
+            val base = if (it.characterId == characterId) it else AvatarState(characterId, it.expression)
+            base.copy(motion = motionFile, motionSerial = it.motionSerial + 1)
+        }
     }
 
     override fun playLipSync(characterId: String, keyframes: List<Phoneme>) {

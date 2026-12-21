@@ -152,9 +152,18 @@ class LaylaAssistant(
     val characterDatabase: org.ninelym.layla.character.CharacterDatabase? =
         context?.let { org.ninelym.layla.character.CharacterDatabase.create(it) }
 
+    /**
+     * The user's imported Live2D models (folders or .zip files with a .model3.json) and their
+     * assignment to characters; each import's .moc3 file is checked by the Live2D core (Purism Core).
+     */
+    val live2dModels = org.ninelym.animation.Live2DModelLibrary(
+        java.io.File(dataDir, "live2d"),
+        mocValidator = { org.ninelym.animation.CubismCoreModel.validate(it) }
+    )
+
     /** Characters, their personality engines and avatars. */
     val characterService = EnhancedCharacterService(
-        characterAssetsRoot = java.io.File(dataDir, "characters"),
+        live2dModels = live2dModels,
         animationSink = avatarAnimator,
         stateDao = characterDatabase?.stateDao()
     )

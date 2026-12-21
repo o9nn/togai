@@ -18,15 +18,14 @@ import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.ask
 import org.ninelym.togai.character.Personalities
 import org.ninelym.togai.character.PersonalityEngine
-import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Receives animation commands for a rendered avatar: the Compose avatar ([AvatarAnimator]) or, when
- * the Live2D Cubism runtime and a character's model are packaged, a Live2D renderer.
+ * Receives animation commands for a rendered avatar ([AvatarAnimator], whose state drives both the
+ * Compose avatar and a character's imported Live2D model).
  */
 interface CharacterAnimationSink {
-    /** Plays a Live2D motion file (only called when the character's Live2D model exists). */
+    /** Plays a Live2D motion: a motion group of the character's model or a `.motion3.json` file name. */
     fun playMotion(characterId: String, motionFile: String)
 
     /** Animates the mouth through [keyframes] (one per syllable-like sound). */
@@ -57,8 +56,8 @@ class CompositeAnimationSink(private val sinks: List<CharacterAnimationSink>) : 
  */
 class EnhancedCharacterService(
     private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
-    /** Root directory holding `<characterId>/model.moc3` etc. for Live2D models. */
-    private val characterAssetsRoot: File? = null,
+    /** The imported Live2D models and which character uses which; null when Live2D is not used. */
+    private val live2dModels: org.ninelym.animation.Live2DModelLibrary? = null,
     /** Where expressions and lip sync go (see [AvatarAnimator]). */
     var animationSink: CharacterAnimationSink? = null,
     /** Persistent character states; null keeps them in memory only. */
@@ -265,31 +264,27 @@ class EnhancedCharacterService(
         )
     }
 
-    /**
-     * Load character animation model
-     */
+    /** Records which Live2D model (if any) the character uses. */
     private fun loadCharacterAnimation(characterId: String) {
-        // Live2D assets are only marked loaded when they actually exist
-        val dir = characterAssetsRoot?.resolve(characterId)
+        val model = live2dModels?.assignedModel(characterId)
         characterAnimations[characterId] = Live2DAnimation(
-            modelPath = dir?.resolve("model.moc3")?.path ?: "",
-            texturesPath = dir?.resolve("textures")?.path ?: "",
-            motionsPath = dir?.resolve("motions")?.path ?: "",
-            isLoaded = dir?.resolve("model.moc3")?.isFile == true
+            settingsPath = model?.settingsFile?.path ?: "",
+            isLoaded = model?.settingsFile?.isFile == true
         )
     }
 
+    /** The character's Live2D model files, refreshed from the model library. */
+    fun live2dAnimation(characterId: String): Live2DAnimation {
+        loadCharacterAnimation(characterId)
+        return characterAnimations.getValue(characterId)
+    }
+
     /**
-     * Shows the expression on the avatar, and plays the matching Live2D motion if the character
-     * has a Live2D model.
+     * Shows the expression on the avatar (a character's Live2D model maps it to its own
+     * expressions and motions).
      */
     private fun triggerExpressionAnimation(characterId: String, expression: Expression) {
         animationSink?.showExpression(characterId, expression)
-        val animation = characterAnimations[characterId] ?: return
-        if (animation.isLoaded) {
-            val motionFile = "${if (expression == Expression.NEUTRAL) "idle" else expression.name.lowercase()}.motion3.json"
-            animationSink?.playMotion(characterId, File(animation.motionsPath, motionFile).path)
-        }
     }
 
     /**
@@ -388,16 +383,12 @@ data class ExpressionState(
 )
 
 /**
- * A character's Live2D model files (used only when the Live2D runtime is packaged).
+ * The Live2D model a character uses (imported with [org.ninelym.animation.Live2DModelLibrary]).
  */
 data class Live2DAnimation(
-    /** Path of `model.moc3`. */
-    val modelPath: String,
-    /** Directory of the textures. */
-    val texturesPath: String,
-    /** Directory of the `.motion3.json` files. */
-    val motionsPath: String,
-    /** True when the model file exists. */
+    /** Path of the model's `.model3.json` file; empty when the character has no Live2D model. */
+    val settingsPath: String,
+    /** True when the character has a Live2D model and its settings file exists. */
     val isLoaded: Boolean
 )
 
