@@ -48,6 +48,9 @@ class TogaiApplication : Application() {
      * first use with this application's context and private storage.
      */
     val layla: org.ninelym.layla.LaylaAssistant by lazy { org.ninelym.layla.LaylaAssistant(this) }
+
+    /** Completed once [layla] has been built (in the background at startup). */
+    private val laylaReady = kotlinx.coroutines.CompletableDeferred<org.ninelym.layla.LaylaAssistant>()
     
     override fun onCreate() {
         super.onCreate()
@@ -65,6 +68,10 @@ class TogaiApplication : Application() {
 
         // All character/AI text comes from this model endpoint
         ModelSettings.apply(this)
+
+        // Build the feature services off the main thread (they open databases, key stores and
+        // clients); everything below that needs them waits for this instead of blocking startup
+        applicationScope.launch { laylaReady.complete(layla) }
 
         // Initialize core systems
         initializeCoreSystem()
@@ -98,7 +105,9 @@ class TogaiApplication : Application() {
      */
     private fun startAccountAndDataServices() {
         try {
-            registerActivityLifecycleCallbacks(org.ninelym.layla.analytics.SessionTracker(layla.analyticsService))
+            registerActivityLifecycleCallbacks(
+                org.ninelym.layla.analytics.SessionTracker(applicationScope) { laylaReady.await().analyticsService }
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Session tracking unavailable", e)
         }

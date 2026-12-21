@@ -89,6 +89,26 @@ class AnalyticsMonitoringServiceTest {
     }
 
     @Test
+    fun `sessions that start before the analytics service exists are recorded with their own times`(): Unit = runBlocking {
+        val analytics = service()
+        val ready = kotlinx.coroutines.CompletableDeferred<AnalyticsMonitoringService>()
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val tracker = SessionTracker(scope) { ready.await() }
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).get()
+        // A session starts and ends while the service is still being built
+        tracker.onActivityStarted(activity)
+        Thread.sleep(40)
+        tracker.onActivityStopped(activity)
+        ready.complete(analytics)
+        kotlinx.coroutines.withTimeout(5_000) {
+            while (analytics.getUsageReport().avgSessionDuration == null) kotlinx.coroutines.delay(10)
+        }
+        val duration = analytics.getUsageReport().avgSessionDuration!!
+        assertTrue("duration $duration should be the real 40ms+, not 0", duration in 40L..5_000L)
+        scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+    }
+
+    @Test
     fun `local analytics can be turned off and cloud only receives events after opt-in`(): Unit = runBlocking {
         val sent = mutableListOf<String>()
         var collecting = false

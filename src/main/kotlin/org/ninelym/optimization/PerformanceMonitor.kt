@@ -52,7 +52,15 @@ class PerformanceMonitor {
     private fun startPerformanceMonitoring() {
         monitoringScope.launch {
             while (isActive) {
-                updatePerformanceMetrics()
+                try {
+                    updatePerformanceMetrics()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A failing system service call (e.g. while the system restarts) must not
+                    // take the app down from a background monitor; try again next round
+                    android.util.Log.w("Togai", "Monitoring round failed: ${e.message}")
+                }
                 delay(10000) // Update every 10 seconds
             }
         }

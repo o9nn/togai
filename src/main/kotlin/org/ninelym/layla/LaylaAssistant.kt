@@ -254,7 +254,12 @@ class LaylaAssistant(
         cloudCollection = context?.let { ctx ->
             { on: Boolean ->
                 org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)?.let { if (on) throw IllegalStateException(it) }
-                    ?: com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).setAnalyticsCollectionEnabled(on)
+                    ?: run {
+                        // The measurement components exist (enabled) only while the user has opted in
+                        if (on) org.ninelym.layla.analytics.FirebaseMeasurementComponents.setEnabled(ctx, true)
+                        com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).setAnalyticsCollectionEnabled(on)
+                        if (!on) org.ninelym.layla.analytics.FirebaseMeasurementComponents.setEnabled(ctx, false)
+                    }
             }
         },
         cloudLogger = context?.let { ctx ->
