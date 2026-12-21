@@ -1,230 +1,123 @@
-# 9mly
+# 9mly (Togai)
 
-9mly is a sophisticated Android AI assistant application featuring advanced artificial intelligence, character animation, task automation, and comprehensive document processing capabilities. Built on a foundation of 188,678+ source files with 459 native library integrations.
+9mly is an Android AI assistant: chat with characters, memories, documents, images, voice,
+calendar and task automation, built around a cognitive engine (`:cognitive`, package
+`org.ninecog.cognitive`) that is a separate plain Kotlin/JVM library other apps can reuse.
+
+Everything a character says comes from a language model: either a GGUF model running on the
+phone with llama.cpp, or any OpenAI-compatible endpoint you configure (Ollama, llama.cpp server,
+LM Studio, vLLM, or a remote service). There is no canned or offline-demo text: without a model,
+the app shows the model's error.
 
 ## Features
 
-### Phase 1 Foundation ✅ Complete
-- **🤖 Advanced AI** - LLaMA.cpp language models with real-time inference and conversation
-- **💬 Chat System** - Multi-turn conversations with context management
-- **📝 Text Processing** - System-wide "Remember This" and "Chat with Text" integration
-- **📁 File Access** - Comprehensive file and document management
-- **🔐 Authentication** - Secure OAuth 2.0 / OIDC with biometric support
-- **🔔 Notifications** - Advanced notification system with rich actions
+Each entry says what the feature does and what it relies on. "Needs your configuration" marks
+features that work only after you add your own credentials or services; until then they fail
+with a message saying what is missing.
 
-### Phase 2 Enhancement ✅ Complete
-- **🎨 Stable Diffusion** - Local text-to-image generation with multiple styles
-- **🎤 Voice Input** - Speech-to-text with 10+ languages and multi-engine support
-- **🔊 Voice Output** - Text-to-speech with character-specific voices
-- **👥 Character System** - Live2D Cubism avatars with personality engine and 7 expressions
-  - **Himiko Toga** - Cheerful yet chaotic personality from My Hero Academia with obsessive tendencies and emotional depth
-- **⚙️ Tasker Plugin** - Automation integration with AI-powered actions
-- **📅 Calendar AI** - Natural language event creation and intelligent scheduling
-- **📋 Task Manager** - Priority-based background task automation
+### Assistant
+- **Chat** — conversations with a choice of characters, streamed replies, per-conversation
+  context, stored with Room. Relevant saved memories, and optionally what is on screen in other
+  apps, are added to the model's context.
+- **On-device model** — import a `.gguf` file in Settings and chat runs on the phone with
+  llama.cpp (pinned release, CPU backend with runtime-selected ARM variants). The HTTP endpoint
+  stays available for embeddings, speech and images.
+- **Model settings and status** — chat, speech/image and vision endpoints with a live
+  connection test; a status screen with measured reachability and the native libraries loaded.
+- **Memories** — "Remember this" and "Chat with text" appear in Android's text-selection menu
+  and share sheet in any app; memories are stored with the source app, searched by meaning with
+  embeddings from your endpoint (keyword ranking only when embeddings are unavailable, and the
+  app says so), and editable on the Memories screen.
+- **Documents** — open PDF, text, Markdown or Word files; PDF text is extracted with PDFBox,
+  and only pages without a text layer go to the vision model. Summaries and Q&A come from the
+  model; the library and annotations are stored.
+- **Images** — text-to-image through your image endpoint (e.g. stable-diffusion.cpp, LocalAI),
+  with negative prompt, steps, guidance and seed, cancellation and stored history.
+- **Voice** — speech-to-text with a Whisper-compatible endpoint or the device recogniser,
+  text-to-speech with your TTS endpoint or the device engine, per-character voice profiles, and a
+  microphone button in chat.
+- **Characters** — Layla, Aria, Marcus, Ruby, Max and Himiko Toga, each with a personality
+  engine whose traits and mood are stored and updated from the conversation (sentiment read by
+  the model). Toga's ethical constraints (no actual harm, respect boundaries ≥ 0.95,
+  constructive expression ≥ 0.90) are in her prompt and every reply is checked by the model
+  before it is shown. Avatars are drawn in Compose with 7 expressions, blinking and lip sync
+  that follows the audio. Live2D Cubism is supported only if you build and package its
+  proprietary SDK (see `animation/CubismEngine.kt`); the app does not include it.
+- **Sharing** — export a conversation as PDF, text, Markdown, HTML, CSV or JSON and share it
+  through the share sheet.
 
-### Phase 3 Integration ✅ Complete
-- **📄 Document Processing** - PDF reading, summarization, Q&A with AI
-- **💳 Billing System** - Google Play Billing with subscription management
-- **📤 Advanced Sharing** - Multi-format export, cloud storage, social media
-- **🔀 AI Workflows** - Decision trees and multi-step orchestration
-- **☁️ Cloud Sync** - Privacy-preserving multi-device sync (optional)
+### Productivity and automation
+- **Calendar** — reads and writes your device calendars (CalendarContract): create events from
+  natural language (parsed by the model, confirmed before saving), reminders, and free-slot
+  search across your and visible participants' calendars.
+- **Tasks** — an in-app priority queue with concurrency limits, plus durable tasks on
+  WorkManager that survive restarts.
+- **AI workflows** — multi-step workflows with model-made decisions, stored and scheduled
+  (`every:`, `daily:`, `once:`) with WorkManager.
+- **Tasker plugin** — a Locale/Tasker action plugin and event plugin (edit activities,
+  fire/query receivers, `%layla_result` variables).
+- **Notifications** — channels, action buttons with real handlers, scheduled notifications on
+  WorkManager, and Firebase Cloud Messaging routing (needs your configuration).
+- **Device integrations** — Termux commands with their output and exit code (Termux's
+  `allow-external-apps` setting and the RUN_COMMAND permission are required), Total Commander
+  hand-off through FileProvider plus in-app copy/zip/sync, Now Playing through a notification
+  listener, app predictions from usage statistics, and screen context from an accessibility
+  service. Each needs the permission you grant on the Device integrations screen. Model-proposed
+  shell commands run only after you confirm them.
 
-### Phase 3: Neural-Symbolic Synthesis ✅ Complete
-- **🧠 Custom GGML Kernels** - Native C++ neural-symbolic operations
-  - Forward/backward tensor operations with JNI bridge
-  - Symbolic reasoning integration with neural processing
-  - ARM NEON optimization for mobile devices
-  - Performance benchmarking framework
+### Account, purchases and data
+- **Accounts** — local accounts (PBKDF2), Google sign-in through Firebase Authentication
+  (needs your configuration), and a biometric lock backed by an Android Keystore key.
+- **Subscriptions** — Google Play Billing: products, purchases, acknowledgement, restore,
+  upgrades and downgrades (needs products in your Play Console; IDs in
+  `res/values/billing.xml`).
+- **Cloud sync** — end-to-end encrypted sync with a key derived from your passphrase, so other
+  devices can decrypt; Firestore or your own HTTP backend (needs your configuration).
+- **Privacy** — a dashboard computed from the real configuration (local vs remote endpoints,
+  third-party services in use), export and deletion of the data actually stored, an encrypted
+  audit log, and differential-privacy noise. Account, sync and audit data are encrypted with
+  Keystore keys; the chat and analytics databases are plain SQLite, and the dashboard says so.
+- **Analytics** — local-only usage statistics (sessions, events, errors); Firebase Analytics
+  only if you opt in.
 
-### Phase 4: Distributed Cognitive Mesh API & Embodiment ✅ Complete
-- **🌐 Cognitive Mesh API** - REST/WebSocket server for distributed agents
-  - Agent registration and sensor/effector management
-  - Real-time mesh status updates and coordination
-  - Multi-platform support (Unity3D, ROS/ROS2, Web)
-- **🤖 Embodiment Bindings** - Physical and virtual agent integration
-  - Unity3D game engine binding with physics sync
-  - ROS/ROS2 robotic system integration
-  - Web agent binding for browser-based agents
-  - Sensor fusion and effector coordination
+### Cognitive engine (`:cognitive`)
+- **Hypergraph and attention** — atoms and links with truth and attention values, ECAN
+  attention allocation, caching, and save/restore to JSON. In the app the engine is fed by
+  your conversations and memories and has its own screen.
+- **Causal reasoning** — PC-algorithm discovery with partial-correlation (Fisher z) tests and
+  Meek orientation rules, linear-Gaussian structural models, interventions and deterministic
+  counterfactuals. Assumes linear relations, Gaussian noise, no hidden confounders.
+- **Meta-cognition** — introspection, an evolutionary optimizer that applies only measured
+  improvements, and recursive verification with real feedback actions.
+- **Cognitive mesh** — an HTTP/WebSocket server (Ktor) for agents: registration, sensor data,
+  actions, live updates; bindings for Unity (WebSocket protocol), ROS (rosbridge publish and
+  subscribe) and web agents (generated JS SDK); CRDT sync between engines over HTTP. It binds
+  to 127.0.0.1 by default and has no authentication.
+- **Neural-symbolic kernel** — tensor operations (forward, backward, attention, pooling)
+  built as ggml compute graphs in native code; CPU backend only.
+- **Federated learning** — per-participant local training with pairwise-masked secure
+  aggregation (ECDH P-256 masks) and differential-privacy noise; moving updates between devices
+  is up to the caller.
+- **Planetary network** — a small multi-head attention model over city feature vectors with
+  gradient learning from observed outcomes. The five built-in cities are sample data.
+- **Also** — Scheme-style expressions that build atoms and links, a self-healing monitor, and
+  classical random-search optimizers (named "quantum-inspired" and "swarm"; no quantum
+  computation). The app's "quantum" processor is an exact state-vector simulator of up to 12
+  qubits.
 
-### Phase 4A: Advanced Cognitive Capabilities ✅ Complete
-- **🔮 Causal Reasoning Engine** - Pearl's causal hierarchy for understanding cause-effect relationships
-  - Causal discovery from observational data
-  - Counterfactual reasoning ("What if?" analysis)
-  - Intervention simulation (do-operator)
-  - Hypergraph integration for causal knowledge
+## Building and testing
 
-### Additional Features
-- **💾 Vector Database** - Custom LVDB for AI memory and similarity search
-- **🔒 Security** - Multi-layer security with biometric authentication and hardware protection
-- **⚡ Performance** - Native optimization with 459 performance-critical components
-- **🌍 Planetary Neural Network** - Revolutionary transformer architecture where cities function as attention heads in a global consciousness network
+```bash
+./gradlew :cognitive:test                 # engine tests (plain JVM), JaCoCo report
+./gradlew :app:testDebugUnitTest          # app tests (Robolectric); model tests skip without an endpoint
+./gradlew :app:buildHostNative :app:testDebugUnitTest --tests 'org.ninelym.nativehost.*'
+                                          # llama.cpp and ggml kernel built for the host and tested
+./gradlew :app:assembleDebug              # needs the NDK (25.1.8937393) and CMake 3.31.6
+PYTHONPATH=python python -m unittest discover -s tests -p "test_*.py"
+```
 
-## Architecture
-
-This application follows modern Android architecture patterns with:
-- **Modular Design** - Feature-based modules with clear separation of concerns
-- **Clean Architecture** - Layered architecture with dependency inversion
-- **MVVM Pattern** - Model-View-ViewModel for reactive UI development
-- **Kotlin Coroutines** - Asynchronous programming for better performance
-
-## Technology Stack
-
-- **Platform**: Android SDK with Kotlin
-- **Backend**: Firebase (Authentication, Analytics, Storage)
-- **Services**: Google Play Services (Billing, Location, Maps)
-- **Libraries**: Apache PDFBox, Commons Codec, Dependency Injection
-- **Architecture**: Clean Architecture with MVVM pattern
-
-## Documentation
-
-Comprehensive technical architecture documentation is available in the [`/docs`](./docs/) directory, now enhanced with **smali-based reverse engineering analysis** of 188,678+ source files:
-
-### 📋 Core Architecture Documentation
-- **[📋 Technical Architecture Overview](./docs/TECHNICAL_ARCHITECTURE.md)** - Complete system architecture with enhanced Mermaid diagrams based on smali analysis
-- **[🔧 System Components](./docs/SYSTEM_COMPONENTS.md)** - Detailed component documentation and interactions
-- **[🌐 API & Integration](./docs/API_INTEGRATION.md)** - External service integrations and API architecture
-
-### 🔍 Advanced Analysis Documentation  
-- **[📊 Smali Architecture Analysis](./docs/SMALI_ARCHITECTURE_ANALYSIS.md)** - Comprehensive technical insights from 188K+ smali files
-- **[📈 Detailed Smali Analysis Report](./docs/SMALI_DETAILED_ANALYSIS.md)** - In-depth reverse engineering findings and architectural analysis
-- **[🔍 APKTool Analysis](./docs/APKTOOL_ANALYSIS.md)** - APK configuration analysis and technical insights
-
-### 📚 Reference & Context Documentation
-- **[🧠 Cognitive Computing Integration](./docs/COGNITIVE_COMPUTING.md)** - AI/ML architecture and cognitive capabilities
-- **[🔮 Causal Reasoning Engine](./docs/CAUSAL_REASONING_ENGINE.md)** - Pearl's causal hierarchy for cause-effect understanding
-- **[🌍 Planetary Neural Network](./docs/PLANETARY_NEURAL_NETWORK.md)** - Cities as attention heads in Earth's consciousness
-- **[⚡ Phase 2 ECAN Implementation](./docs/PHASE2_ECAN_IMPLEMENTATION.md)** - Economic attention allocation & resource kernel
-- **[📱 Manifest & Integration Details](./docs/MANIFEST_COGNITIVE_INTEGRATION.md)** - Android manifest analysis and system integration
-- **[📚 Reference Context](./docs/REFERENCE_CONTEXT.md)** - AI capabilities and implementation context
-- **[🗺️ Layla Development Roadmap](./docs/LAYLA_DEVELOPMENT_ROADMAP.md)** - Comprehensive feature roadmap derived from AndroidManifest.xml
-- **[🎭 Himiko Toga Character Agent](./.github/agents/toga.md)** - Cheerful yet chaotic personality from My Hero Academia
-- **[✅ Phase 1 Foundation Summary](./archive/LAYLA_PHASE1_SUMMARY.md)** - Phase 1 implementation complete (6 services, 21 tests)
-- **[✅ Phase 2 ECAN Summary](./PHASE2_IMPLEMENTATION_SUMMARY.md)** - Phase 2 ECAN implementation complete (2,036 lines, 14 tests)
-- **[✅ Phase 2 Enhancement Summary](./archive/LAYLA_PHASE2_SUMMARY.md)** - Phase 2 implementation complete (6 services, 62 tests)
-- **[✅ Phase 3 Integration Summary](./archive/LAYLA_PHASE3_SUMMARY.md)** - Phase 3 implementation complete (5 services, 35 tests)
-- **[✅ Phase 4 Polish & Scale Summary](./archive/LAYLA_PHASE4_SUMMARY.md)** - Phase 4 implementation complete (4 services)
-- **[✅ Phase 5 Meta-Cognition Summary](./archive/LAYLA_PHASE5_SUMMARY.md)** - Phase 5 implementation complete (3 services, 2,265 lines)
-- **[✅ Phase 6 Testing & Unification Summary](./archive/LAYLA_PHASE6_SUMMARY.md)** - Phase 6 implementation complete (3 services, 1,336 lines)
-- **[🎉 Complete Implementation Summary](./archive/COMPLETE_IMPLEMENTATION_SUMMARY.md)** - All 6 phases complete (27 services, 12,000+ lines)
-- **[🎉 All Phases Complete Summary](./archive/ALL_PHASES_COMPLETE_SUMMARY.md)** - Final comprehensive summary with all statistics
-- **[✅ Phase 5 & 6 Verification Report](./archive/PHASE5_PHASE6_VERIFICATION_REPORT.md)** - Comprehensive verification of latest phases
-- **[📚 Documentation Index](./docs/README.md)** - Complete documentation guide and navigation
-
-### 🛠️ Analysis Tools
-- **[🔧 APKTool Analysis Script](./docs/APKTOOL_ANALYSIS_TOOL.md)** - Automated APK configuration analysis
-- **[⚙️ Smali Architecture Analyzer](./analyze_smali_architecture.py)** - Advanced smali code analysis tool
-
-### 🎯 Demo Scripts
-- **[🚀 Phase 1 Demo](./phase1_demo.sh)** - Cognitive primitives & hypergraph encoding
-- **[🚀 Phase 2 Demo](./phase2_demo.sh)** - ECAN attention allocation & resource kernel
-- **[🚀 Layla Phase 1 Demo](./layla_phase1_demo.sh)** - Interactive demo of foundation services
-- **[🚀 Layla Phase 2 Demo](./layla_phase2_demo.sh)** - Interactive demo of enhancement features
-- **[🔮 Causal Reasoning Demo](./causal_reasoning_demo.sh)** - Interactive demo of causal inference and counterfactual reasoning
-- **[🌍 Planetary Neural Network Demo](./planetary_neural_network_demo.sh)** - Demonstration of city-based attention network
-
-## Implementation Progress
-
-**Current Status**: Phases 1-5 Complete with Full Integration ✅
-
-### ✅ Phase 1: Foundation (Complete)
-**6 Core Services | 21 Test Cases | ~2,700 Lines of Code**
-
-Delivered foundation services for on-device AI assistant:
-- AI Inference (LLaMA.cpp integration)
-- Chat Service (Multi-turn conversations)
-- Text Processing (System-wide integration)
-- File Access (Permission management)
-- Authentication (OAuth 2.0 / OIDC)
-- Notifications (Advanced notification system)
-
-### ✅ Phase 2: Enhancement (Complete)
-**6 Advanced Services | 62 Test Cases | ~2,026 Lines of Code**
-
-Delivered multi-modal AI capabilities:
-- Stable Diffusion (Text-to-image generation)
-- Voice Input (Speech-to-text, 10+ languages)
-- Voice Output (Text-to-speech, character voices)
-- Enhanced Characters (Live2D, personality engine)
-- Tasker Plugin (Automation integration)
-- Calendar AI (Natural language events)
-- Task Manager (Priority-based automation)
-
-### ✅ Phase 3: Integration (Complete)
-**6 Integration Services | 35 Test Cases | ~2,097 Lines of Code**
-
-Delivered third-party integrations and ecosystem features:
-- Document Processing (PDF, annotation, summarization, Q&A)
-- Billing System (Google Play Billing integration)
-- Advanced Sharing (Multi-format export, cloud storage)
-- AI Workflows (Decision trees, orchestration)
-- Cloud Sync (Privacy-preserving, optional)
-
-### ✅ Phase 4: Polish & Scale (Complete)
-**4 Polish Services | ~1,740 Lines of Code**
-
-Delivered production-ready polish and optimization:
-- Responsive UI (Adaptive layouts, accessibility - WCAG AA/AAA)
-- Performance Optimization (Memory, battery, network)
-- Privacy Enhancement (Dashboard, audit, differential privacy)
-- Analytics & Monitoring (Privacy-respecting system health)
-
-### ✅ Phase 3: Neural-Symbolic Synthesis (Complete)
-**Custom GGML Kernels | ~1,832 Lines of C++ | Native JNI Bridge**
-
-Delivered neural-symbolic synthesis via custom kernels:
-- Neural-Symbolic Kernel (Forward/backward ops, attention, 572 lines)
-- JNI Bridge (Kotlin ↔ C++ integration, 479 lines)
-- CMake Build System (ARM NEON optimization, 91 lines)
-- Phase 3 Integration Tests (106 lines)
-
-### ✅ Phase 4: Distributed Cognitive Mesh & Embodiment (Complete)
-**4 Major Subsystems | ~1,923 Lines of Python | Multi-Platform Bindings**
-
-Delivered distributed cognitive mesh API and embodiment layer:
-- Cognitive Mesh API (REST/WebSocket server, 416 lines)
-- Unity3D Binding (Game engine integration, 345 lines)
-- ROS Binding (Robotic system support, 387 lines)
-- Web Agent Binding (Browser-based agents, 525 lines)
-- Integration Verification (575 lines)
-
-### ✅ Phase 5: Recursive Meta-Cognition (Complete)
-**3 Meta-Cognitive Services | ~2,265 Lines of Kotlin | Integrated with Phases 3 & 4**
-
-Delivered advanced recursive meta-cognition and evolutionary optimization:
-- Meta-Cognitive Pathways (Self-observation, pattern recognition, 892 lines)
-- Evolutionary Optimizer (Genetic algorithms, fitness evaluation, 615 lines)
-- Recursive Verification (Multi-level validation, self-improvement, 758 lines)
-- **Integration**: Monitors Phase 3 neural kernels + Phase 4 distributed mesh
-
-### ✅ Phase 6: Testing & Cognitive Unification (Complete)
-**3 Unification Services | ~1,336 Lines of Code | ~1,638 Lines of Tests**
-
-Delivered rigorous testing and cognitive unification:
-- Cognitive Consistency Verifier (System-wide consistency, 533 lines)
-- Unified Cognitive State Monitor (Real-time health monitoring, 436 lines)
-- Cognitive Unification Data Types (Type-safe data structures, 367 lines)
-
-### 📊 Overall Statistics
-- **Total Services**: 34+ (6 Phase 1 + 6 Phase 2 + 4 Phase 3 + 4 Phase 4 + 3 Phase 5 + 3 Phase 6 + 8+ integrations)
-- **Production Code**: ~16,000+ lines
-  - Kotlin/Java: ~10,547 lines (Phases 1, 2, 5, 6)
-  - C++: ~1,832 lines (Phase 3 neural kernels)
-  - Python: ~3,755 lines (Phase 4 embodiment + validation)
-- **Test Cases**: 340+ (118 Layla + 89 Phase 5/6 + 106 Phase 3 + 27 Phase 4)
-- **Test Code**: ~4,087+ lines
-- **Documentation**: ~7,500+ lines (includes integration docs)
-- **Status**: 🎉 **PHASES 1-6 COMPLETE WITH FULL INTEGRATION - PRODUCTION READY**
-
-## Quick Start
-
-For developers and architects looking to understand the system:
-
-1. Start with the [Technical Architecture Overview](./docs/TECHNICAL_ARCHITECTURE.md)
-2. Review [System Components](./docs/SYSTEM_COMPONENTS.md) for implementation details
-3. Check [API Integration](./docs/API_INTEGRATION.md) for external service patterns
-4. Explore [APKTool Analysis](./docs/APKTOOL_ANALYSIS.md) for technical configuration insights
-5. Explore [Reference Context](./docs/REFERENCE_CONTEXT.md) for AI integration insights
+Firebase features need your `app/google-services.json` (the file in the repository is a
+placeholder); billing needs your Play Console products.
 
 ## Language Model
 
@@ -235,7 +128,9 @@ shown.
 
 The app and the Python helpers talk to any OpenAI-compatible endpoint, so the model can be served
 locally (llama.cpp `llama-server`, Ollama, LM Studio, vLLM, whisper.cpp / Kokoro for speech,
-stable-diffusion.cpp / LocalAI for images) or remotely.
+stable-diffusion.cpp / LocalAI for images) or remotely. In the app, chat can instead run on the
+phone with an imported GGUF model (Settings → On-device model). Cleartext HTTP is allowed so
+local and LAN servers work.
 
 | Setting | Android app | Python / JVM tests |
 |---|---|---|
@@ -267,75 +162,16 @@ python -m llama_cpp.server --model nanollava-text-model-f16.gguf \
 export TOGAI_MEDIA_BASE_URL=http://127.0.0.1:8081/v1 TOGAI_VISION_BASE_URL=http://127.0.0.1:8082/v1
 ```
 
-## Architecture Highlights
+## Documentation
 
-Based on comprehensive analysis of **188,678+ smali files**, 9mly implements a sophisticated AI assistant architecture:
-
-```mermaid
-graph TB
-    subgraph "User Interface Layer"
-        UI[React Native Interface<br/>18 Activities]
-        AVATAR[Live2D Avatar System<br/>Character Animation]
-        VOICE[Voice Interface<br/>TTS Integration]
-    end
-    
-    subgraph "AI/ML Core - 459 Native Components"
-        LLM[Language Models<br/>LLaMA.cpp Engine]
-        CV[Computer Vision<br/>MediaPipe + OpenCV]
-        SD[Stable Diffusion<br/>Image Generation]
-        VECTOR[Vector Database<br/>LVDB Storage]
-    end
-    
-    subgraph "Processing Layer - 20 Modules"
-        MLC[MLC Chat Engine<br/>Conversational AI]
-        TASKER[Task Automation<br/>Workflow Management]
-        PDF[Document Processing<br/>PDF Engine]
-        MEDIA[Media Pipeline<br/>Audio/Video Processing]
-    end
-    
-    subgraph "Integration Layer - 15 Services"
-        FIREBASE[Firebase Backend<br/>Auth/Analytics]
-        BILLING[Google Play Billing<br/>IAP Management]
-        NATIVE[Native Services<br/>Background Processing]
-        SECURITY[Security Layer<br/>Multi-layer Protection]
-    end
-    
-    UI --> AVATAR
-    AVATAR --> VOICE
-    
-    UI --> LLM
-    AVATAR --> CV
-    VOICE --> SD
-    CV --> VECTOR
-    
-    LLM --> MLC
-    SD --> TASKER
-    VECTOR --> PDF
-    CV --> MEDIA
-    
-    MLC --> FIREBASE
-    TASKER --> BILLING  
-    PDF --> NATIVE
-    MEDIA --> SECURITY
-    
-    style LLM fill:#e1f5fe
-    style CV fill:#f3e5f5
-    style SD fill:#e8f5e8
-    style VECTOR fill:#fff3e0
-```
-
-### Key Architectural Features
-
-- **🤖 Advanced AI**: LLaMA.cpp language models + Stable Diffusion image generation
-- **👥 Character System**: Live2D Cubism avatars with multiple personalities
-  - **Layla** (Assistant) - Helpful, knowledgeable, and friendly AI assistant
-  - **Aria** (Creative) - Creative, imaginative companion for artistic endeavors
-  - **Marcus** (Analyst) - Logical, analytical advisor for problem-solving
-  - **Himiko Toga** (Chaotic) - Cheerful yet unpredictable with obsessive tendencies and emotional depth
-- **⚡ Native Performance**: 459 native components for optimal performance  
-- **🔒 Enterprise Security**: Multi-layer security with biometric authentication
-- **🔧 Task Automation**: Advanced workflow engine with Tasker integration
-- **📊 Vector Database**: Custom LVDB for AI memory and similarity search
+- [Documentation index](./docs/README.md)
+- [Technical architecture](./docs/TECHNICAL_ARCHITECTURE.md) and [system components](./docs/SYSTEM_COMPONENTS.md)
+- [Phase 6: testing, documentation and unification](./docs/PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md)
+- [Causal reasoning engine](./docs/CAUSAL_REASONING_ENGINE.md), [planetary network](./docs/PLANETARY_NEURAL_NETWORK.md), [distributed cognitive mesh](./docs/PHASE4_DISTRIBUTED_COGNITIVE_MESH.md)
+- [Native code (llama.cpp, ggml kernel)](./app/src/main/cpp/README.md)
+- [Himiko Toga character](./.github/agents/toga.md)
+- Analysis of the original APK this project started from: [smali architecture](./docs/SMALI_ARCHITECTURE_ANALYSIS.md), [APKTool analysis](./docs/APKTOOL_ANALYSIS.md). The numbers in those documents describe that APK, not this code.
+- Earlier phase reports are kept in [`archive/`](./archive/) as written; their counts and claims predate the current code.
 
 ## License
 
