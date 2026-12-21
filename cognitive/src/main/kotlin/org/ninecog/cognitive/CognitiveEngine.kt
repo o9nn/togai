@@ -22,6 +22,12 @@ import org.ninecog.cognitive.metacognition.MetaCognitivePathwaySystem
 import org.ninecog.cognitive.metacognition.EvolutionaryOptimizer
 import org.ninecog.cognitive.metacognition.RecursiveVerificationSystem
 import org.ninecog.cognitive.unification.*
+import org.ninecog.cognitive.hypergraph.HypergraphPersistence
+import org.ninecog.cognitive.tensor.TensorFragment
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 
 /** Minimum total importance for an atom to appear in CognitiveState.tensors. */
 private const val ACTIVE_TENSOR_THRESHOLD = 0.1f
@@ -39,6 +45,7 @@ class CognitiveEngine(
 ) {
     
     private val schemeGrammar = SchemeCognitiveGrammar()
+    private val engineJson = Json { allowSpecialFloatingPointValues = true }
     private val tensorProcessor = TensorFragmentProcessor()
     private val verificationSystem = CognitiveVerificationSystem()
     private val visualizer = CognitiveVisualizer()
@@ -67,19 +74,24 @@ class CognitiveEngine(
      */
     fun processSchemeExpression(expression: String): ProcessingResult {
         return try {
-            val atoms = schemeGrammar.parseExpression(expression)
+            val program = schemeGrammar.parseProgram(expression)
+            val atoms = program.atoms
             val addedAtoms = mutableListOf<Atom>()
             
             atoms.forEach { atom ->
                 if (hypergraph.addAtom(atom)) {
                     addedAtoms.add(atom)
-                    // Create tensor fragment for each atom
-                    tensorProcessor.atomToFragment(atom)
+                    // Store a tensor fragment for each new atom
+                    tensorProcessor.putFragment(tensorProcessor.atomToFragment(atom))
                 }
+            }
+            var addedLinks = 0
+            program.links.forEach { link ->
+                if (hypergraph.getLink(link.id) == null && hypergraph.addLink(link)) addedLinks++
             }
             
             ProcessingResult.success(
-                message = "Processed ${addedAtoms.size} atoms from expression",
+                message = "Processed ${addedAtoms.size} atoms and $addedLinks links from expression",
                 atoms = addedAtoms
             )
         } catch (e: Exception) {
@@ -432,6 +444,70 @@ class CognitiveEngine(
         )
     }
     
+    // ===============================
+    // Persistence
+    // ===============================
+
+    /**
+     * Snapshot of this engine's persistent state: its hypergraph and stored tensor fragments
+     * (see [CognitiveEngineSnapshot] for what is and is not included).
+     */
+    fun snapshotState(): CognitiveEngineSnapshot = CognitiveEngineSnapshot(
+        hypergraph = HypergraphPersistence.snapshot(hypergraph),
+        fragments = tensorProcessor.getAllFragments().map { fragment ->
+            org.ninecog.cognitive.TensorFragmentRecord(
+                id = fragment.id,
+                timestamp = fragment.timestamp,
+                tensor = fragment.tensor.toArray().toList()
+            )
+        }
+    )
+
+    /**
+     * Replace this engine's hypergraph and tensor fragments with [snapshot]'s. Throws
+     * IllegalArgumentException for an unsupported format or inconsistent content (see
+     * [HypergraphPersistence.restore]). A fragment whose id names a restored atom gets that atom
+     * back as its source.
+     */
+    fun restoreState(snapshot: CognitiveEngineSnapshot) {
+        require(snapshot.formatVersion == CognitiveEngineSnapshot.CURRENT_FORMAT_VERSION) {
+            "unsupported engine snapshot format ${snapshot.formatVersion}"
+        }
+        HypergraphPersistence.restore(hypergraph, snapshot.hypergraph)
+        tensorProcessor.clear()
+        snapshot.fragments.forEach { record ->
+            tensorProcessor.putFragment(
+                TensorFragment(
+                    id = record.id,
+                    tensor = CognitiveTensor.fromArray(record.tensor.toFloatArray()),
+                    timestamp = record.timestamp,
+                    sourceAtom = hypergraph.getAtom(record.id)
+                )
+            )
+        }
+    }
+
+    /** Write [snapshotState] as UTF-8 JSON to [output]; the stream is flushed, not closed. */
+    fun saveState(output: OutputStream) {
+        output.write(engineJson.encodeToString(CognitiveEngineSnapshot.serializer(), snapshotState()).toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
+    /** Write [snapshotState] as JSON to [file], replacing it. */
+    fun saveState(file: File) {
+        file.outputStream().use { saveState(it) }
+    }
+
+    /** Read a snapshot written by [saveState] from [input] (to the end, not closed) and restore it. */
+    fun restoreState(input: InputStream) {
+        restoreState(engineJson.decodeFromString(CognitiveEngineSnapshot.serializer(), input.readBytes().toString(Charsets.UTF_8)))
+    }
+
+    /** Read a snapshot written by [saveState] from [file] and restore it. */
+    fun restoreState(file: File) {
+        file.inputStream().use { restoreState(it) }
+    }
+
     /**
      * Remove the atom with [atomId] from the hypergraph (its links are left in place); false when no
      * such atom exists.

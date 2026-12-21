@@ -4,18 +4,30 @@ import kotlin.math.*
 import kotlin.random.Random
 
 /**
- * Quantum-Inspired Optimization for Cognitive Systems
- * 
- * Implements quantum computing concepts (superposition, entanglement, interference)
- * for classical optimization problems in cognitive attention allocation.
- * 
- * Based on Quantum-Inspired Evolutionary Algorithm (QIEA) principles.
+ * Quantum-inspired evolutionary optimizer (QIEA-style) for cognitive attention allocation.
+ *
+ * This is a classical, randomised metaheuristic that runs entirely on the CPU; no quantum
+ * hardware or quantum simulation is involved. "Quantum" names the representation it borrows from
+ * QIEA: each individual holds per-dimension amplitudes whose square is the probability of
+ * sampling near the best-known coordinate ("measurement"), a rotation step that moves amplitudes
+ * toward the best solution, and a periodic phase perturbation ("interference") that keeps
+ * diversity. It maximises the objective; like any stochastic search it finds a good solution, not
+ * a guaranteed optimum.
+ *
+ * Randomness is the algorithm's sampling, not noise in the result: pass [seed] to make every run
+ * of the same instance on the same objective reproducible (each instance owns its generator, so
+ * consecutive calls continue the same seeded sequence). Without a seed the default generator is
+ * used and results vary between runs.
  */
 class QuantumInspiredOptimizer(
     private val populationSize: Int = 50,
     private val maxGenerations: Int = 100,
-    private val rotationAngle: Float = 0.05f * PI.toFloat()
+    private val rotationAngle: Float = 0.05f * PI.toFloat(),
+    seed: Long? = null
 ) {
+
+    /** Source of all sampling in this optimizer; seeded when a seed was given. */
+    private val random: Random = if (seed != null) Random(seed) else Random.Default
     
     /**
      * Quantum state representation using probability amplitudes
@@ -65,7 +77,7 @@ class QuantumInspiredOptimizer(
         // Initialize quantum population
         var population = initializeQuantumPopulation(dimensions)
         
-        var bestSolution = FloatArray(dimensions) { Random.nextFloat() }
+        var bestSolution = FloatArray(dimensions) { random.nextFloat() }
         var bestFitness = objectiveFunction(bestSolution)
         
         val convergenceHistory = mutableListOf<Float>()
@@ -121,7 +133,7 @@ class QuantumInspiredOptimizer(
     private fun initializeQuantumPopulation(dimensions: Int): List<QuantumState> {
         return List(populationSize) {
             QuantumState(
-                position = FloatArray(dimensions) { Random.nextFloat() },
+                position = FloatArray(dimensions) { random.nextFloat() },
                 amplitude = FloatArray(dimensions) { 1.0f / sqrt(2.0f) },
                 phase = FloatArray(dimensions) { 0.0f }
             )
@@ -142,10 +154,10 @@ class QuantumInspiredOptimizer(
         return FloatArray(state.dimensions) { i ->
             // Probability-based measurement
             val probability = state.amplitude[i] * state.amplitude[i]
-            val measured = if (Random.nextFloat() < probability) {
+            val measured = if (random.nextFloat() < probability) {
                 state.position[i]
             } else {
-                Random.nextFloat()
+                random.nextFloat()
             }
             
             // Scale to bounds
@@ -199,7 +211,7 @@ class QuantumInspiredOptimizer(
         return population.map { state ->
             val interferedAmplitude = FloatArray(state.dimensions) { i ->
                 // Add small random phase shift for interference
-                val phaseShift = Random.nextFloat() * 0.1f - 0.05f
+                val phaseShift = random.nextFloat() * 0.1f - 0.05f
                 val newPhase = state.phase[i] + phaseShift
                 
                 // Recalculate amplitude with interference

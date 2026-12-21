@@ -6,7 +6,8 @@ import org.ninecog.cognitive.hypergraph.AtomType
 import org.ninecog.cognitive.hypergraph.TruthValue
 import org.ninecog.cognitive.ecan.ECANKernel
 import org.ninecog.cognitive.ecan.ECANScheduler
-import org.ninecog.cognitive.selfhealing.*
+import org.ninecog.cognitive.healing.CognitiveHealthProbe
+import org.ninecog.cognitive.healing.SelfHealingSystem
 import org.ninecog.cognitive.distributed.*
 import org.ninecog.cognitive.neurosymbolic.*
 import kotlinx.coroutines.*
@@ -93,53 +94,31 @@ class Phase7Demo {
         println(" 1. SELF-HEALING COGNITIVE SYSTEM")
         println("-".repeat(60))
 
-        val selfHealing = SelfHealingCognitiveSystem(
-            cognitiveEngine = cognitiveEngine,
-            hypergraph = hypergraph,
-            ecanScheduler = ECANScheduler(ecanKernel),
-            config = SelfHealingConfig(
-                attentionMonitorIntervalMs = 1000,
-                autoRecoveryEnabled = true
-            )
-        )
+        val healingSystem = SelfHealingSystem(engine = cognitiveEngine)
+        val probe = CognitiveHealthProbe(cognitiveEngine, hypergraph, healingSystem)
 
-        // Subscribe to alerts
-        selfHealing.subscribeToAlerts { alert ->
-            println("   [ALERT] ${alert.severity}: ${alert.message}")
-        }
-
-        println("\n   Starting self-healing monitoring...")
-        selfHealing.startMonitoring()
-
-        // Wait for initial monitoring cycle
-        delay(2000)
-
-        // Perform manual health check
-        println("\n   Performing manual health check...")
-        val healthCheck = selfHealing.performHealthCheck()
+        println("\n   Probing the hypergraph...")
+        val report = probe.probe()
 
         println("\n   Health Check Results:")
-        println("   - Duration: ${healthCheck.duration}ms")
-        println("   - Anomalies Detected: ${healthCheck.anomaliesDetected}")
-        println("   - Repairs Attempted: ${healthCheck.repairsAttempted}")
-        println("   - Repairs Successful: ${healthCheck.repairsSuccessful}")
-        println("   - Overall Health: ${String.format("%.2f", healthCheck.overallHealth * 100)}%")
+        println("   - Atoms: ${report.atomCount}, links: ${report.linkCount}")
+        println("   - Dangling links: ${report.danglingLinks}, self-referential links: ${report.selfReferentialLinks}")
+        println("   - Atoms with invalid values: ${report.invalidAtoms}")
+        println("   - Repairs applied: ${report.repairsApplied}")
+        println("   - Link health: ${String.format("%.2f", report.linkHealth * 100)}%")
+        println("   - Tensor health: ${String.format("%.2f", report.tensorHealth * 100)}%")
 
-        // Get current status
-        val status = selfHealing.getHealthStatus()
+        val status = healingSystem.getSystemHealth()
         println("\n   System Health Status:")
-        println("   - State: ${status.status}")
-        println("   - Overall Health: ${String.format("%.2f", status.overallHealth * 100)}%")
-        println("   - Active Anomalies: ${status.activeAnomalies.size}")
-        println("   - Total Recoveries: ${status.totalRecoveriesPerformed}")
+        println("   - State: ${status.overallStatus}")
+        println("   - Overall Health: ${String.format("%.2f", status.overallScore * 100)}%")
+        println("   - Recent Anomalies: ${status.recentAnomalies}")
 
-        // Component health
         println("\n   Component Health:")
-        status.componentHealth.forEach { (component, metric) ->
-            println("   - $component: ${String.format("%.2f", metric.score * 100)}% (${metric.details})")
+        healingSystem.getAllComponentHealth().forEach { component ->
+            println("   - ${component.name}: ${String.format("%.2f", component.healthScore * 100)}% (${component.status})")
         }
 
-        selfHealing.stopMonitoring()
         println("\n   [OK] Self-healing demo completed")
     }
 

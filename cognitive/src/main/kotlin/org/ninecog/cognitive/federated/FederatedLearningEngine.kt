@@ -13,21 +13,34 @@ import kotlin.math.sqrt
 /**
  * Federated Learning Engine - Phase 4B: Distributed Cognitive Mesh
  *
- * Implements privacy-preserving collaborative learning across distributed
- * cognitive systems without sharing raw data:
- * - Federated Averaging (FedAvg) for model aggregation
- * - Differential Privacy for gradient protection
- * - Secure Aggregation for encrypted updates
- * - Client Selection for efficient training
- *
- * Enables multiple Togai instances to collaboratively improve while
- * keeping all raw data on-device.
+ * Coordinates privacy-preserving training of one global weight vector across participants that
+ * keep their data to themselves:
+ * - **Participants and local training.** Each participant registered with a [LocalTrainer] (e.g.
+ *   a [DatasetTrainer] over its own dataset) computes its own update from the current global
+ *   weights; nothing but that update leaves the participant. The engine runs every participant's
+ *   trainer in this process. Moving weights and updates between devices is the caller's job:
+ *   a [LocalTrainer] implementation can be a proxy that sends the weights to a remote device and
+ *   returns its reply.
+ * - **Aggregation.** The server step is w ← w − learningRate · Σ n_i u_i / Σ n_i over the
+ *   participants' updates u_i weighted by their sample counts n_i (FedAvg weighting; with
+ *   [DatasetTrainer]'s pseudo-gradient over several local steps this is FedAvg proper).
+ * - **Differential privacy.** Each update is clipped to [FederatedConfig.clipNorm] and Gaussian
+ *   noise with standard deviation clipNorm · noiseMultiplier is added on the participant side
+ *   (local Gaussian mechanism). The privacy-budget figures are a simplified advanced-composition
+ *   estimate, not a tight accountant.
+ * - **Secure aggregation** ([FederatedConfig.secureAggregationEnabled]): updates are masked with
+ *   pairwise X25519-derived masks ([SecureAggregation]) so the aggregator only sees masked vectors
+ *   whose sum equals the plain weighted sum. There is no dropout recovery: if a selected
+ *   participant fails, the round fails.
+ * - **Client selection** by capability, contribution and data size.
  */
 class FederatedLearningEngine(
     private val config: FederatedConfig = FederatedConfig()
 ) {
 
     private val participants = ConcurrentHashMap<String, FederatedParticipant>()
+    private val trainers = ConcurrentHashMap<String, LocalTrainer>()
+    private val aggregationClients = ConcurrentHashMap<String, SecureAggregationClient>()
     private val roundHistory = mutableListOf<FederatedRound>()
     private val globalModel = GlobalModelState()
     private val mutex = Mutex()
@@ -89,7 +102,8 @@ class FederatedLearningEngine(
         val datasetSize: Int,
         val localLoss: Float,
         val timestamp: Long,
-        val encryptedPayload: ByteArray? = null // For secure aggregation
+        /** With secure aggregation: the masked vector ([SecureAggregation.encode]); [gradients] is then empty and [localLoss] NaN. */
+        val encryptedPayload: ByteArray? = null
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -199,7 +213,23 @@ class FederatedLearningEngine(
         )
 
         participants[participantId] = participant
+        aggregationClients[participantId] = SecureAggregationClient(participantId)
         participantId
+    }
+
+    /**
+     * Register a participant that trains on its own data with [trainer]; its dataset size is
+     * [LocalTrainer.sampleCount]. Rounds run with [runFederatedRound] without a training function
+     * use each participant's own trainer.
+     */
+    suspend fun registerParticipant(
+        name: String,
+        capabilities: ParticipantCapabilities,
+        trainer: LocalTrainer
+    ): String {
+        val id = registerParticipant(name, trainer.sampleCount, capabilities)
+        trainers[id] = trainer
+        return id
     }
 
     /**
@@ -230,9 +260,9 @@ class FederatedLearningEngine(
     /**
      * Select participants for a round
      */
-    private fun selectParticipants(): List<String> {
+    private fun selectParticipants(requireTrainer: Boolean): List<String> {
         val activeParticipants = participants.values.filter {
-            it.isActive && isParticipantEligible(it)
+            it.isActive && isParticipantEligible(it) && (!requireTrainer || trainers.containsKey(it.id))
         }
 
         if (activeParticipants.size < config.minParticipants) {
@@ -290,16 +320,35 @@ class FederatedLearningEngine(
     fun getGlobalModelVersion(): Int = globalModel.version
 
     /**
-     * Run a single federated round
+     * Run one round in which every selected participant trains with its own [LocalTrainer]
+     * (participants registered without one are not selected).
+     */
+    suspend fun runFederatedRound(): FederatedRoundResult =
+        runRound(requireTrainer = true) { participant -> trainers.getValue(participant.id) }
+
+    /**
+     * Run one round with a single training function shared by all selected participants: it is
+     * called once per participant with the global weights and that participant's dataset size and
+     * returns (update, loss). The function itself does not know which participant it serves, so
+     * this form suits simulations and callers that dispatch to devices themselves; for genuine
+     * per-participant training register participants with a [LocalTrainer] and call
+     * [runFederatedRound] without arguments.
      */
     suspend fun runFederatedRound(
         localTrainingFn: suspend (FloatArray, Int) -> Pair<FloatArray, Float>
+    ): FederatedRoundResult = runRound(requireTrainer = false) { participant ->
+        LocalTrainer.of(participant.datasetSize) { weights, _ -> localTrainingFn(weights, participant.datasetSize) }
+    }
+
+    private suspend fun runRound(
+        requireTrainer: Boolean,
+        trainerFor: (FederatedParticipant) -> LocalTrainer
     ): FederatedRoundResult {
         val startTime = System.currentTimeMillis()
         val roundId = roundHistory.size
 
         // Select participants
-        val selectedParticipants = selectParticipants()
+        val selectedParticipants = selectParticipants(requireTrainer)
         if (selectedParticipants.size < config.minParticipants) {
             throw IllegalStateException("Not enough participants: ${selectedParticipants.size} < ${config.minParticipants}")
         }
@@ -314,14 +363,18 @@ class FederatedLearningEngine(
         // Collect updates from participants (simulated local training)
         val updates = if (config.roundTimeoutMs > 0) {
             withTimeoutOrNull(config.roundTimeoutMs) {
-                collectLocalUpdates(selectedParticipants, localTrainingFn)
+                collectLocalUpdates(roundId, selectedParticipants, trainerFor)
             } ?: failRound(round, "participant updates not received within ${config.roundTimeoutMs}ms")
         } else {
-            collectLocalUpdates(selectedParticipants, localTrainingFn)
+            collectLocalUpdates(roundId, selectedParticipants, trainerFor)
         }
         round.updates.addAll(updates)
         if (updates.isEmpty()) {
             failRound(round, "no participant updates")
+        }
+        if (config.secureAggregationEnabled && updates.size != selectedParticipants.size) {
+            failRound(round, "secure aggregation needs every selected participant " +
+                "(${updates.size} of ${selectedParticipants.size} responded; no dropout recovery)")
         }
 
         // Aggregate updates
@@ -381,40 +434,54 @@ class FederatedLearningEngine(
     fun getRoundStatus(roundId: Int): RoundStatus? = roundHistory.getOrNull(roundId)?.status
 
     /**
-     * Collect local updates from selected participants
+     * Run each selected participant's trainer concurrently and turn its result into the update
+     * the server receives: clipped and noised (differential privacy) and, with secure
+     * aggregation, masked so that [ModelUpdate.gradients] is empty and only the masked vector
+     * (sample-weighted update followed by sample-weighted loss) travels in
+     * [ModelUpdate.encryptedPayload]. A participant whose training throws contributes nothing.
      */
     private suspend fun collectLocalUpdates(
+        roundId: Int,
         selectedParticipants: List<String>,
-        localTrainingFn: suspend (FloatArray, Int) -> Pair<FloatArray, Float>
+        trainerFor: (FederatedParticipant) -> LocalTrainer
     ): List<ModelUpdate> = coroutineScope {
+        val weights = globalModel.weights.copyOf()
+        val peerKeys = selectedParticipants.associateWith { aggregationClients.getValue(it).publicKey }
         selectedParticipants.mapNotNull { participantId ->
             val participant = participants[participantId] ?: return@mapNotNull null
 
             async {
                 try {
-                    // Simulate local training
-                    val (gradients, localLoss) = localTrainingFn(
-                        globalModel.weights,
-                        participant.datasetSize
-                    )
+                    val result = trainerFor(participant).train(weights.copyOf(), roundId)
+                    val noisyGradients = addDifferentialPrivacyNoise(result.update)
 
-                    // Apply differential privacy
-                    val noisyGradients = addDifferentialPrivacyNoise(gradients)
-
-                    // Optionally encrypt for secure aggregation
-                    val encryptedPayload = if (config.secureAggregationEnabled) {
-                        encryptGradients(noisyGradients)
-                    } else null
-
-                    ModelUpdate(
-                        participantId = participantId,
-                        roundId = roundHistory.size - 1,
-                        gradients = noisyGradients,
-                        datasetSize = participant.datasetSize,
-                        localLoss = localLoss,
-                        timestamp = System.currentTimeMillis(),
-                        encryptedPayload = encryptedPayload
-                    )
+                    if (config.secureAggregationEnabled) {
+                        val n = result.sampleCount.toDouble()
+                        val plain = DoubleArray(noisyGradients.size + 1) { i ->
+                            if (i < noisyGradients.size) n * noisyGradients[i] else n * result.loss
+                        }
+                        val masked = aggregationClients.getValue(participantId).maskInput(plain, roundId, peerKeys)
+                        ModelUpdate(
+                            participantId = participantId,
+                            roundId = roundId,
+                            gradients = FloatArray(0),
+                            datasetSize = result.sampleCount,
+                            localLoss = Float.NaN,
+                            timestamp = System.currentTimeMillis(),
+                            encryptedPayload = SecureAggregation.encode(masked)
+                        )
+                    } else {
+                        ModelUpdate(
+                            participantId = participantId,
+                            roundId = roundId,
+                            gradients = noisyGradients,
+                            datasetSize = result.sampleCount,
+                            localLoss = result.loss,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     null
                 }
@@ -423,14 +490,26 @@ class FederatedLearningEngine(
     }
 
     /**
-     * Aggregate updates using weighted average
+     * Sample-weighted average of the updates and losses. With secure aggregation the server
+     * only sums the masked payloads (the masks cancel) and divides by the public sample counts.
      */
     private fun aggregateUpdates(updates: List<ModelUpdate>): AggregatedResult {
         if (updates.isEmpty()) {
             return AggregatedResult(FloatArray(0), 0f)
         }
 
-        val totalSamples = updates.sumOf { it.datasetSize }
+        val totalSamples = updates.sumOf { it.datasetSize }.toDouble()
+        require(totalSamples > 0) { "participants reported no samples" }
+
+        if (config.secureAggregationEnabled) {
+            val sum = SecureAggregation.aggregate(updates.map { SecureAggregation.decode(requireNotNull(it.encryptedPayload)) })
+            val dimensions = sum.size - 1
+            return AggregatedResult(
+                gradients = FloatArray(dimensions) { i -> (sum[i] / totalSamples).toFloat() },
+                averageLoss = (sum[dimensions] / totalSamples).toFloat()
+            )
+        }
+
         val dimensions = updates.first().gradients.size
         require(updates.all { it.gradients.size == dimensions }) {
             "participant gradients have differing dimensions"
@@ -441,7 +520,7 @@ class FederatedLearningEngine(
         var totalLoss = 0f
 
         updates.forEach { update ->
-            val weight = update.datasetSize.toFloat() / totalSamples
+            val weight = (update.datasetSize / totalSamples).toFloat()
             for (i in aggregatedGradients.indices) {
                 aggregatedGradients[i] += update.gradients[i] * weight
             }
@@ -514,36 +593,6 @@ class FederatedLearningEngine(
     }
 
     // ============================================
-    // SECURE AGGREGATION
-    // ============================================
-
-    /**
-     * Encrypt gradients for secure aggregation
-     *
-     * Uses a simplified approach; production would use proper MPC protocols
-     */
-    private fun encryptGradients(gradients: FloatArray): ByteArray {
-        val digest = MessageDigest.getInstance("SHA-256")
-
-        // Convert gradients to bytes
-        val buffer = java.nio.ByteBuffer.allocate(gradients.size * 4)
-        gradients.forEach { buffer.putFloat(it) }
-
-        // Create encrypted payload (simplified - real impl would use secret sharing)
-        val mask = ByteArray(buffer.array().size)
-        secureRandom.nextBytes(mask)
-
-        return xorBytes(buffer.array(), mask) + digest.digest(mask)
-    }
-
-    /**
-     * XOR byte arrays
-     */
-    private fun xorBytes(a: ByteArray, b: ByteArray): ByteArray {
-        return ByteArray(a.size) { i -> (a[i].toInt() xor b[i % b.size].toInt()).toByte() }
-    }
-
-    // ============================================
     // CONVERGENCE AND METRICS
     // ============================================
 
@@ -571,8 +620,9 @@ class FederatedLearningEngine(
                 // Score based on data size, consistency, and participation
                 val dataSizeScore = update.datasetSize.toFloat() /
                     updates.maxOf { it.datasetSize }
-                val consistencyScore = 1f - (update.localLoss /
-                    (updates.maxOf { it.localLoss } + 0.001f))
+                // Individual losses are hidden under secure aggregation; only data size counts then
+                val consistencyScore = if (update.localLoss.isNaN()) dataSizeScore else
+                    1f - (update.localLoss / (updates.maxOf { it.localLoss } + 0.001f))
 
                 participant.contributionScore = (participant.contributionScore * 0.9f +
                     (dataSizeScore + consistencyScore) / 2f * 0.1f)
@@ -587,31 +637,48 @@ class FederatedLearningEngine(
     // ============================================
 
     /**
-     * Run complete federated training
+     * Run [rounds] rounds in which participants train with their own [LocalTrainer]s (see
+     * [runFederatedRound] without arguments); failed rounds are skipped.
+     */
+    suspend fun runFederatedTraining(
+        rounds: Int,
+        onRoundComplete: ((FederatedRoundResult) -> Unit)? = null
+    ): FederatedTrainingResult = runTraining(rounds, onRoundComplete) { runFederatedRound() }
+
+    /**
+     * Run complete federated training with one shared training function (see the
+     * [runFederatedRound] overload taking a function).
      */
     suspend fun runFederatedTraining(
         rounds: Int,
         localTrainingFn: suspend (FloatArray, Int) -> Pair<FloatArray, Float>,
         onRoundComplete: ((FederatedRoundResult) -> Unit)? = null
+    ): FederatedTrainingResult = runTraining(rounds, onRoundComplete) { runFederatedRound(localTrainingFn) }
+
+    private suspend fun runTraining(
+        rounds: Int,
+        onRoundComplete: ((FederatedRoundResult) -> Unit)?,
+        runOne: suspend () -> FederatedRoundResult
     ): FederatedTrainingResult {
         val startTime = System.currentTimeMillis()
         val convergenceHistory = mutableListOf<Float>()
         var completedRounds = 0
 
-        repeat(rounds) { round ->
-            try {
-                val result = runFederatedRound(localTrainingFn)
-                convergenceHistory.add(result.aggregatedLoss)
-                onRoundComplete?.invoke(result)
-                completedRounds++
-
-                // Check for convergence
-                if (result.convergenceMetric < 0.001f) {
-                    return@repeat
-                }
+        for (round in 0 until rounds) {
+            val result = try {
+                runOne()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // Log error and continue
+                // A failed round is recorded as FAILED in the round history; continue
+                continue
             }
+            convergenceHistory.add(result.aggregatedLoss)
+            onRoundComplete?.invoke(result)
+            completedRounds++
+
+            // Stop once the loss has converged
+            if (result.convergenceMetric < 0.001f) break
         }
 
         return FederatedTrainingResult(
@@ -732,6 +799,8 @@ class FederatedLearningEngine(
      */
     suspend fun reset() = mutex.withLock {
         participants.clear()
+        trainers.clear()
+        aggregationClients.clear()
         roundHistory.clear()
         globalModel.weights = FloatArray(0)
         globalModel.version = 0

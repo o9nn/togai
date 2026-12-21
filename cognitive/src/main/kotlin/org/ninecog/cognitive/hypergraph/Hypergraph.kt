@@ -11,6 +11,19 @@ import kotlin.math.pow
 class Hypergraph {
     private var atoms = mutableMapOf<String, Atom>()
     private var links = mutableMapOf<String, HyperLink>()
+
+    /**
+     * Modification counter: incremented by every call that changes an atom or link (add, remove,
+     * update, repair, clear). Two reads that see the same version saw the same graph content, so
+     * caches such as [HypergraphOptimizations] key their entries on it.
+     */
+    @Volatile
+    var version: Long = 0L
+        private set
+
+    private fun touch() {
+        version++
+    }
     
     /**
      * Add an atom to the hypergraph
@@ -20,6 +33,7 @@ class Hypergraph {
             return false
         }
         atoms[atom.id] = atom
+        touch()
         return true
     }
     
@@ -27,7 +41,7 @@ class Hypergraph {
      * Remove an atom from the hypergraph
      */
     fun removeAtom(atomId: String): Boolean {
-        return atoms.remove(atomId) != null
+        return (atoms.remove(atomId) != null).also { if (it) touch() }
     }
     
     /**
@@ -44,7 +58,26 @@ class Hypergraph {
             return false
         }
         links[link.id] = link
+        touch()
         return true
+    }
+
+    /** Remove the link with [linkId]; returns false when there is none. */
+    fun removeLink(linkId: String): Boolean {
+        return (links.remove(linkId) != null).also { if (it) touch() }
+    }
+
+    /** Get a link by ID. */
+    fun getLink(linkId: String): HyperLink? = links[linkId]
+
+    /** All links, in insertion order. */
+    fun getAllLinks(): List<HyperLink> = links.values.toList()
+
+    /** Remove every atom and link. */
+    fun clear() {
+        atoms.clear()
+        links.clear()
+        touch()
     }
     
     /**
@@ -93,6 +126,7 @@ class Hypergraph {
     fun removeDanglingLinks(): Int {
         val dangling = findDanglingLinks()
         dangling.forEach { links.remove(it) }
+        if (dangling.isNotEmpty()) touch()
         return dangling.size
     }
 
@@ -115,6 +149,7 @@ class Hypergraph {
             val distinct = link.targets.distinct()
             if (distinct.size >= 2) links[id] = link.copy(targets = distinct) else links.remove(id)
         }
+        if (ids.isNotEmpty()) touch()
         return ids.size
     }
 
@@ -153,6 +188,7 @@ class Hypergraph {
         val atom = atoms[atomId] ?: return false
         val updatedAtom = atom.copy(attentionValue = newAttentionValue)
         atoms[atomId] = updatedAtom
+        touch()
         return true
     }
 
@@ -162,6 +198,7 @@ class Hypergraph {
     fun updateAtom(atom: Atom): Boolean {
         if (!atoms.containsKey(atom.id)) return false
         atoms[atom.id] = atom
+        touch()
         return true
     }
     

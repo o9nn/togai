@@ -114,8 +114,11 @@ class SelfHealingSystemTest {
 
     @Test
     fun `test circuit breaker opens after failures`(): Unit = runBlocking {
+        // Auto-recovery would restart the component (closing the circuit) on a background
+        // coroutine, racing with the assertion below; this test checks only the breaker
         val config = SelfHealingSystem.HealingConfig(
-            circuitBreakerThreshold = 3
+            circuitBreakerThreshold = 3,
+            autoRecoveryEnabled = false
         )
         val system = SelfHealingSystem(config)
         system.registerComponent("comp1", "TestComponent")

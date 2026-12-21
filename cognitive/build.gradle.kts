@@ -3,6 +3,8 @@
 plugins {
     `java-library`
     kotlin("jvm")
+    // @Serializable snapshot classes (hypergraph persistence); version comes from the root build
+    kotlin("plugin.serialization")
     jacoco
 }
 

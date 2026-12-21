@@ -95,14 +95,18 @@ fun main() {
     val crossCityResult = planetaryNetwork.executeCrossCityAttention(
         queryCity = "San Francisco",
         query = trafficQuery,
-        targetCities = listOf("Tokyo", "Copenhagen", "Amsterdam")
+        targetCities = listOf("Tokyo", "Copenhagen", "Amsterdam"),
+        // Illustrative outcome supplied by this demo; in use this is the measured value of the solution
+        observedValue = 250.0
     )
     
     if (crossCityResult.success) {
         println("San Francisco queries other cities about traffic solutions:")
         println("  Contributing cities: ${crossCityResult.solution.contributingCities.joinToString(", ")}")
         println("  Total cost: ${"%.2f".format(crossCityResult.solution.totalCost)}")
-        println("  Value created: ${"%.2f".format(crossCityResult.valueCreated)}")
+        println("  Predicted value: ${"%.2f".format(crossCityResult.predictedValue * 100.0)} (head prediction x value scale)")
+        println("  Outcome supplied by the demo: ${"%.2f".format(crossCityResult.valueCreated)}")
+        println("  Head loss before/after learning: ${"%.4f".format(crossCityResult.backpropagation.predictionLossBefore)} / ${"%.4f".format(crossCityResult.backpropagation.predictionLossAfter)}")
         println("\n  Synthesized solution:")
         crossCityResult.solution.solution.split("\n").forEach { line ->
             println("    $line")
@@ -168,7 +172,7 @@ fun main() {
     )
     
     println(planetarySolution.solution)
-    println("\n  Emergent Capabilities:")
+    println("\n  Specializations receiving above-uniform attention:")
     planetarySolution.emergentCapabilities.forEach { capability ->
         println("    ✨ $capability")
     }
@@ -212,7 +216,7 @@ fun main() {
     println("  Continental regions: ${stats.continentalRegions}")
     println("  Total economic budget: ${"%.2f".format(stats.totalBudget)}")
     println("  Average city reputation: ${"%.2f".format(stats.averageReputation)}")
-    println("  Planetary consciousness level: ${"%.1f".format(stats.consciousnessLevel * 100)}%")
+    println("  Planetary attention consensus: ${"%.1f".format(stats.consciousnessLevel * 100)}%")
     
     println("\n  Evolution Statistics:")
     println("    Total evolutionary events: ${stats.evolutionStats.totalEvolutionaryEvents}")
@@ -236,9 +240,9 @@ fun main() {
     println()
     println("Key Insights:")
     println("  ✓ Cities function as attention heads in a global transformer")
-    println("  ✓ Economic transactions drive gradient flow and learning")
-    println("  ✓ Hierarchical layers enable multi-scale consciousness")
-    println("  ✓ Evolutionary pressure optimizes network performance")
-    println("  ✓ Earth's cities are thinking as one planetary mind!")
+    println("  ✓ Measured outcomes train the attention heads by gradient descent")
+    println("  ✓ Budget credit follows attention weights")
+    println("  ✓ Hierarchical layers aggregate attention at four scopes")
+    println("  ✓ Cities below the survival budget are replaced by variants")
     println("=" .repeat(80))
 }

@@ -1,25 +1,43 @@
 package org.ninecog.cognitive.planetary
 
+import kotlin.math.ln
+
 /**
- * Planetary Transformer Network
- * 
- * Four-layer hierarchical transformer architecture:
- * Layer 1: Neighborhood/District (local) - Minutes to hours
- * Layer 2: Metropolitan (regional) - Hours to days
- * Layer 3: Continental (macro-regional) - Days to weeks
- * Layer 4: Planetary (global) - Weeks to months
- * 
- * Tensor Signature: [layer_depth, attention_scope, temporal_scale, consciousness_level, coordination_strength]
+ * Multi-head attention of several city heads over the same candidate cities: each head's
+ * attention distribution ([perHead], keyed by head city), their mean ([aggregate]) and the
+ * heads' agreement ([consensus] = 1 − mean pairwise Jensen-Shannon divergence / ln 2, in 0..1;
+ * 1 when all heads attend identically or there is a single head).
  */
-class PlanetaryTransformer {
+data class MultiHeadAttention(
+    val perHead: Map<String, Map<String, Double>>,
+    val aggregate: Map<String, Double>,
+    val consensus: Double
+)
+
+/**
+ * Planetary Transformer Network: city attention heads ([CityAttentionHead]) organised in four
+ * scopes, each answering a query with real attention computations:
+ * - Layer 1, local: one city's self-attention over its districts;
+ * - Layer 2, metropolitan: every city of a region attends over the region's cities
+ *   ([multiHeadAttention]); consensus is the heads' attention agreement;
+ * - Layer 3, continental: the metropolitan computation per region of a continent;
+ * - Layer 4, planetary: every city attends over all cities.
+ *
+ * [executeCrossCityAttention] runs one city's cross-attention and, when the caller supplies the
+ * measured outcome of the resulting solution, trains that head and redistributes budget via
+ * [EconomicBackpropagation]. The "consciousness level" reported by layer 4 and the statistics is,
+ * concretely, the planetary attention consensus; the timescales in the layer names describe the
+ * intended use, nothing here waits.
+ */
+class PlanetaryTransformer(
+    private val economicSystem: EconomicBackpropagation = EconomicBackpropagation()
+) {
     
     // Hierarchical layers
     private val neighborhoodLayer = mutableListOf<CityAttentionHead>()
-    private val metropolitanClusters = mutableMapOf<String, List<CityAttentionHead>>()
-    private val continentalRegions = mutableMapOf<String, List<String>>()
-    
-    // Economic backpropagation system
-    private val economicSystem = EconomicBackpropagation()
+    private val metropolitanClusters = mutableMapOf<String, MutableList<CityAttentionHead>>()
+    private val continentalRegions = mutableMapOf<String, MutableList<String>>()
+    private val regionContinent = mutableMapOf<String, String>()
     
     // Global state
     private var planetaryConsciousnessLevel = 0.0
@@ -30,19 +48,41 @@ class PlanetaryTransformer {
      */
     fun addCity(city: CityAttentionHead, region: String, continent: String) {
         neighborhoodLayer.add(city)
-        
-        // Add to metropolitan cluster
-        val cluster = metropolitanClusters.getOrPut(region) { mutableListOf() }
-        (cluster as MutableList).add(city)
-        
-        // Add to continental region
-        val continentalCities = continentalRegions.getOrPut(continent) { mutableListOf() }
-        (continentalCities as MutableList).add(city.cityName)
+        metropolitanClusters.getOrPut(region) { mutableListOf() }.add(city)
+        continentalRegions.getOrPut(continent) { mutableListOf() }.add(city.cityName)
+        regionContinent[region] = continent
+    }
+
+    /** The cities currently in the network, in insertion order. */
+    fun cities(): List<CityAttentionHead> = neighborhoodLayer.toList()
+
+    /**
+     * Every head in [heads] attends from [query] over [candidates]; see [MultiHeadAttention].
+     */
+    fun multiHeadAttention(
+        query: UrbanQuery,
+        heads: List<CityAttentionHead>,
+        candidates: List<CityAttentionHead>
+    ): MultiHeadAttention {
+        if (heads.isEmpty() || candidates.isEmpty()) return MultiHeadAttention(emptyMap(), emptyMap(), 0.0)
+        val perHead = heads.associate { it.cityName to it.attend(query, candidates).weights }
+        val names = candidates.map { it.cityName }
+        val aggregate = names.associateWith { name -> perHead.values.sumOf { it.getValue(name) } / perHead.size }
+        val distributions = perHead.values.map { w -> names.map { w.getValue(it) } }
+        val consensus = if (distributions.size < 2) 1.0 else {
+            var total = 0.0
+            var pairs = 0
+            for (a in distributions.indices) for (b in a + 1 until distributions.size) {
+                total += jensenShannon(distributions[a], distributions[b])
+                pairs++
+            }
+            (1.0 - total / pairs / ln(2.0)).coerceIn(0.0, 1.0)
+        }
+        return MultiHeadAttention(perHead, aggregate, consensus)
     }
     
     /**
-     * Layer 1: Neighborhood/District level processing (local)
-     * Timescale: Minutes to hours
+     * Layer 1: one city's self-attention over its districts
      */
     fun processLocalLayer(query: UrbanQuery, cityName: String): LocalSolution? {
         val city = neighborhoodLayer.find { it.cityName == cityName }
@@ -50,8 +90,8 @@ class PlanetaryTransformer {
     }
     
     /**
-     * Layer 2: Metropolitan level processing (regional)
-     * Timescale: Hours to days
+     * Layer 2: every city of [region] attends over the region's cities; the solution ranks the
+     * cities by mean attention and lists each city's local (district) solution.
      */
     fun processMetropolitanLayer(query: UrbanQuery, region: String): MetropolitanSolution {
         val citiesInRegion = metropolitanClusters[region] ?: emptyList()
@@ -67,33 +107,34 @@ class PlanetaryTransformer {
             )
         }
         
-        // Each city in region provides input
-        val localSolutions = citiesInRegion.mapNotNull { city ->
-            city.selfAttention(query)
+        val localSolutions = citiesInRegion.map { it.selfAttention(query) }
+        val attention = multiHeadAttention(query, citiesInRegion, citiesInRegion)
+        val solution = buildString {
+            append("Regional attention for '${query.topic}': ")
+            append(formatRanking(attention.aggregate))
+            localSolutions.filter { it.solution.isNotEmpty() }.forEach { append("\n• ${it.cityName}: ${it.solution}") }
         }
-        
-        // Regional consensus through voting
-        val consensus = synthesizeRegionalConsensus(localSolutions)
         
         return MetropolitanSolution(
             region = region,
             query = query,
-            solution = consensus,
+            solution = solution,
             participatingCities = localSolutions.map { it.cityName },
-            consensusLevel = calculateConsensusLevel(localSolutions),
-            timestamp = System.currentTimeMillis()
+            consensusLevel = attention.consensus,
+            timestamp = System.currentTimeMillis(),
+            attentionWeights = attention.aggregate
         )
     }
     
     /**
-     * Layer 3: Continental level processing (macro-regional)
-     * Timescale: Days to weeks
+     * Layer 3: the metropolitan computation for every region of [continent]. Regions whose
+     * heads agree strongly (consensus ≥ 0.8 with at least two cities) are reported in
+     * [ContinentalSolution.emergentPatterns] together with their top-attended city.
      */
     fun processContinentalLayer(query: UrbanQuery, continent: String): ContinentalSolution {
         val cityNames = continentalRegions[continent] ?: emptyList()
-        val cities = neighborhoodLayer.filter { it.cityName in cityNames }
         
-        if (cities.isEmpty()) {
+        if (cityNames.isEmpty()) {
             return ContinentalSolution(
                 continent = continent,
                 query = query,
@@ -104,54 +145,56 @@ class PlanetaryTransformer {
             )
         }
         
-        // Group by metropolitan regions
         val regionalInputs = mutableMapOf<String, String>()
+        val patterns = mutableListOf<String>()
         metropolitanClusters.forEach { (region, regionCities) ->
-            val continentalCities = regionCities.filter { it in cities }
-            if (continentalCities.isNotEmpty()) {
-                val regionalSolution = continentalCities.first().selfAttention(query)
-                regionalInputs[region] = regionalSolution.solution
+            if (regionContinent[region] != continent || regionCities.isEmpty()) return@forEach
+            val attention = multiHeadAttention(query, regionCities, regionCities)
+            regionalInputs[region] = formatRanking(attention.aggregate)
+            if (regionCities.size >= 2 && attention.consensus >= 0.8) {
+                val top = attention.aggregate.maxByOrNull { it.value }!!
+                patterns += "Strong agreement in $region (consensus ${"%.2f".format(attention.consensus)}): ${top.key} leads"
             }
         }
-        
-        // Detect emergent continental patterns
-        val emergentPatterns = detectEmergentPatterns(regionalInputs, query)
-        
-        val continentalSolution = synthesizeContinentalKnowledge(regionalInputs, emergentPatterns)
+
+        val continentalSolution = buildString {
+            appendLine("Continental attention for '${query.topic}' in $continent:")
+            regionalInputs.forEach { (region, input) -> appendLine("• $region: $input") }
+        }.trimEnd()
         
         return ContinentalSolution(
             continent = continent,
             query = query,
             solution = continentalSolution,
             regionalInputs = regionalInputs,
-            emergentPatterns = emergentPatterns,
+            emergentPatterns = patterns,
             timestamp = System.currentTimeMillis()
         )
     }
     
     /**
-     * Layer 4: Planetary level processing (global)
-     * Timescale: Weeks to months
-     * Global consciousness emerges at this level
+     * Layer 4: every city attends over all cities. The solution ranks the cities by mean
+     * attention; [PlanetarySolution.consciousnessLevel] is the heads' consensus and
+     * [PlanetarySolution.emergentCapabilities] the specializations of the cities that receive
+     * more than a uniform share of attention, highest first.
      */
     fun processPlanetaryLayer(query: UrbanQuery): PlanetarySolution {
-        // Query all cities across all continents
-        val allCities = neighborhoodLayer
-        
-        // Continental-level insights
-        val continentalInsights = mutableMapOf<String, String>()
-        continentalRegions.forEach { (continent, _) ->
-            val continentalSolution = processContinentalLayer(query, continent)
-            continentalInsights[continent] = continentalSolution.solution
+        val allCities = neighborhoodLayer.toList()
+        val continentalInsights = continentalRegions.keys.associateWith { processContinentalLayer(query, it).solution }
+        val attention = multiHeadAttention(query, allCities, allCities)
+        planetaryConsciousnessLevel = attention.consensus
+
+        val uniform = if (allCities.isEmpty()) 0.0 else 1.0 / allCities.size
+        val capabilities = attention.aggregate.entries
+            .filter { it.value > uniform + 1e-12 }
+            .sortedByDescending { it.value }
+            .mapNotNull { e -> allCities.find { it.cityName == e.key }?.specialization }
+            .distinct()
+
+        val globalSolution = buildString {
+            appendLine("Planetary attention for '${query.topic}': ${formatRanking(attention.aggregate)}")
+            append("Head consensus: ${"%.2f".format(attention.consensus)} across ${allCities.size} cities in ${continentalInsights.size} continents")
         }
-        
-        // Global attention mechanism
-        val globalSolution = synthesizeGlobalConsciousness(continentalInsights, query)
-        
-        // Update planetary consciousness level
-        updatePlanetaryConsciousness(continentalInsights.size, allCities.size)
-        
-        // Store in global memory
         storeGlobalKnowledge(query, globalSolution)
         
         return PlanetarySolution(
@@ -160,50 +203,65 @@ class PlanetaryTransformer {
             continentalInsights = continentalInsights,
             consciousnessLevel = planetaryConsciousnessLevel,
             totalCitiesParticipating = allCities.size,
-            emergentCapabilities = detectEmergentCapabilities(),
-            timestamp = System.currentTimeMillis()
+            emergentCapabilities = capabilities,
+            timestamp = System.currentTimeMillis(),
+            attentionWeights = attention.aggregate
         )
     }
     
     /**
-     * Execute cross-city attention with economic gradient flow
+     * Cross-attention from [queryCity] to [targetCities] for [query]. When [observedValue] (the
+     * measured outcome of acting on the solution) is given, the query head learns from it and
+     * value is redistributed by [EconomicBackpropagation.backwardPass]; without it nothing is
+     * learned or redistributed and [CrossCityAttentionResult.valueCreated] is 0.
      */
     fun executeCrossCityAttention(
         queryCity: String,
         query: UrbanQuery,
-        targetCities: List<String>
+        targetCities: List<String>,
+        observedValue: Double? = null
     ): CrossCityAttentionResult {
         val sourceCity = neighborhoodLayer.find { it.cityName == queryCity }
             ?: return CrossCityAttentionResult.error("Query city not found: $queryCity")
         
         val targets = neighborhoodLayer.filter { it.cityName in targetCities }
-        
-        // Execute cross-attention
         val solution = sourceCity.crossAttention(query, targets)
         
-        // Simulate value creation from the solution
-        val valueCreated = estimateValueCreated(solution)
-        
-        // Economic backpropagation
-        val backpropResult = economicSystem.backwardPass(
-            solution, 
-            valueCreated, 
-            neighborhoodLayer
-        )
+        val backpropResult = if (observedValue != null) {
+            economicSystem.backwardPass(solution, observedValue, neighborhoodLayer)
+        } else {
+            BackpropagationResult(0.0, emptyMap(), 0, 0)
+        }
         
         return CrossCityAttentionResult(
             solution = solution,
-            valueCreated = valueCreated,
+            valueCreated = observedValue ?: 0.0,
             backpropagation = backpropResult,
-            success = true
+            success = true,
+            predictedValue = solution.predictedValue
         )
     }
     
     /**
-     * Apply evolutionary pressure to the network
+     * Apply evolutionary pressure to the network (see [EconomicBackpropagation.applyEvolutionaryPressure]);
+     * replaced cities take over their predecessor's region and continent.
      */
     fun evolveNetwork(): EvolutionaryPressureResult {
-        return economicSystem.applyEvolutionaryPressure(neighborhoodLayer)
+        val before = neighborhoodLayer.toList()
+        val result = economicSystem.applyEvolutionaryPressure(neighborhoodLayer)
+        result.dyingCityNames.zip(result.newCityNames).forEach { (dead, born) ->
+            val newCity = neighborhoodLayer.first { it.cityName == born }
+            metropolitanClusters.values.forEach { list ->
+                val idx = list.indexOfFirst { it.cityName == dead }
+                if (idx >= 0) list[idx] = newCity
+            }
+            continentalRegions.values.forEach { list ->
+                val idx = list.indexOf(dead)
+                if (idx >= 0) list[idx] = born
+            }
+        }
+        check(neighborhoodLayer.size == before.size)
+        return result
     }
     
     /**
@@ -211,11 +269,10 @@ class PlanetaryTransformer {
      */
     fun getPlanetaryStatistics(): PlanetaryStatistics {
         val totalBudget = neighborhoodLayer.sumOf { it.budget }
-        val averageReputation = neighborhoodLayer.map { it.reputation }.average()
-        val totalCities = neighborhoodLayer.size
+        val averageReputation = if (neighborhoodLayer.isEmpty()) 0.0 else neighborhoodLayer.map { it.reputation }.average()
         
         return PlanetaryStatistics(
-            totalCities = totalCities,
+            totalCities = neighborhoodLayer.size,
             metropolitanClusters = metropolitanClusters.size,
             continentalRegions = continentalRegions.size,
             totalBudget = totalBudget,
@@ -226,83 +283,17 @@ class PlanetaryTransformer {
         )
     }
     
-    // Helper methods
-    
-    private fun synthesizeRegionalConsensus(solutions: List<LocalSolution>): String {
-        // No participating city means no consensus text, not a stock sentence
-        if (solutions.isEmpty()) return ""
-        
-        return "Regional consensus from ${solutions.size} cities:\n" +
-            solutions.joinToString("\n") { "• ${it.cityName}: ${it.solution}" }
-    }
-    
-    private fun calculateConsensusLevel(solutions: List<LocalSolution>): Double {
-        // Simple consensus: more participants = higher consensus
-        return (solutions.size.toDouble() / 10.0).coerceIn(0.0, 1.0)
-    }
-    
-    private fun detectEmergentPatterns(
-        regionalInputs: Map<String, String>,
-        query: UrbanQuery
-    ): List<String> {
-        val patterns = mutableListOf<String>()
-        
-        // Detect common themes across regions
-        val commonWords = mutableMapOf<String, Int>()
-        regionalInputs.values.forEach { solution ->
-            solution.split(" ").forEach { word ->
-                if (word.length > 4) {
-                    commonWords[word] = (commonWords[word] ?: 0) + 1
-                }
-            }
+    private fun formatRanking(weights: Map<String, Double>): String =
+        weights.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ${(it.value * 100).toInt()}%" }
+
+    private fun jensenShannon(p: List<Double>, q: List<Double>): Double {
+        var js = 0.0
+        for (i in p.indices) {
+            val m = (p[i] + q[i]) / 2
+            if (p[i] > 0) js += 0.5 * p[i] * ln(p[i] / m)
+            if (q[i] > 0) js += 0.5 * q[i] * ln(q[i] / m)
         }
-        
-        commonWords.filter { it.value > 1 }.forEach { (word, count) ->
-            patterns.add("Cross-regional pattern: '$word' mentioned $count times")
-        }
-        
-        return patterns
-    }
-    
-    private fun synthesizeContinentalKnowledge(
-        regionalInputs: Map<String, String>,
-        emergentPatterns: List<String>
-    ): String {
-        return buildString {
-            appendLine("Continental synthesis:")
-            appendLine("Regions contributing: ${regionalInputs.size}")
-            regionalInputs.forEach { (region, input) ->
-                appendLine("• $region: ${input.take(100)}...")
-            }
-            if (emergentPatterns.isNotEmpty()) {
-                appendLine("\nEmergent patterns:")
-                emergentPatterns.forEach { appendLine("  $it") }
-            }
-        }
-    }
-    
-    private fun synthesizeGlobalConsciousness(
-        continentalInsights: Map<String, String>,
-        query: UrbanQuery
-    ): String {
-        return buildString {
-            appendLine("🌍 PLANETARY CONSCIOUSNESS SYNTHESIS 🌍")
-            appendLine("Query: ${query.topic}")
-            appendLine("Global consciousness level: ${"%.2f".format(planetaryConsciousnessLevel)}")
-            appendLine("\nContinental insights:")
-            continentalInsights.forEach { (continent, insight) ->
-                appendLine("• $continent:")
-                appendLine("  ${insight.take(150)}...")
-            }
-            appendLine("\nGlobal recommendation:")
-            appendLine("  The planetary network has achieved consensus across ${continentalInsights.size} continents.")
-        }
-    }
-    
-    private fun updatePlanetaryConsciousness(continents: Int, cities: Int) {
-        // Consciousness emerges from network complexity
-        val networkComplexity = (continents * cities).toDouble()
-        planetaryConsciousnessLevel = (networkComplexity / 1000.0).coerceIn(0.0, 1.0)
+        return js.coerceAtLeast(0.0)
     }
     
     private fun storeGlobalKnowledge(query: UrbanQuery, solution: String) {
@@ -312,34 +303,6 @@ class PlanetaryTransformer {
             timestamp = System.currentTimeMillis(),
             accessCount = 0
         )
-    }
-    
-    private fun detectEmergentCapabilities(): List<String> {
-        val capabilities = mutableListOf<String>()
-        
-        if (planetaryConsciousnessLevel > 0.3) {
-            capabilities.add("Climate pattern prediction")
-        }
-        if (planetaryConsciousnessLevel > 0.5) {
-            capabilities.add("Global economic optimization")
-        }
-        if (planetaryConsciousnessLevel > 0.7) {
-            capabilities.add("Species-level decision making")
-        }
-        if (planetaryConsciousnessLevel > 0.9) {
-            capabilities.add("Civilization advancement strategies")
-        }
-        
-        return capabilities
-    }
-    
-    private fun estimateValueCreated(solution: CrossCitySolution): Double {
-        // Value is proportional to number of cities and quality of solution
-        val baseValue = 100.0
-        val cityBonus = solution.contributingCities.size * 50.0
-        val qualityFactor = if (solution.solution.length > 100) 1.5 else 1.0
-        
-        return baseValue + cityBonus * qualityFactor
     }
 }
 
@@ -352,7 +315,8 @@ data class MetropolitanSolution(
     val solution: String,
     val participatingCities: List<String>,
     val consensusLevel: Double,
-    val timestamp: Long
+    val timestamp: Long,
+    val attentionWeights: Map<String, Double> = emptyMap()
 )
 
 /**
@@ -377,18 +341,21 @@ data class PlanetarySolution(
     val consciousnessLevel: Double,
     val totalCitiesParticipating: Int,
     val emergentCapabilities: List<String>,
-    val timestamp: Long
+    val timestamp: Long,
+    val attentionWeights: Map<String, Double> = emptyMap()
 )
 
 /**
- * Cross-city attention result
+ * Cross-city attention result: [valueCreated] is the measured outcome the caller supplied (0 when
+ * none was), [predictedValue] the query head's prediction before learning from it.
  */
 data class CrossCityAttentionResult(
     val solution: CrossCitySolution,
     val valueCreated: Double,
     val backpropagation: BackpropagationResult,
     val success: Boolean,
-    val error: String? = null
+    val error: String? = null,
+    val predictedValue: Double = 0.0
 ) {
     /** Holds the [error] factory for failed results. */
     companion object {

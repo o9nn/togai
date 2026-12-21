@@ -5,11 +5,16 @@ import org.ninecog.cognitive.hypergraph.Atom
 import org.ninecog.cognitive.hypergraph.AtomType
 
 /**
- * Custom ggml kernel bridge for neural-symbolic computation
- * 
- * This kernel enables seamless fusion between neural processing (ggml) 
- * and symbolic reasoning (hypergraph atoms) using the cognitive tensor
- * signature [atoms, confidence, features] mapped to 
+ * JNI bridge to the native neural-symbolic kernel.
+ *
+ * Despite the class name, the native kernel this bridge loads (`libggml-neural-symbolic`, built
+ * from app/src/main/cpp) is currently a plain C++ implementation of the forward/backward/attention
+ * operations; it does not link or call the GGML library. The "ggml" names (backends, library names)
+ * are kept for API compatibility and anticipate a GGML-backed native build. The [GgmlBackend]
+ * passed to [initialize] is only forwarded to the native side as a name.
+ *
+ * Without the native library (e.g. host-JVM unit tests) [initialize] returns false and no native
+ * method is called. Atoms are mapped onto the cognitive tensor signature
  * [modality, depth, context, salience, autonomy_index].
  */
 class GgmlNeuralSymbolicKernel {
@@ -267,14 +272,32 @@ class GgmlNeuralSymbolicKernel {
     private external fun parallelInference(batch: Array<FloatArray>): Array<FloatArray>
     private external fun sequentialProcessing(batch: Array<FloatArray>): Array<FloatArray>
     private external fun attentionPooling(batch: Array<FloatArray>): Array<FloatArray>
-    
+
     /**
-     * Cleanup resources
+     * Frees the native kernel context created by initializeNative. Implemented on the C++ side as
+     * `Java_org_ninecog_cognitive_neural_GgmlNeuralSymbolicKernel_destroyNative`; a native library
+     * built before that symbol existed makes the call fail with UnsatisfiedLinkError, which
+     * [shutdown] tolerates.
      */
-    fun shutdown() {
-        if (isInitialized) {
-            // Native cleanup would go here
-            isInitialized = false
+    private external fun destroyNative()
+
+    /**
+     * Releases the native context, if [initialize] created one, and marks the kernel uninitialised.
+     * Safe to call repeatedly and when the native library is absent. Returns true when the native
+     * context was released (or there was none to release), false when the loaded native library
+     * has no destroyNative entry point, in which case the context is reclaimed only when the
+     * process exits.
+     */
+    fun shutdown(): Boolean {
+        if (!isInitialized) return true
+        isInitialized = false
+        if (!isNativeLibraryLoaded) return true
+        return try {
+            destroyNative()
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            println("Native kernel has no destroyNative(); context not freed: ${e.message}")
+            false
         }
     }
 }
