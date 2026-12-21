@@ -668,10 +668,10 @@ class SelfKernelTest {
     }
 
     @Test
-    fun `ethical baseline validation`() {
+    fun `ethical baseline weights`() {
+        // The baseline only weights the tensor; requests are checked by EthicalValidator (model)
         val baseline = EthicalBaseline()
 
-        assertTrue(baseline.validate("harmless_action"))
         assertTrue(baseline.minConstraint() >= 0.95f)
     }
 }

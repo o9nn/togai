@@ -5,8 +5,6 @@ import org.ninelym.layla.inference.InferenceConfig
 import org.ninelym.layla.inference.InferenceParameters
 import org.ninelym.layla.chat.ChatService
 import org.ninelym.layla.text.TextProcessingService
-import org.ninelym.layla.text.RememberActivity
-import org.ninelym.layla.text.ChatActivity
 import org.ninelym.layla.file.FileAccessService
 import org.ninelym.layla.file.Permission
 import org.ninelym.layla.auth.AuthenticationService
@@ -27,7 +25,6 @@ import org.ninelym.layla.sharing.SharingService
 import org.ninelym.layla.tasker.AdvancedTaskerWorkflowService
 import org.ninelym.layla.cloud.CloudSyncService
 // Phase 4 imports
-import org.ninelym.layla.ui.ResponsiveUIFramework
 import org.ninelym.layla.performance.PerformanceOptimizationService
 import org.ninelym.layla.privacy.PrivacyEnhancementService
 import org.ninelym.layla.analytics.AnalyticsMonitoringService
@@ -62,50 +59,288 @@ import kotlinx.coroutines.*
  * - Cloud Sync (Optional, privacy-preserving)
  * 
  * Phase 4 Polish & Scale:
- * - Responsive UI Framework (adaptive layouts, accessibility)
  * - Performance Optimization (memory, battery, network)
  * - Privacy Enhancements (dashboard, audit, differential privacy)
  * - Analytics & Monitoring (privacy-respecting metrics)
  * 
  * Based on the Layla Development Roadmap from AndroidManifest.xml analysis.
  */
-class LaylaAssistant {
-    
+class LaylaAssistant(
+    /** Android context: services that post notifications, share or access files need it. */
+    val context: android.content.Context? = null,
+    /** Private directory for persistent service data (the app's filesDir on Android). */
+    dataDir: java.io.File = context?.filesDir ?: java.io.File(System.getProperty("java.io.tmpdir"), "layla"),
+    /** Directory for regenerable output such as exports and generated images (cacheDir on Android). */
+    cacheDir: java.io.File = context?.cacheDir ?: java.io.File(System.getProperty("java.io.tmpdir"), "layla-cache")
+) {
+
     // Phase 1 Core services
-    private val inferenceService = LaylaInferenceService()
-    private val chatService = ChatService(inferenceService)
-    private val textProcessingService = TextProcessingService(inferenceService, chatService)
-    private val fileAccessService = FileAccessService()
-    private val authService = AuthenticationService()
-    private val notificationService = NotificationService()
-    
-    // Phase 2 Enhancement services
-    private val sdService = StableDiffusionService()
-    private val voiceInputService = VoiceInputService()
-    private val voiceOutputService = VoiceOutputService()
-    private val characterService = EnhancedCharacterService()
-    private val taskerService = TaskerPluginService(inferenceService)
-    private val calendarService = CalendarService()
-    private val taskManagerService = EnhancedTaskManagerService()
-    
-    // Phase 3 Integration services
-    private val documentService = DocumentProcessingService()
-    private val billingService = BillingService()
-    private val sharingService = SharingService(conversations = { chatService.getConversation(it) })
-    private val advancedWorkflowService = AdvancedTaskerWorkflowService(
-        notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") }
+    val inferenceService = LaylaInferenceService()
+
+    /** The chat feature's database (conversations and messages); null without an Android context. */
+    val chatDatabase: org.ninelym.layla.chat.ChatDatabase? = context?.let { org.ninelym.layla.chat.ChatDatabase.create(it) }
+
+    /** Chat conversations, persisted in [chatDatabase] when there is one and loaded at startup. */
+    val chatService: ChatService = ChatService(
+        inferenceService,
+        dao = chatDatabase?.chatDao(),
+        // The characters (with their current mood, and Toga's ethical check) from the character service
+        characterCatalog = { characterService.chatCharacters() },
+        // Saved memories relevant to the user's message (needs the Android context for its store),
+        // and what's on screen in other apps when the user enabled "Use screen context in chat"
+        promptContext = { userMessage ->
+            if (context == null) null else listOfNotNull(
+                memoryStore.memoryContextFor(userMessage).takeIf { it.isNotBlank() },
+                org.ninelym.togai.integration.screenContextForPrompt()
+            ).joinToString("\n\n").ifBlank { null }
+        }
     )
-    private val cloudSyncService = CloudSyncService()
-    
+
+    /**
+     * The memories feature's Room database. Opened on first use; it needs an Android [context]
+     * (accessing it without one fails with a clear error).
+     */
+    val memoryDatabase: org.ninelym.layla.memory.MemoryDatabase by lazy {
+        org.ninelym.layla.memory.MemoryDatabase.create(
+            context ?: throw IllegalStateException("The memory store needs an Android Context for its Room database")
+        )
+    }
+
+    /**
+     * Saved memories with semantic search; [org.ninelym.layla.memory.MemoryStore.memoryContextFor]
+     * gives the relevant memories for a chat prompt.
+     */
+    val memoryStore: org.ninelym.layla.memory.MemoryStore by lazy {
+        org.ninelym.layla.memory.MemoryStore(memoryDatabase.memoryDao(), org.ninelym.layla.memory.EndpointMemoryEmbedder())
+    }
+
+    /** "Remember this" / "Chat with text" logic behind the system-wide text actions. */
+    val textProcessingService = TextProcessingService(memories = { memoryStore })
+    val fileAccessService = FileAccessService(context = context)
+    /** Android Keystore-backed AES-GCM encryption for the account, sync, privacy and queue stores. */
+    val crypto: org.ninelym.togai.security.KeyStoreCrypto = org.ninelym.togai.security.KeyStoreCrypto.default()
+
+    /** Local accounts, Google (Firebase) sign-in and the biometric lock; stored encrypted in dataDir/auth. */
+    val authService = AuthenticationService(
+        storageDir = java.io.File(dataDir, "auth"),
+        crypto = crypto,
+        identity = context?.let { org.ninelym.layla.auth.FirebaseIdentity(it) }
+    )
+    val notificationService = NotificationService(context = context)
+
+    // Phase 2 Enhancement services
+
+    /** The image feature's database (generation history); null without an Android context. */
+    val imageDatabase: org.ninelym.layla.sd.ImageDatabase? = context?.let { org.ninelym.layla.sd.ImageDatabase.create(it) }
+
+    /** Image generation with the served diffusion model; images and history are kept. */
+    val sdService = StableDiffusionService(
+        outputDir = java.io.File(dataDir, "images"),
+        historyDao = imageDatabase?.historyDao()
+    )
+
+    /** Speech-to-text (served Whisper model, or the device's recognizer). */
+    val voiceInputService = VoiceInputService(context)
+
+    /** Text-to-speech (served TTS model, or the device's engine); voice profiles are stored. */
+    val voiceOutputService = VoiceOutputService(context, profileFile = java.io.File(dataDir, "voice_profiles.preferences_pb"))
+
+    /** State of the app's drawn avatar (expressions, lip sync), fed by [characterService]. */
+    val avatarAnimator = org.ninelym.layla.character.AvatarAnimator()
+
+    /** The character feature's database (traits, emotional states); null without an Android context. */
+    val characterDatabase: org.ninelym.layla.character.CharacterDatabase? =
+        context?.let { org.ninelym.layla.character.CharacterDatabase.create(it) }
+
+    /** Characters, their personality engines and avatars. */
+    val characterService = EnhancedCharacterService(
+        characterAssetsRoot = java.io.File(dataDir, "characters"),
+        animationSink = avatarAnimator,
+        stateDao = characterDatabase?.stateDao()
+    )
+    val taskerService = TaskerPluginService(inferenceService, outputDir = java.io.File(cacheDir, "tasker"), context = context)
+    /** Device calendar (CalendarContract); needs the calendar permissions at runtime. */
+    val calendarService = CalendarService(context)
+    /** In-process priority queue plus WorkManager-backed durable tasks. */
+    val taskManagerService = EnhancedTaskManagerService(context)
+
+
+    // Phase 3 Integration services
+
+    /** The document feature's database (library, annotations); null without an Android context. */
+    val documentDatabase: org.ninelym.layla.document.DocumentDatabase? =
+        context?.let { org.ninelym.layla.document.DocumentDatabase.create(it) }
+
+    /** Documents: PDF/text/DOCX reading, summaries and Q&A with the model. */
+    val documentService = DocumentProcessingService(
+        context = context,
+        dao = documentDatabase?.documentDao(),
+        storageDir = java.io.File(dataDir, "documents")
+    )
+
+    /** The sharing feature's database (share history, templates); null without an Android context. */
+    val sharingDatabase: org.ninelym.layla.sharing.SharingDatabase? =
+        context?.let { org.ninelym.layla.sharing.SharingDatabase.create(it) }
+    /** Google Play Billing for the products in res/values/billing.xml. */
+    val billingService = BillingService(
+        gateway = context?.let { org.ninelym.layla.billing.PlayBillingGateway(it) },
+        catalog = context?.let { org.ninelym.layla.billing.BillingCatalog.fromResources(it) }
+            ?: org.ninelym.layla.billing.BillingCatalog(emptyList(), emptyList()),
+        packageName = context?.packageName ?: "org.ninelym.togai"
+    )
+    val sharingService = SharingService(
+        conversations = { chatService.getConversation(it) },
+        context = context,
+        exportDir = java.io.File(cacheDir, "exports"),
+        dao = sharingDatabase?.sharingDao()
+    )
+    /** AI workflows, stored in [org.ninelym.layla.tasker.WorkflowDatabase] and scheduled with WorkManager. */
+    val advancedWorkflowService = AdvancedTaskerWorkflowService(
+        notifier = { message -> notificationService.showSimpleNotification("Layla workflow", message, "task_completion") },
+        store = context?.let { org.ninelym.layla.tasker.RoomWorkflowStore(org.ninelym.layla.tasker.WorkflowDatabase.get(it).workflowDao()) },
+        scheduler = context?.let { org.ninelym.layla.tasker.WorkflowScheduler(it) }
+    )
+    /**
+     * The app's cognitive engine (module :cognitive), persisted in dataDir/cognition and fed by chat
+     * and saved memories once started (see TogaiApplication).
+     */
+    val cognition = org.ninelym.layla.cognition.CognitionService(java.io.File(dataDir, "cognition/engine.json"))
+
+    /** Background tasks the user can schedule from the Tasks screen; their handlers are registered at creation. */
+    val appTasks = org.ninelym.layla.taskmgr.AppTaskKinds(
+        notify = { title, body -> notificationService.showSimpleNotification(title, body, "task_completion") },
+        saveEngine = { cognition.save() },
+        embedMemories = {
+            if (context == null) Result.failure(IllegalStateException("Memories need an Android Context"))
+            else memoryStore.embedPending()
+        }
+    ).also { it.register() }
+
+    /** Battery/power/memory measurements and the network settings applied to [httpClient]. */
+    val performanceService = PerformanceOptimizationService(context)
+
+    /** Shared HTTP client for the app's own services, configured by [performanceService]. */
+    val httpClient: okhttp3.OkHttpClient =
+        performanceService.configureHttpClient(okhttp3.OkHttpClient.Builder(), cacheDir).build()
+
+    /** End-to-end encrypted sync (Firestore under the Firebase uid, or a key/value server). */
+    val cloudSyncService = CloudSyncService(
+        http = httpClient,
+        crypto = crypto,
+        storageDir = java.io.File(dataDir, "sync"),
+        firestoreBackend = context?.let { ctx ->
+            {
+                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)
+                    ?.let { Result.failure<org.ninelym.layla.cloud.SyncBackend>(IllegalStateException(it)) }
+                    ?: Result.success(org.ninelym.layla.cloud.FirestoreSyncBackend())
+            }
+        }
+    )
+
+    /** Offline queue of records delivered through [cloudSyncService]; null without a context. */
+    val offlineSync: org.ninelym.togai.sync.OfflineFirstSync? =
+        context?.let { org.ninelym.togai.sync.OfflineFirstSync.getInstance(it) }
+
     // Phase 4 Polish & Scale services
-    private val uiFramework = ResponsiveUIFramework()
-    private val performanceService = PerformanceOptimizationService()
-    private val privacyService = PrivacyEnhancementService()
-    private val analyticsService = AnalyticsMonitoringService()
-    
-    // Activities
-    private val rememberActivity = RememberActivity()
-    private val chatActivity = ChatActivity()
+    /** The analytics feature's database; null without an Android context. */
+    val analyticsDatabase: org.ninelym.layla.analytics.AnalyticsDatabase? =
+        context?.let { org.ninelym.layla.analytics.AnalyticsDatabase.create(it) }
+    private val analyticsSettingsFile = java.io.File(dataDir, "analytics_settings.json")
+
+    /** Local-only usage analytics (Room); Firebase Analytics only after the user opts in. */
+    val analyticsService = AnalyticsMonitoringService(
+        dao = analyticsDatabase?.analyticsDao(),
+        settingsFile = analyticsSettingsFile,
+        cloudCollection = context?.let { ctx ->
+            { on: Boolean ->
+                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)?.let { if (on) throw IllegalStateException(it) }
+                    ?: com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).setAnalyticsCollectionEnabled(on)
+            }
+        },
+        cloudLogger = context?.let { ctx ->
+            { name: String, props: Map<String, String> ->
+                val bundle = android.os.Bundle().apply {
+                    props.entries.take(25).forEach { (k, v) -> putString(firebaseName(k), v.take(100)) }
+                }
+                com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).logEvent(firebaseName(name), bundle)
+            }
+        }
+    )
+
+    /** Privacy dashboard over the app's real configuration and data stores. */
+    val privacyService = PrivacyEnhancementService(
+        configProvider = { privacyConfig() },
+        auditFile = java.io.File(dataDir, "privacy/audit.enc"),
+        crypto = crypto
+    )
+
+    init {
+        val chatStore = org.ninelym.layla.privacy.ChatDataStore(chatService, context?.getDatabasePath(org.ninelym.layla.chat.ChatDatabase.NAME))
+        val accountStore = org.ninelym.layla.privacy.AccountDataStore(authService)
+        val analyticsStore = org.ninelym.layla.privacy.AnalyticsDataStore(
+            analyticsService, context?.getDatabasePath(org.ninelym.layla.analytics.AnalyticsDatabase.NAME), analyticsSettingsFile
+        )
+        val syncStore = org.ninelym.layla.privacy.SyncDataStore(
+            cloudSyncService,
+            queueFiles = { java.io.File(dataDir, "sync_queue").listFiles()?.toList().orEmpty() },
+            clearQueue = { offlineSync?.clear() ?: 0 }
+        )
+        val known = listOf(chatStore, accountStore, analyticsStore, syncStore)
+        known.forEach { privacyService.registerStore(it) }
+        val databasesDir = context?.getDatabasePath("x")?.parentFile
+        privacyService.registerStore(org.ninelym.layla.privacy.OtherAppFilesStore(
+            roots = listOfNotNull(dataDir, databasesDir),
+            claimed = {
+                known.flatMap { it.files() }.toSet() + listOfNotNull(
+                    java.io.File(dataDir, "privacy"), java.io.File(dataDir, "auth"), java.io.File(dataDir, "sync"),
+                    java.io.File(dataDir, "sync_queue")
+                ) + (databasesDir?.listFiles()?.filter { it.name.startsWith("androidx.work") }.orEmpty())
+            },
+            deleteDatabase = { file -> context?.deleteDatabase(file.name) ?: file.delete() }
+        ))
+    }
+
+    /** The app's privacy-relevant configuration right now (endpoints, external services, toggles). */
+    private fun privacyConfig(): org.ninelym.layla.privacy.PrivacyConfig {
+        val endpoints = buildMap {
+            org.ninelym.llm.LanguageModels.currentEndpoint().getOrNull()?.let { put("chat", it.config.baseUrl) }
+            org.ninelym.llm.LanguageModels.currentMediaEndpoint().getOrNull()?.let { put("speech and image", it.config.baseUrl) }
+            org.ninelym.llm.LanguageModels.currentVisionEndpoint().getOrNull()?.let { put("vision", it.config.baseUrl) }
+        }
+        val firebaseReady = context != null && org.ninelym.layla.auth.FirebaseConfiguration.problem(context) == null
+        val services = buildList {
+            if (authService.currentUser.value?.oauthProvider != null) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Authentication", "Google account sign-in"))
+            }
+            if (cloudSyncService.isEnabled) {
+                add(org.ninelym.layla.privacy.ThirdPartyService(
+                    cloudSyncService.serverUrl?.let { "Sync server $it" } ?: "Firebase Firestore",
+                    "Stores your synced data, end-to-end encrypted"
+                ))
+            }
+            if (analyticsService.cloudAnalyticsEnabled) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Analytics", "Usage events (you opted in)"))
+            }
+            if (firebaseReady) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Cloud Messaging", "Registers this device for push notifications"))
+            }
+            if (billingService.billingState.value == org.ninelym.layla.billing.BillingState.CONNECTED ||
+                billingService.billingState.value == org.ninelym.layla.billing.BillingState.PURCHASING) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Google Play Billing", "Purchases and subscriptions"))
+            }
+        }
+        return org.ninelym.layla.privacy.PrivacyConfig(
+            modelEndpoints = endpoints,
+            externalServices = services,
+            syncEnabled = cloudSyncService.isEnabled,
+            localAnalyticsEnabled = analyticsService.localAnalyticsEnabled
+        )
+    }
+
+    /** A Firebase Analytics event/parameter name: letters, digits and underscores, at most 40 characters. */
+    private fun firebaseName(name: String): String =
+        name.replace(Regex("[^A-Za-z0-9_]"), "_").let { if (it.firstOrNull()?.isLetter() == true) it else "e_$it" }.take(40)
+
     
     private var phase1Initialized = false
     private var phase2Initialized = false
@@ -184,7 +419,9 @@ class LaylaAssistant {
             
             // Initialize calendar service
             println("  → Initializing calendar service...")
-            calendarService.initialize().getOrThrow()
+            // The calendar needs a runtime permission the user may not have granted yet
+            calendarService.initialize()
+                .onFailure { println("    calendar unavailable: ${it.message}") }
             
             // Initialize task manager
             println("  → Initializing enhanced task manager...")
@@ -235,7 +472,8 @@ class LaylaAssistant {
             
             // Initialize Advanced Tasker Workflow service
             println("  → Initializing advanced Tasker workflow service...")
-            // Advanced workflow service doesn't need initialization, it's ready to use
+            advancedWorkflowService.initialize()
+                .onFailure { println("    stored workflows not loaded: ${it.message}") }
             
             // Initialize Cloud Sync service (optional)
             println("  → Initializing cloud sync service (optional)...")
@@ -269,10 +507,6 @@ class LaylaAssistant {
             }
             
             println("🚀 Initializing Layla AI Assistant - Phase 4 Polish & Scale...")
-            
-            // Initialize Responsive UI Framework
-            println("  → Initializing responsive UI framework...")
-            uiFramework.initialize(widthPx = 1080, heightPx = 1920, densityDpi = 420)
             
             // Initialize Performance Optimization service
             println("  → Initializing performance optimization service...")
@@ -342,20 +576,12 @@ class LaylaAssistant {
      * Remember text (text processing feature); returns the id of the stored memory
      */
     suspend fun rememberText(text: String, source: String? = null): Result<String> =
-        textProcessingService.rememberText(text, source).map { it.id }
-    
+        textProcessingService.rememberText(text, sourceLabel = source).map { it.entry.id }
+
     /**
-     * Chat with selected text
+     * Ask the model about selected [text]; returns the model's answer.
      */
-    suspend fun chatWithText(text: String): Result<String> {
-        val result = textProcessingService.chatWithText(text)
-        return if (result.isSuccess) {
-            val context = result.getOrThrow()
-            Result.success(context.conversationId)
-        } else {
-            Result.failure(result.exceptionOrNull() ?: Exception("Failed to start chat"))
-        }
-    }
+    suspend fun chatWithText(text: String): Result<String> = textProcessingService.askAboutText(text)
     
     /**
      * Sign in user
@@ -371,16 +597,6 @@ class LaylaAssistant {
     }
     
     /**
-     * Get access to core services (for advanced usage)
-     */
-    fun getInferenceService() = inferenceService
-    fun getChatService() = chatService
-    fun getTextProcessingService() = textProcessingService
-    fun getFileAccessService() = fileAccessService
-    fun getAuthService() = authService
-    fun getNotificationService() = notificationService
-    
-    /**
      * Shutdown Layla AI Assistant
      */
     fun shutdown() {
@@ -389,14 +605,25 @@ class LaylaAssistant {
         // Shutdown Phase 1 services
         inferenceService.shutdown()
         chatService.shutdown()
+        chatDatabase?.close()
         textProcessingService.shutdown()
         fileAccessService.shutdown()
         authService.shutdown()
         notificationService.shutdown()
+
+        // Shutdown Phase 2 services
+        voiceOutputService.shutdown()
+        characterService.shutdown()
         
         // Shutdown Phase 3 services
-        billingService.disconnect()
+        billingService.shutdown()
+        documentService.shutdown()
+        sharingService.shutdown()
         cloudSyncService.disconnect()
+        analyticsService.shutdown()
+        analyticsDatabase?.close()
+        cognition.stop()
+        cognition.stopMesh()
         
         phase1Initialized = false
         phase2Initialized = false
@@ -412,84 +639,8 @@ class LaylaAssistant {
      */
     fun getStableDiffusionService(): StableDiffusionService = sdService
     
-    /**
-     * Get Voice Input service
-     */
-    fun getVoiceInputService(): VoiceInputService = voiceInputService
-    
-    /**
-     * Get Voice Output service
-     */
-    fun getVoiceOutputService(): VoiceOutputService = voiceOutputService
-    
-    /**
-     * Get Enhanced Character service
-     */
-    fun getCharacterService(): EnhancedCharacterService = characterService
-    
-    /**
-     * Get Tasker Plugin service
-     */
-    fun getTaskerService(): TaskerPluginService = taskerService
-    
-    /**
-     * Get Calendar service
-     */
-    fun getCalendarService(): CalendarService = calendarService
-    
-    /**
-     * Get Task Manager service
-     */
-    fun getTaskManagerService(): EnhancedTaskManagerService = taskManagerService
-    
     // ===== Phase 3 Service Accessors =====
     
-    /**
-     * Get Document Processing service
-     */
-    fun getDocumentService(): DocumentProcessingService = documentService
-    
-    /**
-     * Get Billing service
-     */
-    fun getBillingService(): BillingService = billingService
-    
-    /**
-     * Get Sharing service
-     */
-    fun getSharingService(): SharingService = sharingService
-    
-    /**
-     * Get Advanced Tasker Workflow service
-     */
-    fun getAdvancedWorkflowService(): AdvancedTaskerWorkflowService = advancedWorkflowService
-    
-    /**
-     * Get Cloud Sync service
-     */
-    fun getCloudSyncService(): CloudSyncService = cloudSyncService
-    
-    // ===== Phase 4 Service Accessors =====
-    
-    /**
-     * Get Responsive UI Framework
-     */
-    fun getUIFramework(): ResponsiveUIFramework = uiFramework
-    
-    /**
-     * Get Performance Optimization service
-     */
-    fun getPerformanceService(): PerformanceOptimizationService = performanceService
-    
-    /**
-     * Get Privacy Enhancement service
-     */
-    fun getPrivacyService(): PrivacyEnhancementService = privacyService
-    
-    /**
-     * Get Analytics & Monitoring service
-     */
-    fun getAnalyticsService(): AnalyticsMonitoringService = analyticsService
 }
 
 /**
@@ -523,7 +674,6 @@ suspend fun main() {
     println("║  • Cloud sync (optional)                                      ║")
     println("║                                                                ║")
     println("║  Phase 4 Polish & Scale:                                      ║")
-    println("║  • Responsive UI (adaptive layouts, accessibility)            ║")
     println("║  • Performance optimization (memory, battery)                 ║")
     println("║  • Privacy enhancements (dashboard, audit)                    ║")
     println("║  • Analytics & monitoring (privacy-respecting)                ║")
@@ -543,7 +693,7 @@ suspend fun main() {
         println("─".repeat(60))
         println("  Signing in user...")
         // Local accounts: create one if it doesn't exist yet, then sign in
-        layla.getAuthService().signUp("john.doe@example.com", "password123", "John Doe")
+        layla.authService.signUp("john.doe@example.com", "password123", "John Doe")
         val signInResult = layla.signIn("john.doe@example.com", "password123")
         if (signInResult.isSuccess) {
             println("  ✅ ${signInResult.getOrThrow()}")
@@ -560,11 +710,11 @@ suspend fun main() {
         println("  Conversation: $conversationId")
         
         println("  Sending follow-up message...")
-        layla.getChatService().setActiveConversation(conversationId)
+        layla.chatService.setActiveConversation(conversationId)
         val followUp = layla.sendMessage("What are qubits?")
         
         // Show what the model actually said (or why it couldn't)
-        layla.getChatService().getConversation(conversationId)?.messages?.forEach { msg ->
+        layla.chatService.getConversation(conversationId)?.messages?.forEach { msg ->
             val text = if (msg.error != null) "❌ ${msg.error}" else msg.content
             println("  ${msg.role.name.lowercase()}: $text")
         }
@@ -591,7 +741,9 @@ suspend fun main() {
         val selectedText = "Machine learning is a subset of artificial intelligence."
         val chatTextResult = layla.chatWithText(selectedText)
         if (chatTextResult.isSuccess) {
-            println("  ✅ Chat started with conversation ID: ${chatTextResult.getOrThrow()}")
+            println("  ✅ Layla: ${chatTextResult.getOrThrow()}")
+        } else {
+            println("  ❌ Chat with text failed: ${chatTextResult.exceptionOrNull()?.message}")
         }
         println()
         
@@ -599,7 +751,7 @@ suspend fun main() {
         println("📋 Phase 5: Notification System Demo")
         println("─".repeat(60))
         
-        val notificationService = layla.getNotificationService()
+        val notificationService = layla.notificationService
         
         println("  Showing AI response notification...")
         val question = "What is quantum computing?"
@@ -613,7 +765,7 @@ suspend fun main() {
         // Phase 6: File Access Demo
         println("📋 Phase 6: File Access Demo")
         println("─".repeat(60))
-        val fileAccess = layla.getFileAccessService()
+        val fileAccess = layla.fileAccessService
         listOf(
             org.ninelym.layla.file.Permission.READ_MEDIA_IMAGES,
             org.ninelym.layla.file.Permission.POST_NOTIFICATIONS
@@ -644,8 +796,8 @@ suspend fun main() {
         println("📋 Phase 8: Voice Input/Output Demo")
         println("─".repeat(60))
         
-        val voiceInput = layla.getVoiceInputService()
-        val voiceOutput = layla.getVoiceOutputService()
+        val voiceInput = layla.voiceInputService
+        val voiceOutput = layla.voiceOutputService
         
         println("  Starting voice recording...")
         val recordSession = voiceInput.startRecording()
@@ -674,7 +826,7 @@ suspend fun main() {
         println("📋 Phase 9: Enhanced Character System Demo")
         println("─".repeat(60))
         
-        val characterService = layla.getCharacterService()
+        val characterService = layla.characterService
         
         println("  Setting active character...")
         characterService.setActiveCharacter("creative")
@@ -698,7 +850,7 @@ suspend fun main() {
         println("📋 Phase 10: Tasker Plugin Integration Demo")
         println("─".repeat(60))
         
-        val taskerService = layla.getTaskerService()
+        val taskerService = layla.taskerService
         
         println("  Executing AI inference action...")
         val actionResult = taskerService.executeAction(
@@ -723,7 +875,7 @@ suspend fun main() {
         println("📋 Phase 11: Calendar Integration Demo")
         println("─".repeat(60))
         
-        val calendarService = layla.getCalendarService()
+        val calendarService = layla.calendarService
         
         println("  Creating event from natural language...")
         val eventDesc = "Team meeting tomorrow at 2pm for 1 hour to discuss project roadmap"
@@ -734,15 +886,16 @@ suspend fun main() {
         }
         
         println("  Getting upcoming events...")
-        val upcomingEvents = calendarService.getUpcomingEvents(5)
-        println("  ✅ Found ${upcomingEvents.size} upcoming events")
+        calendarService.getUpcomingEvents(5)
+            .onSuccess { println("  ✅ Found ${it.size} upcoming events") }
+            .onFailure { println("  ❌ Calendar: ${it.message}") }
         println()
         
         // Phase 12: Task Manager Demo
         println("📋 Phase 12: Background Task Manager Demo")
         println("─".repeat(60))
         
-        val taskManager = layla.getTaskManagerService()
+        val taskManager = layla.taskManagerService
         
         println("  Scheduling background tasks...")
         val task1 = taskManager.scheduleTask(
@@ -776,7 +929,7 @@ suspend fun main() {
         println("📋 Phase 13: Document Processing Demo")
         println("─".repeat(60))
         
-        val docService = layla.getDocumentService()
+        val docService = layla.documentService
         
         println("  Loading a document...")
         val docResult = docService.loadDocument("/tmp/sample.txt")
@@ -804,7 +957,7 @@ suspend fun main() {
         println("📋 Phase 14: Billing & Monetization Demo")
         println("─".repeat(60))
         
-        val billing = layla.getBillingService()
+        val billing = layla.billingService
         
         println("  Loading available products...")
         val products = billing.products.value
@@ -822,7 +975,7 @@ suspend fun main() {
         println("📋 Phase 15: Advanced Sharing Demo")
         println("─".repeat(60))
         
-        val sharing = layla.getSharingService()
+        val sharing = layla.sharingService
         
         println("  Sharing conversation...")
         val shareResult = sharing.shareText(
@@ -849,7 +1002,7 @@ suspend fun main() {
         println("📋 Phase 16: Advanced Tasker Workflows Demo")
         println("─".repeat(60))
         
-        val advWorkflow = layla.getAdvancedWorkflowService()
+        val advWorkflow = layla.advancedWorkflowService
         
         println("  Creating AI-powered workflow...")
         val workflow = advWorkflow.createWorkflow(
@@ -882,7 +1035,7 @@ suspend fun main() {
         println("📋 Phase 17: Cloud Sync Demo (Optional)")
         println("─".repeat(60))
         
-        val cloudSync = layla.getCloudSyncService()
+        val cloudSync = layla.cloudSyncService
         
         println("  Cloud sync is disabled by default for privacy")
         val syncStats = cloudSync.getSyncStatistics()
@@ -891,37 +1044,11 @@ suspend fun main() {
         println("  Pending operations: ${syncStats.pendingOperations}")
         println()
         
-        // Phase 18: Responsive UI Demo
-        println("📋 Phase 18: Responsive UI & Accessibility Demo")
-        println("─".repeat(60))
-        
-        val uiFramework = layla.getUIFramework()
-        
-        println("  Screen configuration:")
-        val screenConfig = uiFramework.currentScreenConfig.value
-        println("    Screen size: ${screenConfig.screenSize}")
-        println("    Orientation: ${screenConfig.orientation}")
-        println("    Resolution: ${screenConfig.widthPx}x${screenConfig.heightPx}")
-        
-        val layoutParams = uiFramework.getLayoutParams()
-        println("  Layout parameters:")
-        println("    Columns: ${layoutParams.columnCount}")
-        println("    Content padding: ${layoutParams.contentPadding}dp")
-        println("    Font size: ${layoutParams.fontSize}sp")
-        
-        // Test accessibility features
-        val contrastRatio = uiFramework.getColorContrast(0xFF000000.toInt(), 0xFFFFFFFF.toInt())
-        println("  Accessibility:")
-        println("    Black/White contrast ratio: ${"%.2f".format(contrastRatio)}:1")
-        println("    Meets WCAG AA: ${uiFramework.meetsWCAGAA(0xFF000000.toInt(), 0xFFFFFFFF.toInt())}")
-        println("    Meets WCAG AAA: ${uiFramework.meetsWCAGAAA(0xFF000000.toInt(), 0xFFFFFFFF.toInt())}")
-        println()
-        
         // Phase 19: Performance Optimization Demo
         println("📋 Phase 19: Performance Optimization Demo")
         println("─".repeat(60))
         
-        val performanceService = layla.getPerformanceService()
+        val performanceService = layla.performanceService
         
         // Measure performance of an operation
         val perfResult = performanceService.measurePerformance("test_operation") {
@@ -954,7 +1081,7 @@ suspend fun main() {
         println("📋 Phase 20: Privacy Enhancement Demo")
         println("─".repeat(60))
         
-        val privacyService = layla.getPrivacyService()
+        val privacyService = layla.privacyService
         
         // Get privacy dashboard
         val dashboard = privacyService.getPrivacyDashboard()
@@ -985,7 +1112,7 @@ suspend fun main() {
         println("📋 Phase 21: Analytics & Monitoring Demo")
         println("─".repeat(60))
         
-        val analyticsService = layla.getAnalyticsService()
+        val analyticsService = layla.analyticsService
         
         // Track some events
         analyticsService.trackEvent("demo_completed")

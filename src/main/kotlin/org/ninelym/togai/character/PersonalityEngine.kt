@@ -11,11 +11,15 @@ import org.ninelym.llm.PersonaPrompt
 import org.ninelym.togai.util.ErrorHandler
 
 /**
- * Enhanced character personality engine for Togai
- * Provides dynamic personality traits, emotional states, and contextual responses
+ * The app's character personality engine: personality traits, an emotional state and the
+ * relationship with the user for one character, and the model-written replies they shape.
+ *
+ * [org.ninelym.layla.character.EnhancedCharacterService] keeps one engine per character, feeds it
+ * the sentiment of each user message ([observe], read by the model) and stores [snapshot]s.
  */
 class PersonalityEngine(
-    private val characterId: String,
+    /** Id of the character this engine animates. */
+    val characterId: String,
     private val basePersonality: Personality,
     private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
 ) {
@@ -40,7 +44,11 @@ class PersonalityEngine(
         val traits: Map<String, Float>, // Trait name to value (0.0 - 1.0)
         val speechPatterns: List<String>,
         val emotionalRange: EmotionalRange,
-        val quirks: List<String> = emptyList()
+        val quirks: List<String> = emptyList(),
+        /** Rules the character must always follow (e.g. ethical constraints), given to the model. */
+        val rules: List<String> = emptyList(),
+        /** The character's background, given to the model. */
+        val backstory: String? = null
     )
     
     /**
@@ -100,6 +108,54 @@ class PersonalityEngine(
     // Current relationship state
     private val _relationshipState = MutableStateFlow(RelationshipState())
     val relationshipState: StateFlow<RelationshipState> = _relationshipState.asStateFlow()
+
+    private val _traits = MutableStateFlow(basePersonality.traits)
+
+    /** Current personality traits (0-1), starting from the base personality's. */
+    val traits: StateFlow<Map<String, Float>> = _traits.asStateFlow()
+
+    /** The most recent sentiment reading from [observe], or null. */
+    @Volatile
+    var lastSentiment: org.ninelym.layla.character.SentimentReading? = null
+        private set
+
+    /** Everything about the character that changes over time, for storage. */
+    @Serializable
+    data class Snapshot(
+        /** Current traits. */
+        val traits: Map<String, Float>,
+        /** Current emotional state. */
+        val emotionalState: EmotionalState,
+        /** Current relationship with the user. */
+        val relationship: RelationshipState
+    )
+
+    /** The current traits, emotional state and relationship. */
+    fun snapshot(): Snapshot = Snapshot(_traits.value, _emotionalState.value, _relationshipState.value)
+
+    /** Restores a stored [snapshot]. */
+    fun restore(snapshot: Snapshot) {
+        _traits.value = snapshot.traits
+        _emotionalState.value = snapshot.emotionalState
+        _relationshipState.value = snapshot.relationship
+    }
+
+    /** Sets one trait (clamped to 0-1). */
+    fun updateTrait(trait: String, value: Float) {
+        _traits.value = _traits.value + (trait to value.coerceIn(0f, 1f))
+    }
+
+    /**
+     * Reads the sentiment of the user's [message] with [analyzer] (the model; whole-word cues only
+     * when the model is unavailable, see [lastSentiment]) and updates the emotional state and the
+     * relationship with it.
+     */
+    suspend fun observe(message: String, analyzer: org.ninelym.layla.character.SentimentAnalyzer): org.ninelym.layla.character.SentimentReading {
+        val reading = analyzer.sentiment(message)
+        lastSentiment = reading
+        processInteraction(message, reading.score)
+        return reading
+    }
     
     /**
      * Process user interaction and update emotional state
@@ -158,9 +214,14 @@ class PersonalityEngine(
     fun personaPrompt(): PersonaPrompt = PersonaPrompt(
         name = basePersonality.name,
         description = basePersonality.description,
-        traits = basePersonality.traits,
-        styleHints = (basePersonality.speechPatterns + basePersonality.quirks).distinct()
+        traits = _traits.value,
+        backstory = basePersonality.backstory,
+        styleHints = (basePersonality.speechPatterns + basePersonality.quirks).distinct(),
+        rules = basePersonality.rules
     )
+
+    /** The persona prompt with the current mood and relationship added, for chat replies. */
+    fun chatPersona(): PersonaPrompt = personaPrompt().let { it.copy(rules = it.rules + moodInstruction()) }
     
     /**
      * Current emotion and relationship expressed as guidance for the model
@@ -305,6 +366,7 @@ object Personalities {
             volatility = 0.9f,
             expressiveness = 1.0f
         ),
-        quirks = listOf("fixates on how cute things are", "playfully dark humour, never actual harm")
+        quirks = listOf("fixates on how cute things are", "playfully dark humour, never actual harm"),
+        rules = org.ninelym.layla.character.TogaEthics.rules
     )
 }

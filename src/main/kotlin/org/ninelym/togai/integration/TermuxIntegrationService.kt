@@ -1,42 +1,64 @@
 package org.ninelym.togai.integration
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import kotlinx.coroutines.*
+import android.os.Build
+import android.os.Bundle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.ninelym.togai.util.ErrorHandler
-import java.io.BufferedReader
-import java.io.File
-import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * Termux Integration Service for Togai+
  *
- * Provides Linux environment integration through Termux, enabling:
- * - Shell command execution
- * - Script running (Python, Node, Ruby, etc.)
- * - SSH client operations
- * - Git workflow support
- * - Cron-based task scheduling
- * - Local server hosting
+ * Runs commands in the Termux app through its `RunCommandService` (the documented
+ * `com.termux.RUN_COMMAND` intent). Commands run in a Termux background session; Termux reports
+ * stdout, stderr and the exit code back through a [PendingIntent] to [TermuxResultReceiver], so
+ * no files are shared between the apps.
+ *
+ * Requirements on the device, each reported with a clear error when missing:
+ * - Termux (F-Droid/GitHub build) installed;
+ * - the runtime permission [RUN_COMMAND_PERMISSION] granted to Togai (requested from the
+ *   "Device integrations" screen);
+ * - `allow-external-apps=true` in `~/.termux/termux.properties` (Termux refuses other apps' commands
+ *   otherwise; the error text explains how to set it).
  */
-class TermuxIntegrationService private constructor(
+class TermuxIntegrationService internal constructor(
     private val context: Context
 ) {
 
     companion object {
         private const val TAG = "TermuxIntegration"
 
-        // Termux package identifiers
-        private const val TERMUX_PACKAGE = "com.termux"
+        /** Termux's package name. */
+        const val TERMUX_PACKAGE = "com.termux"
         private const val TERMUX_API_PACKAGE = "com.termux.api"
-        private const val TERMUX_RUN_COMMAND_SERVICE = "com.termux/.app.RunCommandService"
+        private const val TERMUX_RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService"
         private const val TERMUX_RUN_COMMAND_ACTION = "com.termux.RUN_COMMAND"
+        private const val EXTRA_COMMAND_PATH = "com.termux.RUN_COMMAND_PATH"
+        private const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
+        private const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
+        private const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
+        private const val EXTRA_COMMAND_LABEL = "com.termux.RUN_COMMAND_COMMAND_LABEL"
+        private const val BASH = "/data/data/com.termux/files/usr/bin/bash"
+
+        /** Dangerous permission Termux requires from apps that send it commands. */
+        const val RUN_COMMAND_PERMISSION = "com.termux.permission.RUN_COMMAND"
+
+        /** How long [observeCommandOutput] waits for its command. */
+        val STREAM_TIMEOUT: Duration = 60.seconds
 
         // Result codes
         const val RESULT_SUCCESS = 0
@@ -44,10 +66,15 @@ class TermuxIntegrationService private constructor(
         const val RESULT_PERMISSION_DENIED = -2
         const val RESULT_TIMEOUT = -3
         const val RESULT_EXECUTION_ERROR = -4
+        /** Termux refused the command because `allow-external-apps` is not enabled. */
+        const val RESULT_EXTERNAL_APPS_DISABLED = -5
+
+        private val nextExecutionId = AtomicInteger(1)
 
         @Volatile
         private var instance: TermuxIntegrationService? = null
 
+        /** The app-wide instance (bound to the application context). */
         fun getInstance(context: Context): TermuxIntegrationService {
             return instance ?: synchronized(this) {
                 instance ?: TermuxIntegrationService(context.applicationContext).also {
@@ -64,14 +91,19 @@ class TermuxIntegrationService private constructor(
         val exitCode: Int,
         val stdout: String,
         val stderr: String,
-        val executionTimeMs: Long = 0
+        val executionTimeMs: Long = 0,
+        /** True when Termux truncated stdout or stderr (it keeps about 100 KB of each). */
+        val truncated: Boolean = false
     ) {
+        /** Whether the command ran and exited with status 0. */
         val isSuccess: Boolean get() = exitCode == 0
 
+        /** Human-readable summary of the result. */
         fun toSummary(): String = buildString {
             appendLine("Exit Code: $exitCode")
             if (stdout.isNotBlank()) appendLine("Output: $stdout")
             if (stderr.isNotBlank()) appendLine("Errors: $stderr")
+            if (truncated) appendLine("(output truncated by Termux)")
             appendLine("Time: ${executionTimeMs}ms")
         }
     }
@@ -94,13 +126,9 @@ class TermuxIntegrationService private constructor(
         val termuxVersion: String? = null,
         val hasRunCommandPermission: Boolean = false
     ) {
+        /** Whether commands can be sent (Termux:API is optional and not needed for that). */
         val isFullyAvailable: Boolean
-            get() = isTermuxInstalled && isTermuxApiInstalled && hasRunCommandPermission
-    }
-
-    // Shared directory for communication with Termux
-    private val sharedDir: File by lazy {
-        File(context.filesDir, "termux_shared").apply { mkdirs() }
+            get() = isTermuxInstalled && hasRunCommandPermission
     }
 
     /**
@@ -109,11 +137,10 @@ class TermuxIntegrationService private constructor(
     fun checkTermuxStatus(): TermuxStatus {
         val pm = context.packageManager
 
-        val termuxInstalled = try {
+        val termuxInfo = try {
             pm.getPackageInfo(TERMUX_PACKAGE, 0)
-            true
         } catch (e: PackageManager.NameNotFoundException) {
-            false
+            null
         }
 
         val termuxApiInstalled = try {
@@ -123,35 +150,28 @@ class TermuxIntegrationService private constructor(
             false
         }
 
-        val termuxVersion = if (termuxInstalled) {
-            try {
-                pm.getPackageInfo(TERMUX_PACKAGE, 0).versionName
-            } catch (e: Exception) {
-                null
-            }
-        } else null
-
-        // Check RUN_COMMAND permission (requires Termux >= 0.118)
-        val hasPermission = context.checkCallingOrSelfPermission(
-            "com.termux.permission.RUN_COMMAND"
-        ) == PackageManager.PERMISSION_GRANTED
-
         return TermuxStatus(
-            isTermuxInstalled = termuxInstalled,
+            isTermuxInstalled = termuxInfo != null,
             isTermuxApiInstalled = termuxApiInstalled,
-            termuxVersion = termuxVersion,
-            hasRunCommandPermission = hasPermission
+            termuxVersion = termuxInfo?.versionName,
+            hasRunCommandPermission = hasRunCommandPermission()
         )
     }
 
+    /** Whether the user granted [RUN_COMMAND_PERMISSION] to this app. */
+    fun hasRunCommandPermission(): Boolean =
+        context.checkSelfPermission(RUN_COMMAND_PERMISSION) == PackageManager.PERMISSION_GRANTED
+
     /**
-     * Execute a shell command in Termux
+     * Execute a shell command (`bash -c [command]`) in a Termux background session and wait up to
+     * [timeout] for Termux's result.
      *
      * @param command The command to execute
-     * @param workingDir Working directory (relative to Termux home)
-     * @param timeout Maximum execution time
-     * @param background Run in background without waiting for result
-     * @return CommandResult with stdout, stderr, and exit code
+     * @param workingDir Working directory (relative to Termux home, `~/` allowed)
+     * @param timeout Maximum time to wait for the result
+     * @param background Don't wait: return as soon as Termux accepted the command (exit code 0,
+     *   stdout "Command sent to Termux"); its output is discarded
+     * @return CommandResult with stdout, stderr, and exit code, or one of the RESULT_* codes
      */
     suspend fun executeCommand(
         command: String,
@@ -160,110 +180,68 @@ class TermuxIntegrationService private constructor(
         background: Boolean = false
     ): CommandResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
+        fun failure(code: Int, message: String) =
+            CommandResult(code, "", message, System.currentTimeMillis() - startTime)
 
-        // Check Termux availability
-        val status = checkTermuxStatus()
-        if (!status.isTermuxInstalled) {
-            return@withContext CommandResult(
-                exitCode = RESULT_TERMUX_NOT_INSTALLED,
-                stdout = "",
-                stderr = "Termux is not installed. Please install Termux from F-Droid.",
-                executionTimeMs = System.currentTimeMillis() - startTime
+        if (!checkTermuxStatus().isTermuxInstalled) {
+            return@withContext failure(RESULT_TERMUX_NOT_INSTALLED, "Termux is not installed. Install Termux from F-Droid or GitHub.")
+        }
+        if (!hasRunCommandPermission()) {
+            return@withContext failure(
+                RESULT_PERMISSION_DENIED,
+                "Togai may not run commands in Termux yet: grant \"Run commands in Termux environment\" in Device integrations."
             )
         }
+
+        val fullCommand = if (workingDir != null) "cd ${shellPath(workingDir)} && $command" else command
+        val executionId = nextExecutionId.getAndIncrement()
+        val pending = if (background) null else TermuxResultReceiver.register(executionId)
 
         try {
-            // Create unique ID for this execution
-            val executionId = "${System.currentTimeMillis()}_${(0..9999).random()}"
-            val stdoutFile = File(sharedDir, "stdout_$executionId.txt")
-            val stderrFile = File(sharedDir, "stderr_$executionId.txt")
-            val exitCodeFile = File(sharedDir, "exit_$executionId.txt")
+            val intent = Intent(TERMUX_RUN_COMMAND_ACTION).apply {
+                setClassName(TERMUX_PACKAGE, TERMUX_RUN_COMMAND_SERVICE)
+                putExtra(EXTRA_COMMAND_PATH, BASH)
+                putExtra(EXTRA_ARGUMENTS, arrayOf("-c", fullCommand))
+                putExtra(EXTRA_BACKGROUND, true)
+                putExtra(EXTRA_COMMAND_LABEL, "Togai")
+                if (pending != null) putExtra(EXTRA_PENDING_INTENT, resultIntent(executionId))
+            }
+            try {
+                context.startService(intent)
+            } catch (e: IllegalStateException) {
+                // Not allowed to start a service from the background: Termux promotes itself to foreground
+                context.startForegroundService(intent)
+            }
+            ErrorHandler.logDebug(TAG, "Sent command #$executionId to Termux")
 
-            // Build the wrapped command that captures output
-            val wrappedCommand = buildString {
-                if (workingDir != null) {
-                    append("cd ${shellPath(workingDir)} && ")
-                }
-                append("($command) > ${stdoutFile.absolutePath} 2> ${stderrFile.absolutePath}; ")
-                append("echo \\$? > ${exitCodeFile.absolutePath}")
+            if (pending == null) {
+                return@withContext CommandResult(0, "Command sent to Termux", "", System.currentTimeMillis() - startTime)
             }
 
-            // Send command to Termux
-            val intent = Intent().apply {
-                setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService")
-                action = TERMUX_RUN_COMMAND_ACTION
-                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-                putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", wrappedCommand))
-                putExtra("com.termux.RUN_COMMAND_BACKGROUND", background)
-            }
-
-            context.startService(intent)
-
-            ErrorHandler.logDebug(TAG, "Sent command to Termux: $command")
-
-            if (background) {
-                return@withContext CommandResult(
-                    exitCode = 0,
-                    stdout = "Command sent to background",
-                    stderr = "",
-                    executionTimeMs = System.currentTimeMillis() - startTime
+            val bundle = withTimeoutOrNull(timeout) { pending.await() }
+                ?: return@withContext failure(
+                    RESULT_TIMEOUT,
+                    "Termux did not report a result within ${timeout.inWholeSeconds} seconds"
                 )
-            }
-
-            // Wait for result with timeout
-            val timeoutMs = timeout.inWholeMilliseconds
-            val pollInterval = 100L
-            var elapsed = 0L
-
-            while (elapsed < timeoutMs) {
-                if (exitCodeFile.exists()) {
-                    // Command completed
-                    val exitCode = exitCodeFile.readText().trim().toIntOrNull() ?: -1
-                    val stdout = if (stdoutFile.exists()) stdoutFile.readText() else ""
-                    val stderr = if (stderrFile.exists()) stderrFile.readText() else ""
-
-                    // Cleanup temp files
-                    stdoutFile.delete()
-                    stderrFile.delete()
-                    exitCodeFile.delete()
-
-                    return@withContext CommandResult(
-                        exitCode = exitCode,
-                        stdout = stdout.trim(),
-                        stderr = stderr.trim(),
-                        executionTimeMs = System.currentTimeMillis() - startTime
-                    )
-                }
-
-                delay(pollInterval)
-                elapsed += pollInterval
-            }
-
-            // Timeout reached
-            CommandResult(
-                exitCode = RESULT_TIMEOUT,
-                stdout = "",
-                stderr = "Command timed out after ${timeout.inWholeSeconds} seconds",
-                executionTimeMs = System.currentTimeMillis() - startTime
-            )
-
+            TermuxResultParser.parse(bundle, System.currentTimeMillis() - startTime)
         } catch (e: SecurityException) {
             ErrorHandler.logError(TAG, "Permission denied for Termux command", e)
-            CommandResult(
-                exitCode = RESULT_PERMISSION_DENIED,
-                stdout = "",
-                stderr = "Permission denied: ${e.message}",
-                executionTimeMs = System.currentTimeMillis() - startTime
-            )
+            failure(RESULT_PERMISSION_DENIED, "Permission denied: ${e.message}")
         } catch (e: Exception) {
             ErrorHandler.logError(TAG, "Failed to execute Termux command", e)
-            CommandResult(
-                exitCode = RESULT_EXECUTION_ERROR,
-                stdout = "",
-                stderr = "Execution error: ${e.message}",
-                executionTimeMs = System.currentTimeMillis() - startTime
-            )
+            failure(RESULT_EXECUTION_ERROR, "Execution error: ${e.message}")
+        } finally {
+            TermuxResultReceiver.unregister(executionId)
         }
+    }
+
+    /** PendingIntent Termux sends its result bundle to; mutable because Termux fills in the extras. */
+    private fun resultIntent(executionId: Int): PendingIntent {
+        val intent = Intent(context, TermuxResultReceiver::class.java)
+            .setAction(TermuxResultReceiver.ACTION_RESULT)
+            .putExtra(TermuxResultReceiver.EXTRA_EXECUTION_ID, executionId)
+        val mutable = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        return PendingIntent.getBroadcast(context, executionId, intent, PendingIntent.FLAG_ONE_SHOT or mutable)
     }
 
     /**
@@ -383,7 +361,7 @@ class TermuxIntegrationService private constructor(
         directory: String = "."
     ): CommandResult {
         return executeCommand(
-            "cd $directory && python -m http.server $port",
+            "cd ${shellPath(directory)} && python -m http.server $port",
             background = true
         )
     }
@@ -399,13 +377,11 @@ class TermuxIntegrationService private constructor(
         schedule: String,
         command: String
     ): CommandResult {
-        // Escape special characters in command
-        val escapedCommand = command.replace("\"", "\\\"")
-        val cronEntry = "$schedule $escapedCommand"
+        val cronEntry = "$schedule $command"
 
-        // Add to crontab
+        // The entry reaches crontab verbatim (it is a crontab line, not a shell command here)
         val result = executeCommand(
-            "(crontab -l 2>/dev/null; echo \"$cronEntry\") | crontab -"
+            "(crontab -l 2>/dev/null; printf '%s\\n' ${shellQuote(cronEntry)}) | crontab -"
         )
 
         return if (result.isSuccess) {
@@ -427,7 +403,7 @@ class TermuxIntegrationService private constructor(
      */
     suspend fun removeCronJob(pattern: String): CommandResult {
         return executeCommand(
-            "crontab -l | grep -v '$pattern' | crontab -"
+            "crontab -l | grep -v -F -- ${shellQuote(pattern)} | crontab -"
         )
     }
 
@@ -455,40 +431,15 @@ class TermuxIntegrationService private constructor(
     }
 
     /**
-     * Observe command output in real-time (streaming)
+     * Run [command] (bounded by [STREAM_TIMEOUT]) and emit its stdout line by line once Termux
+     * reports the result. Termux's RUN_COMMAND interface returns output only when a command
+     * finishes, so this is not a live stream; a failing command makes the flow throw
+     * [IllegalStateException] with the error text.
      */
     fun observeCommandOutput(command: String): Flow<String> = flow {
-        val executionId = "${System.currentTimeMillis()}_${(0..9999).random()}"
-        val outputFile = File(sharedDir, "stream_$executionId.txt")
-
-        // Start command with output redirected to file
-        val wrappedCommand = "$command >> ${outputFile.absolutePath} 2>&1"
-
-        val intent = Intent().apply {
-            setClassName(TERMUX_PACKAGE, "com.termux.app.RunCommandService")
-            action = TERMUX_RUN_COMMAND_ACTION
-            putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", wrappedCommand))
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
-        }
-
-        context.startService(intent)
-
-        // Stream output as it arrives
-        var lastPosition = 0L
-        while (true) {
-            if (outputFile.exists() && outputFile.length() > lastPosition) {
-                val newContent = outputFile.inputStream().use { stream ->
-                    stream.skip(lastPosition)
-                    stream.bufferedReader().readText()
-                }
-                if (newContent.isNotEmpty()) {
-                    emit(newContent)
-                    lastPosition = outputFile.length()
-                }
-            }
-            delay(100)
-        }
+        val result = executeCommand(command, timeout = STREAM_TIMEOUT)
+        check(result.isSuccess) { result.stderr.ifBlank { "Command failed with exit code ${result.exitCode}" } }
+        result.stdout.lineSequence().forEach { emit(it) }
     }.flowOn(Dispatchers.IO)
 
     /**
@@ -505,7 +456,7 @@ class TermuxIntegrationService private constructor(
      * Check if a command/binary exists in Termux
      */
     suspend fun commandExists(command: String): Boolean {
-        val result = executeCommand("which $command")
+        val result = executeCommand("command -v ${shellQuote(command)}")
         return result.isSuccess && result.stdout.isNotBlank()
     }
 
@@ -513,7 +464,8 @@ class TermuxIntegrationService private constructor(
      * Get environment variable from Termux
      */
     suspend fun getEnv(variable: String): String? {
-        val result = executeCommand("echo \$$variable")
+        require(ENV_NAME.matches(variable)) { "Not an environment variable name: $variable" }
+        val result = executeCommand("printenv $variable")
         return if (result.isSuccess && result.stdout.isNotBlank()) {
             result.stdout.trim()
         } else null
@@ -523,8 +475,105 @@ class TermuxIntegrationService private constructor(
      * Set environment variable in Termux (persists to .bashrc)
      */
     suspend fun setEnv(variable: String, value: String): CommandResult {
-        return executeCommand(
-            "echo 'export $variable=\"$value\"' >> ~/.bashrc && export $variable=\"$value\""
+        require(ENV_NAME.matches(variable)) { "Not an environment variable name: $variable" }
+        val line = "export $variable=${shellQuote(value)}"
+        return executeCommand("printf '%s\\n' ${shellQuote(line)} >> ~/.bashrc")
+    }
+
+    private val ENV_NAME = Regex("[A-Za-z_][A-Za-z0-9_]*")
+}
+
+/**
+ * Converts the result bundle Termux attaches to its PendingIntent (key
+ * [TermuxResultParser.EXTRA_RESULT_BUNDLE]) into a [TermuxIntegrationService.CommandResult].
+ *
+ * Keys, as documented for Termux's RunCommandService: `stdout`, `stderr`, `exitCode`,
+ * `stdout_original_length`, `stderr_original_length`, `err` (−1 = success, otherwise a Termux
+ * error code) and `errmsg`.
+ */
+object TermuxResultParser {
+    /** Intent extra holding the result bundle. */
+    const val EXTRA_RESULT_BUNDLE = "result"
+    private const val ERR_SUCCESS = -1 // Activity.RESULT_OK
+
+    /** Steps the user takes when Termux refuses commands from other apps. */
+    const val ALLOW_EXTERNAL_APPS_HINT =
+        "Termux refuses commands from other apps. Open Termux and run: " +
+            "mkdir -p ~/.termux && echo 'allow-external-apps=true' >> ~/.termux/termux.properties && termux-reload-settings"
+
+    /** Parse [bundle]; [elapsedMs] becomes [TermuxIntegrationService.CommandResult.executionTimeMs]. */
+    fun parse(bundle: Bundle?, elapsedMs: Long = 0): TermuxIntegrationService.CommandResult {
+        if (bundle == null) {
+            return TermuxIntegrationService.CommandResult(
+                TermuxIntegrationService.RESULT_EXECUTION_ERROR, "", "Termux returned no result", elapsedMs
+            )
+        }
+        val stdout = bundle.getString("stdout").orEmpty()
+        val stderr = bundle.getString("stderr").orEmpty()
+        val err = bundle.getInt("err", ERR_SUCCESS)
+        val errmsg = bundle.getString("errmsg").orEmpty()
+        val truncated = originalLength(bundle, "stdout_original_length") > stdout.length ||
+            originalLength(bundle, "stderr_original_length") > stderr.length
+
+        if (err != ERR_SUCCESS) {
+            val externalAppsDisabled = errmsg.contains("allow-external-apps", ignoreCase = true)
+            return TermuxIntegrationService.CommandResult(
+                exitCode = if (externalAppsDisabled) TermuxIntegrationService.RESULT_EXTERNAL_APPS_DISABLED
+                    else TermuxIntegrationService.RESULT_EXECUTION_ERROR,
+                stdout = stdout.trim(),
+                stderr = buildString {
+                    append(if (externalAppsDisabled) ALLOW_EXTERNAL_APPS_HINT else "Termux error $err: ${errmsg.ifBlank { "no message" }}")
+                    if (stderr.isNotBlank()) append("\n").append(stderr.trim())
+                },
+                executionTimeMs = elapsedMs,
+                truncated = truncated
+            )
+        }
+        if (!bundle.containsKey("exitCode")) {
+            return TermuxIntegrationService.CommandResult(
+                TermuxIntegrationService.RESULT_EXECUTION_ERROR, stdout.trim(),
+                "Termux reported no exit code", elapsedMs, truncated
+            )
+        }
+        return TermuxIntegrationService.CommandResult(
+            exitCode = bundle.getInt("exitCode"),
+            stdout = stdout.trim(),
+            stderr = stderr.trim(),
+            executionTimeMs = elapsedMs,
+            truncated = truncated
         )
+    }
+
+    private fun originalLength(bundle: Bundle, key: String): Int =
+        bundle.getString(key)?.toIntOrNull() ?: bundle.getInt(key, -1)
+}
+
+/**
+ * Receives Termux's command results (sent through the PendingIntent passed with each
+ * RUN_COMMAND) and hands them to the waiting [TermuxIntegrationService.executeCommand] call.
+ * Declared in the manifest, not exported: only PendingIntents created by this app reach it.
+ */
+class TermuxResultReceiver : BroadcastReceiver() {
+
+    companion object {
+        /** Action of the result intents. */
+        const val ACTION_RESULT = "org.ninelym.togai.TERMUX_RESULT"
+        /** Extra identifying which command a result belongs to. */
+        const val EXTRA_EXECUTION_ID = "org.ninelym.togai.TERMUX_EXECUTION_ID"
+
+        private val waiting = ConcurrentHashMap<Int, CompletableDeferred<Bundle?>>()
+
+        internal fun register(executionId: Int): CompletableDeferred<Bundle?> =
+            CompletableDeferred<Bundle?>().also { waiting[executionId] = it }
+
+        internal fun unregister(executionId: Int) {
+            waiting.remove(executionId)
+        }
+    }
+
+    /** Completes the call waiting for this result; results nobody waits for are dropped. */
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getIntExtra(EXTRA_EXECUTION_ID, -1)
+        waiting.remove(id)?.complete(intent.getBundleExtra(TermuxResultParser.EXTRA_RESULT_BUNDLE))
     }
 }

@@ -150,12 +150,16 @@ class OpenAICompatibleModel(
         }
     }
 
-    /** Speech-to-text via `POST /audio/transcriptions` (Whisper-compatible servers). */
-    suspend fun transcribe(audio: File, model: String = "whisper-1"): Result<String> = withContext(Dispatchers.IO) {
+    /**
+     * Speech-to-text via `POST /audio/transcriptions` (Whisper-compatible servers). [language] is
+     * the spoken language as an ISO-639-1 code (e.g. `en`); null lets the server detect it.
+     */
+    suspend fun transcribe(audio: File, model: String = "whisper-1", language: String? = null): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val form = MultipartBody.Builder().setType(MultipartBody.FORM)
                 .addFormDataPart("model", model)
                 .addFormDataPart("file", audio.name, audio.asRequestBody("application/octet-stream".toMediaType()))
+                .apply { if (!language.isNullOrBlank()) addFormDataPart("language", language) }
                 .build()
             execute(authorized(Request.Builder().url("$base/audio/transcriptions")).post(form).build()).use { response ->
                 if (!response.isSuccessful) throw ModelResponseException("Transcription failed: HTTP ${response.code}")
@@ -165,16 +169,21 @@ class OpenAICompatibleModel(
         }
     }
 
-    /** Text-to-speech via `POST /audio/speech`; returns the encoded audio bytes (WAV by default). */
+    /**
+     * Text-to-speech via `POST /audio/speech`; returns the encoded audio bytes (WAV by default).
+     * [speed] is the OpenAI speech API's `speed` (0.25-4.0, 1.0 = normal); null leaves it out.
+     */
     suspend fun speech(
         text: String,
         voice: String = "alloy",
         model: String = "tts-1",
-        responseFormat: String = "wav"
+        responseFormat: String = "wav",
+        speed: Float? = null
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         runCatching {
             val body = buildJsonObject {
                 put("model", model); put("input", text); put("voice", voice); put("response_format", responseFormat)
+                if (speed != null) put("speed", speed.coerceIn(0.25f, 4f))
             }
             execute(authorized(Request.Builder().url("$base/audio/speech")).post(body.toString().toRequestBody(jsonType)).build()).use { response ->
                 if (!response.isSuccessful) throw ModelResponseException("Speech synthesis failed: HTTP ${response.code}")
@@ -183,19 +192,33 @@ class OpenAICompatibleModel(
         }
     }
 
-    /** Image generation via `POST /images/generations`; returns decoded image bytes. */
-    /** Generates an image. [seed], when the server supports it, makes the render reproducible. */
+    /**
+     * Image generation via `POST /images/generations`; returns decoded image bytes.
+     *
+     * Besides the OpenAI fields (`model`, `prompt`, `size`, `response_format`), the sampler settings
+     * that local Stable Diffusion servers accept as extension fields are sent when given:
+     * `negative_prompt` ([negativePrompt]), `steps` ([steps]), `cfg_scale` ([guidanceScale]; also
+     * sent as `guidance_scale`, the diffusers name) and `seed` ([seed], makes the render
+     * reproducible). These are the names used by stable-diffusion.cpp's server, LocalAI and
+     * AUTOMATIC1111-style APIs; a server that doesn't know a field ignores it.
+     */
     suspend fun generateImage(
         prompt: String,
         size: String = "512x512",
         model: String = config.model,
-        seed: Long? = null
+        seed: Long? = null,
+        negativePrompt: String? = null,
+        steps: Int? = null,
+        guidanceScale: Float? = null
     ): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val body = buildJsonObject {
                     put("model", model); put("prompt", prompt); put("size", size); put("response_format", "b64_json")
                     if (seed != null) put("seed", seed)
+                    if (!negativePrompt.isNullOrBlank()) put("negative_prompt", negativePrompt)
+                    if (steps != null) put("steps", steps)
+                    if (guidanceScale != null) { put("cfg_scale", guidanceScale); put("guidance_scale", guidanceScale) }
                 }
                 execute(authorized(Request.Builder().url("$base/images/generations")).post(body.toString().toRequestBody(jsonType)).build()).use { response ->
                     if (!response.isSuccessful) throw ModelResponseException("Image generation failed: HTTP ${response.code}")
@@ -294,12 +317,30 @@ object LanguageModels {
     @Volatile
     private var configured: LanguageModel? = null
 
+    /** The HTTP endpoint last configured, kept for embeddings/audio/images when chat runs on-device. */
+    @Volatile
+    private var endpoint: OpenAICompatibleModel? = null
+
+    /**
+     * Makes [model] the chat model. An on-device model (e.g. [LlamaCppModel]) leaves the HTTP
+     * endpoint configured before in place for the operations only it serves.
+     */
     fun configure(model: LanguageModel) {
         configured = model
+        if (model is OpenAICompatibleModel) endpoint = model
     }
 
+    /** Makes the OpenAI-compatible endpoint [config] the chat model (and the HTTP endpoint). */
     fun configure(config: ModelEndpointConfig) {
-        configured = OpenAICompatibleModel(config)
+        configure(OpenAICompatibleModel(config))
+    }
+
+    /**
+     * Sets the HTTP endpoint for embeddings, audio and images without changing the chat model
+     * (used when chat runs on an on-device model).
+     */
+    fun configureEndpoint(config: ModelEndpointConfig) {
+        endpoint = OpenAICompatibleModel(config)
     }
 
     fun current(): Result<LanguageModel> {
@@ -311,6 +352,7 @@ object LanguageModels {
     /** The configured OpenAI-compatible model, for endpoints beyond chat (embeddings, audio, images). */
     fun currentEndpoint(): Result<OpenAICompatibleModel> = current().mapCatching {
         it as? OpenAICompatibleModel
+            ?: endpoint
             ?: throw IllegalStateException("The configured model (${it.modelId}) has no OpenAI-compatible endpoint for this operation")
     }
 
@@ -328,6 +370,16 @@ object LanguageModels {
     /** Server and model for image understanding when it differs from the chat model. */
     fun configureVision(config: ModelEndpointConfig) {
         vision = OpenAICompatibleModel(config)
+    }
+
+    /**
+     * Applies the optional media and vision endpoints: a non-null config is configured as in
+     * [configureMedia] / [configureVision]; null removes it, so that role falls back to the
+     * environment or the main endpoint.
+     */
+    fun configureOptional(media: ModelEndpointConfig?, vision: ModelEndpointConfig?) {
+        this.media = media?.let { OpenAICompatibleModel(it) }
+        this.vision = vision?.let { OpenAICompatibleModel(it) }
     }
 
     /**

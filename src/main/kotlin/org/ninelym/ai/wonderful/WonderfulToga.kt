@@ -23,7 +23,7 @@ class WonderfulToga(
     
     // Core systems
     private val emotionalIntelligence = QuantumEmotionalIntelligence()
-    private val emotionalDetector = EmotionalContextDetector()
+    private val emotionalDetector = EmotionalContextDetector(org.ninelym.layla.character.SentimentAnalyzer(voice.modelProvider))
     private val memorySystem = AdaptiveMemorySystem()
     private val growthSystem = GrowthTrackingSystem()
     

@@ -1,256 +1,119 @@
 package org.ninelym.togai
 
+import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.flow.collectLatest
+import androidx.fragment.app.FragmentActivity
 import kotlinx.coroutines.launch
-import org.ninelym.evolution.LanguageResult
-import org.ninelym.evolution.Modality
-import org.ninelym.evolution.MultimodalRequest
-import org.ninelym.evolution.MultimodalResponse
-import org.ninelym.optimization.MemoryState
+import org.ninelym.togai.ui.AppDestinations
+import org.ninelym.togai.ui.ScreenContext
 
 /**
- * Main Activity for Togai Application
- * 
- * Displays system status, memory usage, and AI capabilities
+ * The app's single activity: hosts the navigation shell ([TogaiApp]) whose screens are listed in
+ * [AppDestinations]. It is a [FragmentActivity] (a ComponentActivity subclass) so screens can show
+ * `BiometricPrompt`.
  */
-class MainActivity : ComponentActivity() {
-    
-    private lateinit var app: TogaiApplication
-    
+class MainActivity : FragmentActivity() {
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        app = TogaiApplication.getInstance(application)
-        
         setContent {
             TogaiTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
-                ) {
-                    MainScreen(app)
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    org.ninelym.togai.ui.RequestNotificationsOnFirstLaunch()
+                    TogaiApp()
                 }
             }
         }
     }
 }
 
+/** Material 3 theme following the system's dark mode, with dynamic colour on Android 12+. */
 @Composable
 fun TogaiTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = MaterialTheme.colorScheme.primary,
-            secondary = MaterialTheme.colorScheme.secondary,
-            background = MaterialTheme.colorScheme.background
-        ),
-        content = content
-    )
+    val dark = isSystemInDarkTheme()
+    val context = LocalContext.current
+    val colors = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        dark -> darkColorScheme()
+        else -> lightColorScheme()
+    }
+    MaterialTheme(colorScheme = colors, content = content)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Navigation shell: a drawer listing every [AppDestinations] entry and the selected screen. Back
+ * from any screen other than the start screen returns to the start screen.
+ */
 @Composable
-fun MainScreen(app: TogaiApplication) {
-    var memoryState by remember { mutableStateOf(MemoryState.OPTIMAL) }
-    var memoryStats by remember { mutableStateOf("Loading...") }
-    var libraryStats by remember { mutableStateOf("Loading...") }
-    var aiCapabilities by remember { mutableStateOf("Initializing...") }
-    var isProcessing by remember { mutableStateOf(false) }
-    var testReply by remember { mutableStateOf<String?>(null) }
-    
-    // Collect memory state
-    LaunchedEffect(Unit) {
-        app.memoryOptimizer.memoryState.collectLatest { state ->
-            memoryState = state
-        }
+fun TogaiApp() {
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var route by rememberSaveable { mutableStateOf(AppDestinations.start.route) }
+    val destination = AppDestinations.find(route)
+    val screenContext = remember {
+        ScreenContext(
+            openDrawer = { scope.launch { drawerState.open() } },
+            navigate = { route = it }
+        )
     }
-    
-    // Collect memory statistics
-    LaunchedEffect(Unit) {
-        app.memoryOptimizer.memoryStats.collectLatest { stats ->
-            memoryStats = buildString {
-                appendLine("Available: ${stats.availableMemoryMB} MB")
-                appendLine("Used: ${stats.usedMemoryMB} MB")
-                appendLine("Total: ${stats.totalMemoryMB} MB")
-                appendLine("Native Heap: ${stats.nativeHeapMB} MB")
-                appendLine("Dalvik Heap: ${stats.dalvikHeapMB} MB")
-                appendLine("Usage: ${stats.usagePercentage.toInt()}%")
-            }
-        }
-    }
-    
-    // Get library statistics
-    LaunchedEffect(Unit) {
-        val stats = org.ninelym.native.NativeLibraryLoader.getStatistics()
-        libraryStats = buildString {
-            appendLine("Total Loaded: ${stats.totalLoaded}")
-            appendLine("Core: ${stats.coreLoaded}")
-            appendLine("AI/ML: ${stats.aiLoaded}")
-            appendLine("Speech: ${stats.speechLoaded}")
-            appendLine("React Native: ${stats.reactNativeLoaded}")
-        }
-    }
-    
-    // Get AI capabilities
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(2000) // Wait for initialization
-        try {
-            val capabilities = app.multimodalOrchestrator.getCapabilities()
-            aiCapabilities = buildString {
-                appendLine("Language: ${if (capabilities.languageProcessing) "✓" else "✗"}")
-                appendLine("Image Gen: ${if (capabilities.imageGeneration) "✓" else "✗"}")
-                appendLine("Speech: ${if (capabilities.speechProcessing) "✓" else "✗"}")
-                appendLine("Quantum: ${if (capabilities.quantumProcessing) "✓" else "✗"}")
-                appendLine("Multimodal: ${if (capabilities.multimodalFusion) "✓" else "✗"}")
-            }
-        } catch (e: Exception) {
-            aiCapabilities = "Error: ${e.message}"
-        }
-    }
-    
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Togai - 9mly AI Assistant") },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            )
-        }
-    ) { paddingValues ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            // Memory Status Card
-            StatusCard(
-                title = "Memory Status",
-                status = memoryState.name,
-                statusColor = when (memoryState) {
-                    MemoryState.OPTIMAL -> MaterialTheme.colorScheme.primary
-                    MemoryState.MODERATE -> MaterialTheme.colorScheme.secondary
-                    MemoryState.WARNING -> MaterialTheme.colorScheme.tertiary
-                    MemoryState.CRITICAL -> MaterialTheme.colorScheme.error
-                },
-                content = memoryStats
-            )
-            
-            // Native Libraries Card
-            StatusCard(
-                title = "Native Libraries",
-                status = "Loaded",
-                statusColor = MaterialTheme.colorScheme.primary,
-                content = libraryStats
-            )
-            
-            // AI Capabilities Card
-            StatusCard(
-                title = "AI Capabilities",
-                status = "Active",
-                statusColor = MaterialTheme.colorScheme.primary,
-                content = aiCapabilities
-            )
-            
-            // Test Button
-            Button(
-                onClick = {
-                    isProcessing = true
-                    // Launch test inference
-                    kotlinx.coroutines.GlobalScope.launch {
-                        try {
-                            val request = MultimodalRequest(
-                                textInput = "Hello, Togai!",
-                                quantumProcessing = true
-                            )
-                            val response = app.multimodalOrchestrator.processMultimodal(request)
-                            android.util.Log.i("MainActivity", "Test result: ${response.success}")
-                            testReply = testButtonReply(response)
-                        } catch (e: Exception) {
-                            android.util.Log.e("MainActivity", "Test failed", e)
-                            testReply = "Error: ${e.message}"
-                        } finally {
-                            isProcessing = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !isProcessing
-            ) {
-                Text(if (isProcessing) "Processing..." else "Test AI System")
-            }
 
-            testReply?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        }
-    }
-}
+    BackHandler(enabled = destination != AppDestinations.start) { route = AppDestinations.start.route }
 
-@Composable
-fun StatusCard(
-    title: String,
-    status: String,
-    statusColor: androidx.compose.ui.graphics.Color,
-    content: String
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    "Togai",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp)
                 )
-                Surface(
-                    color = statusColor.copy(alpha = 0.2f),
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = status,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = statusColor
+                AppDestinations.all.forEach { item ->
+                    NavigationDrawerItem(
+                        label = { Text(item.label) },
+                        icon = { Icon(item.icon, contentDescription = null) },
+                        selected = item == destination,
+                        onClick = {
+                            route = item.route
+                            scope.launch { drawerState.close() }
+                        },
+                        modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                     )
                 }
             }
-            
-            Divider()
-            
-            Text(
-                text = content,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.fillMaxWidth()
-            )
+            BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
         }
+    ) {
+        destination.content(screenContext)
     }
 }
-
-/**
- * What the test button shows: the model's language reply exactly as the model wrote it, or the
- * real error when no reply was produced. Nothing else is ever shown in the reply's place.
- */
-internal fun testButtonReply(response: MultimodalResponse): String =
-    (response.results[Modality.LANGUAGE] as? LanguageResult)?.response
-        ?: "Error: ${response.error ?: "no language reply was produced"}"

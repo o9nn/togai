@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**Togai (9mly)** is a sophisticated Android AI assistant application featuring advanced artificial intelligence, character animation, task automation, and comprehensive document processing capabilities. Built on a foundation of 188,678+ source files with 459 native library integrations.
+**Togai (9mly)** is an Android AI assistant (Compose UI in `:app`) built around a reusable cognitive engine (`:cognitive`, package `org.ninecog.cognitive`). Replies come from a language model: an on-device GGUF model run with llama.cpp, or a configured OpenAI-compatible endpoint. See the README's feature list for what each feature does and what it needs.
 
 ## Quick Start Commands
 
@@ -98,7 +98,9 @@ The project includes multiple AI character personalities:
 | Layla | Helpful assistant | Knowledgeable, friendly, empathetic |
 | Aria | Creative companion | Imaginative, artistic, playful |
 | Marcus | Analyst advisor | Logical, analytical, problem-solving |
-| Himiko Toga | Chaotic persona | Cheerful, obsessive, unpredictable |
+| Ruby | Character in the chat picker | Traits stored by its personality engine |
+| Max | Character in the chat picker | Traits stored by its personality engine |
+| Himiko Toga | Chaotic persona | Cheerful, obsessive, unpredictable; replies checked against her ethical constraints |
 
 ### Toga Personality System (Python)
 
