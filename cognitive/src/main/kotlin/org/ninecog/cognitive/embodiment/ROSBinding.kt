@@ -13,8 +13,9 @@ import kotlin.math.sqrt
  *
  * Provides integration layer between cognitive mesh and ROS-based robotic systems.
  * Topic publishes, poses and sensor readings are submitted to the mesh as sensor data; actions are
- * published over rosbridge when [rosbridgeUrl] is set. [status] reports the connected agents, the
- * last activity and the last error recorded by these operations.
+ * published over rosbridge when [rosbridgeUrl] is set, and [subscribeToTopic] subscribes to a
+ * rosbridge topic so that the robot's messages feed the same sensor and pose processing. [status]
+ * reports the connected agents, the last activity and the last error recorded by these operations.
  */
 class ROSBinding(
     private val meshAPI: CognitiveMeshAPI,
@@ -27,6 +28,8 @@ class ROSBinding(
     private val activeTopics = java.util.concurrent.ConcurrentHashMap<String, ROSTopicStream>()
     private val lastPoses = java.util.concurrent.ConcurrentHashMap<String, ROSPose>()
     private val activity = BindingActivityTracker("ROS")
+    private val subscriptions = java.util.concurrent.CopyOnWriteArrayList<ROSSubscription>()
+    private val subscriptionSequence = java.util.concurrent.atomic.AtomicLong(0)
 
     /**
      * Connect ROS node to cognitive mesh
@@ -284,6 +287,160 @@ class ROSBinding(
         )
     }
 
+    /**
+     * Subscribes [agentId] to [topicName] over rosbridge: opens a WebSocket to [rosbridgeUrl] and
+     * sends a rosbridge v2 `subscribe` (with [throttleRateMs] as `throttle_rate`). Every `publish`
+     * the server then sends for the topic is fed into this binding by message type:
+     * - `sensor_msgs/LaserScan`, `Image`, `PointCloud`, `Imu`, `NavSatFix` and `Range` (ROS 1 or
+     *   ROS 2 `pkg/msg/Type` names) go to [processSensorData] as the matching [ROSSensorType];
+     * - `nav_msgs/Odometry`, `geometry_msgs/PoseStamped` and `geometry_msgs/Pose` go to
+     *   [updateRobotPose];
+     * - any other type is submitted to the mesh as sensor data `ros-topic-in-<topic>`.
+     *
+     * [onMessage] is called with the outcome of each message. The returned subscription reports
+     * whether the subscribe frame was sent, counts messages and is closed with
+     * [ROSSubscription.close] (or [closeSubscriptions]).
+     */
+    fun subscribeToTopic(
+        agentId: String,
+        topicName: String,
+        messageType: String,
+        throttleRateMs: Int = 0,
+        onMessage: ((ROSIncomingMessage) -> Unit)? = null
+    ): ROSSubscription {
+        val id = "togai-sub-${subscriptionSequence.incrementAndGet()}"
+        val subscription = ROSSubscription(id, agentId, topicName, messageType)
+        val url = rosbridgeUrl
+        val failure = when {
+            rosAgents[agentId] == null -> "ROS agent $agentId not found"
+            url == null -> "no rosbridge connection configured"
+            else -> null
+        }
+        if (failure != null) {
+            subscription.fail(failure)
+            activity.record(false, "subscribe to $topicName failed: $failure")
+            return subscription
+        }
+        val opened = java.util.concurrent.CountDownLatch(1)
+        val socket = http.newWebSocket(okhttp3.Request.Builder().url(url!!).build(), object : okhttp3.WebSocketListener() {
+            override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) { opened.countDown() }
+            override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                handleRosbridgeFrame(subscription, text, onMessage)
+            }
+            override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) {
+                subscription.fail("rosbridge connection failed: ${t.message}")
+                activity.record(false, "subscription to $topicName failed: ${t.message}")
+                opened.countDown()
+            }
+            override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) { subscription.markClosed() }
+        })
+        subscription.socket = socket
+        if (!opened.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+            socket.cancel()
+            subscription.fail("rosbridge at $url did not answer")
+        } else if (subscription.lastError == null) {
+            val frame = kotlinx.serialization.json.JsonObject(mapOf(
+                "op" to kotlinx.serialization.json.JsonPrimitive("subscribe"),
+                "id" to kotlinx.serialization.json.JsonPrimitive(id),
+                "topic" to kotlinx.serialization.json.JsonPrimitive(topicName),
+                "type" to kotlinx.serialization.json.JsonPrimitive(messageType),
+                "throttle_rate" to kotlinx.serialization.json.JsonPrimitive(throttleRateMs)
+            ))
+            if (socket.send(frame.toString())) subscription.markSubscribed()
+            else subscription.fail("rosbridge connection closed before subscribing")
+        }
+        activity.record(subscription.subscribed, "subscribe to $topicName failed: ${subscription.lastError}")
+        if (subscription.subscribed) subscriptions += subscription
+        return subscription
+    }
+
+    /** Closes every open subscription made by [subscribeToTopic] (sending rosbridge `unsubscribe`). */
+    fun closeSubscriptions() {
+        subscriptions.forEach { it.close() }
+        subscriptions.clear()
+    }
+
+    private fun handleRosbridgeFrame(
+        subscription: ROSSubscription,
+        text: String,
+        onMessage: ((ROSIncomingMessage) -> Unit)?
+    ) {
+        val frame = try {
+            org.ninecog.cognitive.api.JsonPlain.json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+        } catch (e: kotlinx.serialization.SerializationException) {
+            null
+        } ?: return
+        val op = (frame["op"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        val topic = (frame["topic"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+        if (op != "publish" || topic != subscription.topicName) return
+        val msg = (frame["msg"] as? kotlinx.serialization.json.JsonObject)?.let { org.ninecog.cognitive.api.JsonPlain.toMap(it) }
+            ?: emptyMap()
+        subscription.messagesReceived.incrementAndGet()
+        val result = processIncomingMessage(subscription.agentId, topic, subscription.messageType, msg)
+        if (result.processed) subscription.messagesProcessed.incrementAndGet()
+        rosAgents[subscription.agentId]?.let { if (result.processed) it.lastHeartbeat = System.currentTimeMillis() }
+        onMessage?.invoke(result)
+    }
+
+    /** Feeds one incoming topic message into the binding, as described on [subscribeToTopic]. */
+    private fun processIncomingMessage(agentId: String, topic: String, messageType: String, msg: Map<String, Any>): ROSIncomingMessage {
+        val typeName = messageType.substringAfterLast('/')
+        sensorTypeFor(typeName)?.let { sensorType ->
+            val response = processSensorData(agentId, sensorType, msg)
+            return ROSIncomingMessage(topic, messageType, "sensor:${sensorType.name}", response.processed, response)
+        }
+        if (typeName in POSE_TYPES) {
+            val pose = poseFrom(typeName, msg)
+                ?: return ROSIncomingMessage(topic, messageType, "pose", false, null)
+            @Suppress("UNCHECKED_CAST")
+            val header = msg["header"] as? Map<String, Any>
+            val processed = updateRobotPose(
+                agentId, pose,
+                frameId = header?.get("frame_id") as? String ?: "base_link",
+                childFrameId = msg["child_frame_id"] as? String ?: "odom"
+            )
+            return ROSIncomingMessage(topic, messageType, "pose", processed, null)
+        }
+        val request = org.ninecog.cognitive.api.SensorDataRequest(
+            sensorType = "ros-topic-in-$topic",
+            data = ROSMessage(topic, messageType, msg),
+            modality = calculateModalityForTopic(topic, messageType),
+            processingDepth = calculateMessageComplexity(msg),
+            contextRelevance = calculateTopicContext(topic),
+            importance = 0.5f
+        )
+        val response = meshAPI.submitSensorData(agentId, request)
+        activity.record(response.success, "message from $topic rejected: ${response.message}")
+        return ROSIncomingMessage(topic, messageType, "topic", response.success, null)
+    }
+
+    private fun sensorTypeFor(typeName: String): ROSSensorType? = when (typeName) {
+        "LaserScan" -> ROSSensorType.LASER_SCAN
+        "Image" -> ROSSensorType.CAMERA_IMAGE
+        "PointCloud" -> ROSSensorType.POINT_CLOUD
+        "Imu" -> ROSSensorType.IMU
+        "NavSatFix" -> ROSSensorType.GPS
+        "Range" -> ROSSensorType.SONAR
+        else -> null
+    }
+
+    /** The pose in an Odometry (`pose.pose`), PoseStamped (`pose`) or Pose message, or null when incomplete. */
+    private fun poseFrom(typeName: String, msg: Map<String, Any>): ROSPose? {
+        val poseMap: Any? = when (typeName) {
+            "Odometry" -> (msg["pose"] as? Map<*, *>)?.get("pose")
+            "PoseStamped" -> msg["pose"]
+            else -> msg
+        }
+        val pose = poseMap as? Map<*, *> ?: return null
+        val position = Payload.vector(pose["position"]) ?: return null
+        val orientation = pose["orientation"] as? Map<*, *>
+        fun q(key: String, default: Double) = Payload.number(orientation?.get(key)) ?: default
+        return ROSPose(
+            ROSPoint(position[0].toFloat(), position[1].toFloat(), position[2].toFloat()),
+            ROSQuaternion(q("x", 0.0).toFloat(), q("y", 0.0).toFloat(), q("z", 0.0).toFloat(), q("w", 1.0).toFloat())
+        )
+    }
+
     private fun calculateModalityForTopic(topicName: String, messageType: String): Float {
         return when {
             topicName.contains("camera") || messageType.contains("Image") -> 0.9f
@@ -502,6 +659,7 @@ class ROSBinding(
         const val GPS_SIGMA_LIMIT_M = 5.0
         const val FULL_HD_PIXELS = 1920.0 * 1080.0
         const val MIN_NAV_PIXELS = 320.0 * 240.0
+        val POSE_TYPES = setOf("Odometry", "PoseStamped", "Pose")
     }
 }
 
@@ -632,6 +790,71 @@ data class ROSActionRecommendation(
     val parameters: Map<String, String>,
     val priority: Float,
     val description: String
+)
+
+/**
+ * A rosbridge topic subscription made by [ROSBinding.subscribeToTopic]. [subscribed] is true once
+ * the `subscribe` frame was sent; [lastError] says why it was not, or why the connection later
+ * failed. [messagesReceived] counts `publish` messages received for the topic and
+ * [messagesProcessed] those the mesh accepted.
+ */
+class ROSSubscription internal constructor(
+    /** rosbridge subscription id sent in the `subscribe` frame. */
+    val id: String,
+    /** Agent the incoming messages are submitted for. */
+    val agentId: String,
+    /** Subscribed topic. */
+    val topicName: String,
+    /** ROS message type of the topic. */
+    val messageType: String
+) {
+    internal var socket: okhttp3.WebSocket? = null
+
+    /** True once the subscribe frame was sent; false again after [close] or a connection failure. */
+    @Volatile
+    var subscribed: Boolean = false
+        private set
+
+    /** Latest failure, or null. */
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** Messages received on the topic. */
+    val messagesReceived = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** Received messages that the mesh accepted. */
+    val messagesProcessed = java.util.concurrent.atomic.AtomicLong(0)
+
+    internal fun markSubscribed() { subscribed = true }
+    internal fun markClosed() { subscribed = false }
+    internal fun fail(message: String) { lastError = message; subscribed = false }
+
+    /** Sends rosbridge `unsubscribe` and closes the connection. */
+    fun close() {
+        val ws = socket ?: return
+        val frame = kotlinx.serialization.json.JsonObject(mapOf(
+            "op" to kotlinx.serialization.json.JsonPrimitive("unsubscribe"),
+            "id" to kotlinx.serialization.json.JsonPrimitive(id),
+            "topic" to kotlinx.serialization.json.JsonPrimitive(topicName)
+        ))
+        ws.send(frame.toString())
+        ws.close(1000, null)
+        subscribed = false
+    }
+}
+
+/**
+ * Outcome of one message received through a [ROSSubscription]: how it was handled ([handledAs]:
+ * `sensor:<ROSSensorType>`, `pose` or `topic`), whether the mesh accepted it, and the sensor
+ * analysis for sensor messages.
+ */
+data class ROSIncomingMessage(
+    val topicName: String,
+    val messageType: String,
+    val handledAs: String,
+    val processed: Boolean,
+    val sensorResponse: ROSSensorResponse?
 )
 
 /**

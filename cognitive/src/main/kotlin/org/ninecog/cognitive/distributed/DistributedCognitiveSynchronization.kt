@@ -34,11 +34,22 @@ import kotlin.math.max
  *    ↓              ↓                ↓
  * Local CRDT    Sync Protocol    Local CRDT
  * ```
+ *
+ * Transport: nodes talk HTTP with JSON bodies in [SyncWireFormat]. [connectPeer] posts a handshake
+ * to `{endpoint}/sync/handshake` (exchanging node ids and vector clocks), then pulls the peer's full
+ * state and pushes the local changes it has not seen. Afterwards local changes are pushed to every
+ * connected peer that has an endpoint ([syncWithPeers], also run after each local operation and
+ * every [SyncConfig.syncIntervalMs] while [startSync] is active). The receiving side of both
+ * endpoints is [handleHandshakeRequest] and [handleSyncRequest], which the mesh server
+ * ([org.ninecog.cognitive.api.CognitiveMeshServer]) serves at `/sync/handshake` and `/sync`.
+ * [SyncConfig.compressionEnabled] and [SyncConfig.encryptionEnabled] are not implemented: bodies are
+ * plain JSON (use an `https://` endpoint behind a TLS proxy for encryption).
  */
 class DistributedCognitiveSynchronization(
     private val localNodeId: String,
     private val hypergraph: Hypergraph,
-    private val config: SyncConfig = SyncConfig()
+    private val config: SyncConfig = SyncConfig(),
+    private val http: okhttp3.OkHttpClient = okhttp3.OkHttpClient()
 ) {
 
     // CRDT state for atoms
@@ -89,10 +100,14 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Connect to a peer node
+     * Connect to the peer [peerId] serving the sync endpoints at base URL [endpoint]: handshake
+     * (the peer must identify as [peerId] and speak [SyncWireFormat.PROTOCOL_VERSION]), then pull
+     * the peer's full state and push the local state. [localEndpoint] is this node's own base URL,
+     * sent in the handshake so the peer can push its changes back; without it, sync from the peer
+     * only happens when this node pulls.
      */
-    suspend fun connectPeer(peerId: String, endpoint: String): PeerConnectionResult {
-        if (connectedPeers.containsKey(peerId)) {
+    suspend fun connectPeer(peerId: String, endpoint: String, localEndpoint: String? = null): PeerConnectionResult {
+        if (connectedPeers[peerId]?.status == ConnectionStatus.CONNECTED && connectedPeers[peerId]?.endpoint == endpoint) {
             return PeerConnectionResult(false, "Peer already connected")
         }
 
@@ -105,7 +120,7 @@ class DistributedCognitiveSynchronization(
         )
 
         // Attempt handshake
-        val handshakeResult = performHandshake(connection)
+        val handshakeResult = performHandshake(connection, localEndpoint)
         if (!handshakeResult.success) {
             return PeerConnectionResult(false, "Handshake failed: ${handshakeResult.message}")
         }
@@ -114,11 +129,118 @@ class DistributedCognitiveSynchronization(
         connection.vectorClockSnapshot = handshakeResult.peerVectorClock
         connectedPeers[peerId] = connection
 
-        // Trigger initial sync
-        requestFullSync(peerId)
+        // Initial sync: pull the peer's full state, then push everything the peer has not been sent
+        val pulled = requestFullSync(connection)
+        val pushed = pushDelta(connection)
 
-        return PeerConnectionResult(true, "Connected to peer $peerId")
+        return PeerConnectionResult(
+            true,
+            "Connected to peer $peerId; " +
+                (pulled?.let { "merged ${it.mergedCount} operations from its full state" } ?: "full-state pull failed") +
+                "; " + (if (pushed) "local state sent" else "sending local state failed")
+        )
     }
+
+    /**
+     * Receiving side of the handshake (`POST /sync/handshake`): registers the sender as a connected
+     * peer (with its [SyncHandshake.endpoint] for pushes back, if any) and its vector clock, and
+     * replies with this node's id and vector clock. A handshake with another protocol version or
+     * this node's own id is refused (`accepted = false`).
+     */
+    fun acceptHandshake(handshake: SyncHandshake): SyncHandshake {
+        val refusal = when {
+            handshake.protocolVersion != SyncWireFormat.PROTOCOL_VERSION ->
+                "protocol version ${handshake.protocolVersion} is not ${SyncWireFormat.PROTOCOL_VERSION}"
+            handshake.nodeId == localNodeId -> "node id ${handshake.nodeId} is this node's own id"
+            else -> null
+        }
+        if (refusal == null) {
+            val clock = with(SyncWireFormat) { handshake.vectorClock.toClock() }
+            val existing = connectedPeers[handshake.nodeId]
+            val endpoint = handshake.endpoint ?: existing?.endpoint ?: ""
+            if (existing != null && existing.endpoint == endpoint) {
+                existing.status = ConnectionStatus.CONNECTED
+                existing.vectorClockSnapshot = clock
+            } else {
+                connectedPeers[handshake.nodeId] = PeerConnection(
+                    peerId = handshake.nodeId,
+                    endpoint = endpoint,
+                    connectedAt = System.currentTimeMillis(),
+                    lastSyncAt = 0,
+                    status = ConnectionStatus.CONNECTED,
+                    vectorClockSnapshot = clock
+                )
+            }
+        }
+        return SyncHandshake(
+            nodeId = localNodeId,
+            protocolVersion = SyncWireFormat.PROTOCOL_VERSION,
+            vectorClock = with(SyncWireFormat) { vectorClock.copy().toWire() },
+            accepted = refusal == null,
+            message = refusal ?: "Accepted ${handshake.nodeId}"
+        )
+    }
+
+    /** [acceptHandshake] for a JSON request body; 400 for a body that is not a [SyncHandshake], 409 when refused. */
+    fun handleHandshakeRequest(body: String): SyncHttpReply {
+        val handshake = try {
+            SyncWireFormat.json.decodeFromString(SyncHandshake.serializer(), body)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            return SyncHttpReply(400, errorJson("invalid handshake: ${e.message}"))
+        } catch (e: IllegalArgumentException) {
+            return SyncHttpReply(400, errorJson("invalid handshake: ${e.message}"))
+        }
+        val reply = acceptHandshake(handshake)
+        return SyncHttpReply(if (reply.accepted) 200 else 409, SyncWireFormat.json.encodeToString(SyncHandshake.serializer(), reply))
+    }
+
+    /**
+     * Receiving side of `POST /sync`: decodes a [SyncMessage]. Sync data is merged with
+     * [receiveSyncData] (counting [receivedBytes]) and answered with a [SyncMergeReply] (status 200,
+     * or 403 when the sender has not handshaken); a full-sync request from a known peer is answered
+     * with [getFullSyncData]. Malformed bodies get 400.
+     */
+    fun handleSyncRequest(body: String, receivedBytes: Long = body.toByteArray().size.toLong()): SyncHttpReply {
+        val message = try {
+            SyncWireFormat.json.decodeFromString(SyncMessage.serializer(), body)
+        } catch (e: kotlinx.serialization.SerializationException) {
+            return SyncHttpReply(400, errorJson("invalid sync message: ${e.message}"))
+        } catch (e: IllegalArgumentException) {
+            return SyncHttpReply(400, errorJson("invalid sync message: ${e.message}"))
+        }
+        return when (message.type) {
+            SyncMessage.TYPE_SYNC_DATA -> {
+                val wire = message.data ?: return SyncHttpReply(400, errorJson("SYNC_DATA without data"))
+                val data = try {
+                    SyncWireFormat.fromWire(wire)
+                } catch (e: IllegalArgumentException) {
+                    return SyncHttpReply(400, errorJson("invalid sync data: ${e.message}"))
+                }
+                val result = receiveSyncData(message.from, data, receivedBytes)
+                SyncHttpReply(
+                    if (result.success) 200 else 403,
+                    SyncWireFormat.json.encodeToString(SyncMergeReply.serializer(), SyncMergeReply(result.success, result.mergedCount, result.message))
+                )
+            }
+            SyncMessage.TYPE_FULL_SYNC_REQUEST ->
+                if (connectedPeers.containsKey(message.from)) {
+                    SyncHttpReply(200, SyncWireFormat.json.encodeToString(WireSyncData.serializer(), SyncWireFormat.toWire(getFullSyncData())))
+                } else {
+                    SyncHttpReply(403, errorJson("unknown peer ${message.from}; handshake first"))
+                }
+            else -> SyncHttpReply(400, errorJson("unknown message type ${message.type}"))
+        }
+    }
+
+    /**
+     * Pushes the local changes each connected peer with an endpoint has not been sent yet (peers in
+     * [ConnectionStatus.ERROR] are retried); returns how many peers accepted their delta. Peers that
+     * are already up to date count as accepted without a request.
+     */
+    suspend fun syncWithPeers(): Int =
+        connectedPeers.values
+            .filter { (it.status == ConnectionStatus.CONNECTED || it.status == ConnectionStatus.ERROR) && it.endpoint.isNotBlank() }
+            .count { pushDelta(it) }
 
     /**
      * Disconnect from a peer
@@ -130,7 +252,9 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Add or update an atom locally (will be synchronized)
+     * Add or update an atom locally: it is written to the local hypergraph and the CRDT, and pushed
+     * to the peers while syncing. Atoms written to the hypergraph by other means after [startSync]
+     * are not synchronized.
      */
     fun localAddAtom(atom: Atom): SyncResult {
         val timestamp = System.currentTimeMillis()
@@ -146,9 +270,10 @@ class DistributedCognitiveSynchronization(
         )
 
         atomCRDT.add(entry, timestamp)
+        if (!hypergraph.addAtom(atom)) hypergraph.updateAtom(atom)
 
         // Queue for sync
-        syncScope.launch {
+        if (isSyncing) syncScope.launch {
             pendingSyncs.send(SyncOperation(
                 type = SyncOperationType.ATOM_ADD,
                 data = entry,
@@ -161,7 +286,8 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Remove an atom locally (will be synchronized)
+     * Remove an atom locally: it is removed from the local hypergraph and tombstoned in the CRDT,
+     * and the removal is pushed to the peers while syncing.
      */
     fun localRemoveAtom(atomId: String): SyncResult {
         val timestamp = System.currentTimeMillis()
@@ -177,8 +303,9 @@ class DistributedCognitiveSynchronization(
         )
 
         atomCRDT.remove(entry, timestamp)
+        hypergraph.removeAtom(atomId)
 
-        syncScope.launch {
+        if (isSyncing) syncScope.launch {
             pendingSyncs.send(SyncOperation(
                 type = SyncOperationType.ATOM_REMOVE,
                 data = entry,
@@ -199,7 +326,7 @@ class DistributedCognitiveSynchronization(
         attentionCRDT.increment(atomId, localNodeId, delta)
         vectorClock.increment()
 
-        syncScope.launch {
+        if (isSyncing) syncScope.launch {
             pendingSyncs.send(SyncOperation(
                 type = SyncOperationType.ATTENTION_UPDATE,
                 data = AttentionUpdate(atomId, localNodeId, delta),
@@ -216,8 +343,8 @@ class DistributedCognitiveSynchronization(
      *
      * Every call counts as one received message in [SyncStatistics.messagesReceived] (also when the peer is
      * unknown and the data is rejected). [SyncStatistics.bytesReceived] grows by [receivedBytes] when the
-     * transport knows how many bytes it read, otherwise by the size of [syncData] in this class's own wire
-     * encoding (the JSON envelope that [postToPeer] sends).
+     * transport knows how many bytes it read, otherwise by the size of [syncData] in the wire encoding
+     * ([SyncWireFormat.encodeSyncMessage]).
      *
      * Atom operations go through [LWWElementSet.mergeEntry]; each incoming write that is concurrent with a
      * different node's write to the same atom is counted once in [SyncStatistics.conflicts], and in
@@ -228,9 +355,7 @@ class DistributedCognitiveSynchronization(
     fun receiveSyncData(peerId: String, syncData: SyncData, receivedBytes: Long? = null): MergeResult {
         syncStats.messagesReceived.incrementAndGet()
         syncStats.bytesReceived.addAndGet(
-            receivedBytes ?: encodeMessage(
-                syncData.sourceNodeId, "SYNC_DATA", syncData.timestamp, syncData.toString()
-            ).size.toLong()
+            receivedBytes ?: SyncWireFormat.encodeSyncMessage(syncData.sourceNodeId, syncData).toByteArray().size.toLong()
         )
 
         val peer = connectedPeers[peerId]
@@ -366,18 +491,13 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Process pending sync operations
+     * Process pending sync operations: each local operation triggers a delta push to the peers
+     * (the delta carries the operation together with anything else not yet sent).
      */
     private suspend fun processSyncOperations() {
         while (isSyncing) {
-            val operation = pendingSyncs.receive()
-
-            // Broadcast to all connected peers
-            connectedPeers.values
-                .filter { it.status == ConnectionStatus.CONNECTED }
-                .forEach { peer ->
-                    sendToPeer(peer, operation)
-                }
+            pendingSyncs.receive()
+            syncWithPeers()
         }
     }
 
@@ -387,23 +507,27 @@ class DistributedCognitiveSynchronization(
     private suspend fun periodicSyncBroadcast() {
         while (isSyncing) {
             delay(config.syncIntervalMs)
-
-            connectedPeers.values
-                .filter { it.status == ConnectionStatus.CONNECTED }
-                .forEach { peer ->
-                    // Versions are captured first, so everything up to them is in the delta
-                    val atomMark = atomCRDT.currentVersion()
-                    val attentionMark = attentionCRDT.currentVersion()
-                    val delta = getDeltaSyncData(peer.peerId)
-                    if (delta != null &&
-                        (delta.atomOperations.isNotEmpty() || delta.attentionUpdates.isNotEmpty()) &&
-                        sendSyncDataToPeer(peer, delta)
-                    ) {
-                        peer.atomVersionSent = max(peer.atomVersionSent, atomMark)
-                        peer.attentionVersionSent = max(peer.attentionVersionSent, attentionMark)
-                    }
-                }
+            syncWithPeers()
         }
+    }
+
+    /**
+     * Sends [peer] the delta since the versions it was last sent; true when the peer accepted it or
+     * there was nothing to send.
+     */
+    private suspend fun pushDelta(peer: PeerConnection): Boolean {
+        if (peer.endpoint.isBlank()) return false
+        // Versions are captured first, so everything up to them is in the delta
+        val atomMark = atomCRDT.currentVersion()
+        val attentionMark = attentionCRDT.currentVersion()
+        val delta = getDeltaSyncData(peer.peerId) ?: return false
+        if (delta.atomOperations.isEmpty() && delta.attentionUpdates.isEmpty()) return true
+        if (!sendSyncDataToPeer(peer, delta)) return false
+        synchronized(peer) {
+            peer.atomVersionSent = max(peer.atomVersionSent, atomMark)
+            peer.attentionVersionSent = max(peer.attentionVersionSent, attentionMark)
+        }
+        return true
     }
 
     /**
@@ -412,7 +536,7 @@ class DistributedCognitiveSynchronization(
     private fun applyAtomOperation(entry: AtomCRDTEntry) {
         when (entry.operation) {
             CRDTOperation.ADD -> {
-                entry.atom?.let { hypergraph.addAtom(it) }
+                entry.atom?.let { if (!hypergraph.addAtom(it)) hypergraph.updateAtom(it) }
             }
             CRDTOperation.REMOVE -> {
                 hypergraph.removeAtom(entry.atomId)
@@ -424,92 +548,96 @@ class DistributedCognitiveSynchronization(
     }
 
     /**
-     * Perform handshake with peer
+     * Handshake with the peer: POSTs this node's [SyncHandshake] to `{endpoint}/sync/handshake` and
+     * checks the reply names [PeerConnection.peerId], speaks this protocol version and accepted.
+     * The reply's vector clock becomes the peer's clock snapshot.
      */
-    private suspend fun performHandshake(connection: PeerConnection): HandshakeResult {
-        // Confirm the peer endpoint is actually reachable before treating it as connected
-        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                val uri = java.net.URI(if ("://" in connection.endpoint) connection.endpoint else "tcp://${connection.endpoint}")
-                val port = if (uri.port > 0) uri.port else when (uri.scheme) { "https", "wss" -> 443; else -> 80 }
-                java.net.Socket().use { it.connect(java.net.InetSocketAddress(uri.host, port), 3000) }
-                HandshakeResult(
-                    success = true,
-                    message = "Peer reachable at ${uri.host}:$port",
-                    peerVectorClock = VectorClock(connection.peerId)
-                )
-            } catch (e: Exception) {
-                HandshakeResult(
-                    success = false,
-                    message = "Peer ${connection.endpoint} unreachable: ${e.message}",
-                    peerVectorClock = VectorClock(connection.peerId)
-                )
-            }
+    private suspend fun performHandshake(connection: PeerConnection, localEndpoint: String?): HandshakeResult {
+        val request = SyncHandshake(
+            nodeId = localNodeId,
+            protocolVersion = SyncWireFormat.PROTOCOL_VERSION,
+            vectorClock = with(SyncWireFormat) { vectorClock.copy().toWire() },
+            endpoint = localEndpoint
+        )
+        val body = SyncWireFormat.json.encodeToString(SyncHandshake.serializer(), request)
+        val reply = post(connection.endpoint, "/sync/handshake", body)
+            ?: return HandshakeResult(false, "Peer ${connection.endpoint} unreachable", null)
+        val (code, text) = reply
+        val handshake = try {
+            SyncWireFormat.json.decodeFromString(SyncHandshake.serializer(), text)
+        } catch (e: Exception) {
+            return HandshakeResult(false, "Peer ${connection.endpoint} answered HTTP $code without a sync handshake", null)
+        }
+        return when {
+            !handshake.accepted || code !in 200..299 ->
+                HandshakeResult(false, "Peer refused: ${handshake.message}", null)
+            handshake.nodeId != connection.peerId ->
+                HandshakeResult(false, "Peer at ${connection.endpoint} is ${handshake.nodeId}, not ${connection.peerId}", null)
+            handshake.protocolVersion != SyncWireFormat.PROTOCOL_VERSION ->
+                HandshakeResult(false, "Peer speaks protocol ${handshake.protocolVersion}", null)
+            else -> HandshakeResult(
+                true,
+                "Handshake with ${handshake.nodeId} at ${connection.endpoint}",
+                with(SyncWireFormat) { handshake.vectorClock.toClock() }
+            )
         }
     }
 
-    /**
-     * Request full sync from peer
-     */
-    private fun requestFullSync(peerId: String) {
-        syncScope.launch {
-            pendingSyncs.send(SyncOperation(
-                type = SyncOperationType.FULL_SYNC_REQUEST,
-                data = FullSyncRequest(localNodeId, vectorClock.copy()),
-                timestamp = System.currentTimeMillis()
-            ))
+    /** Pulls the peer's full state with a [SyncMessage.TYPE_FULL_SYNC_REQUEST] and merges it; null if that failed. */
+    private suspend fun requestFullSync(peer: PeerConnection): MergeResult? {
+        val request = SyncMessage(localNodeId, SyncMessage.TYPE_FULL_SYNC_REQUEST, System.currentTimeMillis())
+        val (code, text) = post(peer.endpoint, "/sync", SyncWireFormat.json.encodeToString(SyncMessage.serializer(), request))
+            ?: return null
+        if (code !in 200..299) return null
+        val data = try {
+            SyncWireFormat.fromWire(SyncWireFormat.json.decodeFromString(WireSyncData.serializer(), text))
+        } catch (e: Exception) {
+            return null
         }
+        return receiveSyncData(peer.peerId, data, text.toByteArray().size.toLong())
     }
 
     /**
-     * Send operation to peer: HTTP POST to `{endpoint}/sync`. Only delivered messages are counted.
-     */
-    private suspend fun sendToPeer(peer: PeerConnection, operation: SyncOperation) {
-        postToPeer(peer, operation.type.name, operation.timestamp, operation.data.toString())
-    }
-
-    /**
-     * Send sync data to peer; true if the peer accepted it.
+     * Send sync data to peer as a [SyncMessage]; true if the peer merged it. Only delivered messages
+     * are counted in [SyncStatistics.messagesSent] and [SyncStatistics.bytesSent]; a failed delivery
+     * marks the peer [ConnectionStatus.ERROR] until a later one succeeds.
      */
     private suspend fun sendSyncDataToPeer(peer: PeerConnection, data: SyncData): Boolean {
-        return postToPeer(peer, "SYNC_DATA", System.currentTimeMillis(), data.toString())
+        val body = SyncWireFormat.encodeSyncMessage(localNodeId, data)
+        val reply = post(peer.endpoint, "/sync", body)
+        val accepted = reply != null && reply.first in 200..299
+        if (accepted) {
+            syncStats.messagesSent.incrementAndGet()
+            syncStats.bytesSent.addAndGet(body.toByteArray().size.toLong())
+            peer.status = ConnectionStatus.CONNECTED
+        } else {
+            peer.status = ConnectionStatus.ERROR
+        }
+        return accepted
     }
 
-    private val http by lazy { okhttp3.OkHttpClient() }
-
-    /** JSON envelope used on the wire for every sync message. */
-    private fun encodeMessage(from: String, type: String, timestamp: Long, payload: String): ByteArray =
-        kotlinx.serialization.json.buildJsonObject {
-            put("from", kotlinx.serialization.json.JsonPrimitive(from))
-            put("type", kotlinx.serialization.json.JsonPrimitive(type))
-            put("timestamp", kotlinx.serialization.json.JsonPrimitive(timestamp))
-            put("payload", kotlinx.serialization.json.JsonPrimitive(payload))
-        }.toString().toByteArray()
-
-    private suspend fun postToPeer(peer: PeerConnection, type: String, timestamp: Long, payload: String): Boolean =
+    /** POSTs JSON [body] to [path] under [endpoint]; the status code and response text, or null on an I/O error. */
+    private suspend fun post(endpoint: String, path: String, body: String): Pair<Int, String>? =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val base = if ("://" in peer.endpoint) peer.endpoint else "http://${peer.endpoint}"
-            val body = encodeMessage(localNodeId, type, timestamp, payload)
-            val request = okhttp3.Request.Builder().url("${base.trimEnd('/')}/sync")
+            val base = if ("://" in endpoint) endpoint else "http://$endpoint"
+            val request = okhttp3.Request.Builder().url("${base.trimEnd('/')}$path")
                 .post(body.toRequestBody("application/json".toMediaTypeOrNull()))
                 .build()
             try {
-                http.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        syncStats.messagesSent.incrementAndGet()
-                        syncStats.bytesSent.addAndGet(body.size.toLong())
-                        true
-                    } else {
-                        peer.status = ConnectionStatus.ERROR
-                        false
-                    }
-                }
+                http.newCall(request).execute().use { response -> response.code to (response.body?.string() ?: "") }
             } catch (e: java.io.IOException) {
-                peer.status = ConnectionStatus.ERROR
-                false
+                null
+            } catch (e: IllegalArgumentException) {
+                null // malformed endpoint URL
             }
         }
+
+    private fun errorJson(message: String): String =
+        kotlinx.serialization.json.JsonObject(mapOf("error" to kotlinx.serialization.json.JsonPrimitive(message))).toString()
 }
+
+/** Status code and JSON body that the HTTP transport should send back for a sync request. */
+data class SyncHttpReply(val status: Int, val body: String)
 
 // ==================== CRDT Implementations ====================
 
@@ -765,6 +893,22 @@ class VectorClock(private val localNodeId: String) {
         clock[localNodeId] = 0L
     }
 
+    /** Id of the node that owns (increments) this clock. */
+    val nodeId: String get() = localNodeId
+
+    /** Snapshot of every node's logical time in this clock. */
+    fun times(): Map<String, Long> = HashMap(clock)
+
+    /** Factory for clocks received from other nodes. */
+    companion object {
+        /** A clock owned by [nodeId] holding [times] (the owner's time is 0 when absent). */
+        fun of(nodeId: String, times: Map<String, Long>): VectorClock {
+            val restored = VectorClock(nodeId)
+            restored.clock.putAll(times)
+            return restored
+        }
+    }
+
     /** Increments the local node's logical time by one. */
     fun increment() {
         clock.merge(localNodeId, 1L) { old, _ -> old + 1 }
@@ -821,7 +965,10 @@ class VectorClock(private val localNodeId: String) {
 // ==================== Data Classes ====================
 
 /**
- * Sync configuration
+ * Sync configuration. [syncIntervalMs] is the period of the delta push while syncing;
+ * [maxBatchSize], [compressionEnabled], [encryptionEnabled], [maxRetries] and [retryDelayMs] are
+ * not used by the implementation (deltas are sent whole, as plain JSON, and a failed push is
+ * retried on the next interval).
  */
 data class SyncConfig(
     val syncIntervalMs: Long = 5000,
@@ -885,7 +1032,8 @@ data class AttentionUpdate(
 private fun CounterUpdate<String>.toAttentionUpdate() = AttentionUpdate(key, nodeId, value)
 
 /**
- * Peer connection
+ * Peer connection. [endpoint] is the peer's sync base URL; it is empty for a peer that handshook
+ * with this node without giving an endpoint, which can send sync data but is never pushed to.
  */
 data class PeerConnection(
     val peerId: String,

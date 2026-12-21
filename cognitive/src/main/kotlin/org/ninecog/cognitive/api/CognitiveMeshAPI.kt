@@ -7,25 +7,43 @@ import org.ninecog.cognitive.hypergraph.Atom
 import org.ninecog.cognitive.hypergraph.AtomType
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.Serializable
+import org.ninecog.cognitive.distributed.DistributedCognitiveSynchronization
+import org.ninecog.cognitive.embodiment.Unity3DBinding
+import org.ninecog.cognitive.embodiment.WebAgentBinding
 
 /**
  * Phase 4: Distributed Cognitive Mesh API
- * 
- * REST/WebSocket API server for exposing cognitive mesh capabilities
- * to external systems including Unity3D, ROS, and web agents.
- * 
+ *
+ * The mesh operations (agent registration, sensor submission, action catalog and action requests,
+ * cognitive state, update streams) can be called in-process, and [start] serves them over HTTP and
+ * WebSocket with an embedded [CognitiveMeshServer] on [host]:[port] (port 0 picks a free port; see
+ * [boundPort]) until [stop]. The routes are listed on [CognitiveMeshServer].
+ *
  * Tensor signature: [agents, sensors, effectors, state]
  * - agents: Connected embodied agents count
- * - sensors: Active sensor inputs from agents
- * - effectors: Available action outputs for agents  
- * - state: Current mesh synchronization state
+ * - sensors: Sensor streams that have received readings
+ * - effectors: Action channels that have received action requests ([requestAction])
+ * - state: Mesh synchronization level (see [MeshState.synchronizationLevel])
+ *
+ * The server has no authentication. It binds to the loopback interface by default; pass
+ * `host = "0.0.0.0"` to let agents on other machines connect.
  */
 class CognitiveMeshAPI(
     private val cognitiveEngine: CognitiveEngine,
-    private val port: Int = 8080
+    private val port: Int = 8080,
+    /** Interface the server binds to; the loopback address by default. */
+    private val host: String = "127.0.0.1",
+    /** Interval of the mesh snapshots emitted on [getMeshUpdateStream] while started. */
+    private val meshUpdateIntervalMs: Long = 5000,
+    /** Interval of the per-agent snapshots emitted by [getAgentStream]. */
+    private val agentUpdateIntervalMs: Long = 1000
 ) {
     
     private val connectedAgents = ConcurrentHashMap<String, ConnectedAgent>()
@@ -40,24 +58,48 @@ class CognitiveMeshAPI(
     // Atom id of the latest reading per sensor stream ("<agentId>-<sensorType>")
     private val lastStreamAtomIds = ConcurrentHashMap<String, String>()
     private val sensorSequence = java.util.concurrent.atomic.AtomicLong(0)
-    
-    private val updateChannel = Channel<MeshUpdate>()
-    
+
+    // Latest mesh snapshot is replayed to new collectors; every collector sees every later snapshot
+    private val meshUpdates = MutableSharedFlow<MeshUpdate>(replay = 1, extraBufferCapacity = 16)
+    // Actions requested for each agent, delivered to that agent's live streams
+    private val actionFlows = ConcurrentHashMap<String, MutableSharedFlow<ActionDispatch>>()
+
+    private var monitoringScope: CoroutineScope? = null
+    private var server: CognitiveMeshServer? = null
+
     /**
-     * Start the API server with REST and WebSocket endpoints
+     * Starts mesh monitoring (a [MeshUpdate] on [getMeshUpdateStream] now and every
+     * [meshUpdateIntervalMs]) and the HTTP/WebSocket [CognitiveMeshServer] on [host]:[port].
+     * [webBinding], [unityBinding] and [sync], when given, add their routes (`/web/...`,
+     * `/ws/unity`, `/sync`). Returns the port the server listens on, which is also [boundPort].
+     *
+     * @throws IllegalStateException if the API is already started.
+     * @throws java.io.IOException if the port cannot be bound.
      */
-    suspend fun start() {
-        println("🌐 Starting Cognitive Mesh API on port $port")
-        
-        // Initialize mesh state monitoring
+    suspend fun start(
+        webBinding: WebAgentBinding? = null,
+        unityBinding: Unity3DBinding? = null,
+        sync: DistributedCognitiveSynchronization? = null
+    ): Int {
+        check(server == null) { "Cognitive Mesh API already started on port ${server?.port}" }
+        val meshServer = CognitiveMeshServer(this, port, host, webBinding, unityBinding, sync)
+        val bound = withContext(Dispatchers.IO) { meshServer.start() }
+        server = meshServer
         startMeshMonitoring()
-        
-        // The API is served in-process (call its methods directly); no network listener is opened
-        println("✅ Cognitive Mesh API ready (in-process; no HTTP/WebSocket listener on port $port)")
-        println("   🤖 Agents: ${connectedAgents.size}")
-        println("   📊 Sensors: ${sensorStreams.size}")
-        println("   ⚡ Effectors: ${effectorChannels.size}")
+        println("✅ Cognitive Mesh API listening on http://$host:$bound (WebSocket ws://$host:$bound/ws/...)")
+        return bound
     }
+
+    /** Stops the server and the monitoring loop started by [start]; does nothing when not started. */
+    fun stop() {
+        monitoringScope?.cancel()
+        monitoringScope = null
+        server?.stop()
+        server = null
+    }
+
+    /** Port the server listens on while started, or null when it is not running. */
+    val boundPort: Int? get() = server?.port
     
     /**
      * REST API: Get current mesh status
@@ -234,33 +276,92 @@ class CognitiveMeshAPI(
     }
     
     /**
-     * WebSocket: Stream real-time mesh updates
+     * REST API: request an action for an agent
+     * POST /api/v1/agents/{agentId}/actions
+     *
+     * The action must be one of the agent's available actions ([getAvailableActions]) and the
+     * request may only set that action's declared parameters. An accepted request records the
+     * action channel (counted as an effector in [getMeshStatus]) and is emitted on the agent's
+     * [getActionStream], which the server forwards to the agent's WebSocket
+     * (`/ws/agents/{agentId}`). [ActionRequestResponse.deliveredToStreams] is the number of streams
+     * collecting at that moment; with none, the action is recorded but nobody receives it.
      */
-    fun getMeshUpdateStream(): Flow<MeshUpdate> = flow {
-        while (true) {
-            val update = updateChannel.receive()
-            emit(update)
+    fun requestAction(agentId: String, request: ActionRequest): ActionRequestResponse {
+        val agent = connectedAgents[agentId]
+            ?: return ActionRequestResponse(false, "Agent not found")
+        val action = generateActionsForAgent(agent).firstOrNull { it.id == request.actionId }
+            ?: return ActionRequestResponse(false, "Action ${request.actionId} is not available to ${agent.name}")
+        val unknown = request.parameters.keys - action.parameters.keys
+        if (unknown.isNotEmpty()) {
+            return ActionRequestResponse(false, "Unknown parameters for ${action.id}: ${unknown.sorted().joinToString(", ")}")
         }
+        val now = System.currentTimeMillis()
+        effectorChannels["$agentId-${action.id}"] = EffectorChannel(agentId, action.id, now, true)
+        val dispatch = ActionDispatch(agentId, action.id, action.name, request.parameters, action.priority, now)
+        val flow = actionFlow(agentId)
+        val listeners = flow.subscriptionCount.value
+        flow.tryEmit(dispatch)
+        updateMeshState()
+        return ActionRequestResponse(
+            accepted = true,
+            message = if (listeners > 0) "Action ${action.id} sent to $listeners stream(s)"
+            else "Action ${action.id} recorded; no stream of ${agent.name} is connected to receive it",
+            dispatch = dispatch,
+            deliveredToStreams = listeners
+        )
     }
-    
+
+    /** Actions accepted by [requestAction] for [agentId] from the moment of collection on. */
+    fun getActionStream(agentId: String): SharedFlow<ActionDispatch> = actionFlow(agentId).asSharedFlow()
+
+    private fun actionFlow(agentId: String) =
+        actionFlows.getOrPut(agentId) { MutableSharedFlow(extraBufferCapacity = 64) }
+
     /**
-     * WebSocket: Agent-specific real-time connection
+     * WebSocket: mesh snapshots. Replays the latest snapshot, then emits one every
+     * [meshUpdateIntervalMs] while the API is started (none before [start]).
+     */
+    fun getMeshUpdateStream(): Flow<MeshUpdate> = meshUpdates.asSharedFlow()
+
+    /** Mesh snapshots emitted from now on, without the replayed latest one. */
+    internal fun liveMeshUpdates(): Flow<MeshUpdate> = meshUpdates.drop(meshUpdates.replayCache.size)
+
+    /** Mesh snapshot of the current counts, synchronization level and engine verification health. */
+    fun currentMeshUpdate(): MeshUpdate {
+        updateMeshState()
+        return MeshUpdate(
+            timestamp = System.currentTimeMillis(),
+            agents = connectedAgents.size,
+            sensors = sensorStreams.size,
+            effectors = effectorChannels.size,
+            state = meshState.synchronizationLevel,
+            cognitiveHealth = cognitiveEngine.verify().healthPercentage
+        )
+    }
+
+    /**
+     * WebSocket: per-agent snapshots every [agentUpdateIntervalMs], starting immediately; the flow
+     * ends when the agent is not (or no longer) registered.
      */
     fun getAgentStream(agentId: String): Flow<AgentUpdate> = flow {
         while (true) {
-            delay(1000) // Update every second
-            val agent = connectedAgents[agentId]
-            if (agent != null) {
-                emit(AgentUpdate(
-                    agentId = agentId,
-                    timestamp = System.currentTimeMillis(),
-                    status = if (agent.isActive) "active" else "inactive",
-                    cognitiveState = getAgentCognitiveState(agentId) ?: return@flow,
-                    availableActions = generateActionsForAgent(agent).size,
-                    sensorData = getSensorSummaryForAgent(agentId)
-                ))
-            }
+            val update = agentUpdate(agentId) ?: return@flow
+            emit(update)
+            delay(agentUpdateIntervalMs)
         }
+    }
+
+    /** Current snapshot of [agentId], or null if it is not registered. */
+    fun agentUpdate(agentId: String): AgentUpdate? {
+        val agent = connectedAgents[agentId] ?: return null
+        return AgentUpdate(
+            agentId = agentId,
+            timestamp = System.currentTimeMillis(),
+            status = if (agent.isActive) "active" else "inactive",
+            cognitiveState = getAgentCognitiveState(agentId) ?: return null,
+            availableActions = generateActionsForAgent(agent).size,
+            sensorData = getSensorSummaryForAgent(agentId)
+        )
     }
     
     /**
@@ -277,40 +378,28 @@ class CognitiveMeshAPI(
     }
     
     private fun startMeshMonitoring() {
-        CoroutineScope(Dispatchers.Default).launch {
-            while (true) {
-                delay(5000) // Update every 5 seconds
-                updateMeshState()
-                
-                val update = MeshUpdate(
-                    timestamp = System.currentTimeMillis(),
-                    agents = connectedAgents.size,
-                    sensors = sensorStreams.size,
-                    effectors = effectorChannels.size,
-                    state = meshState.synchronizationLevel,
-                    cognitiveHealth = cognitiveEngine.verify().healthPercentage
-                )
-                
-                updateChannel.trySend(update)
+        val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+        monitoringScope = scope
+        scope.launch {
+            while (isActive) {
+                meshUpdates.tryEmit(currentMeshUpdate())
+                delay(meshUpdateIntervalMs)
             }
         }
     }
-    
+
     private fun updateMeshState() {
-        val activeAgents = connectedAgents.values.count { 
-            it.isActive && (System.currentTimeMillis() - it.lastSeen) < 60000 
+        val now = System.currentTimeMillis()
+        val activeAgents = connectedAgents.values.filter {
+            it.isActive && (now - it.lastSeen) < ACTIVE_AGENT_WINDOW_MS
         }
-        val activeSensors = sensorStreams.values.count {
-            it.isActive && (System.currentTimeMillis() - it.lastUpdate) < 30000
-        }
-        
-        meshState.synchronizationLevel = when {
-            activeAgents == 0 -> 0.0f
-            activeSensors.toFloat() / activeAgents > 0.8f -> 0.9f
-            activeSensors.toFloat() / activeAgents > 0.5f -> 0.7f
-            else -> 0.4f
-        }
-        meshState.lastUpdate = System.currentTimeMillis()
+        val agentsWithFreshReadings = sensorStreams.values
+            .filter { it.isActive && (now - it.lastUpdate) < FRESH_READING_WINDOW_MS }
+            .map { it.agentId }
+            .toSet()
+        meshState.synchronizationLevel = if (activeAgents.isEmpty()) 0f
+            else activeAgents.count { it.id in agentsWithFreshReadings }.toFloat() / activeAgents.size
+        meshState.lastUpdate = now
     }
     
     private fun calculateMeshAutonomy(): Float {
@@ -490,6 +579,7 @@ data class ConnectedAgent(
 /**
  * Types of embodied agents
  */
+@Serializable
 enum class AgentType {
     UNITY3D,
     ROS_ROBOT, 
@@ -530,7 +620,11 @@ data class EffectorChannel(
 )
 
 /**
- * Overall mesh synchronization state
+ * Overall mesh synchronization state.
+ *
+ * [synchronizationLevel] is the share (0..1) of active agents (seen in the last 60 s) that have
+ * submitted a sensor reading in the last 30 s, i.e. how much of the mesh is currently feeding the
+ * hypergraph; 0 when no agent is active.
  */
 data class MeshState(
     var synchronizationLevel: Float = 0.0f,
@@ -540,7 +634,7 @@ data class MeshState(
 // API Request/Response classes
 
 /**
- * Response for `getMeshStatus`: agent, sensor and effector counts (as floats), the mesh synchronization level, and engine-wide atom, fragment, health and attention figures.
+ * Response for `getMeshStatus`: agent, sensor-stream and effector (action channel) counts (as floats), the mesh synchronization level ([MeshState.synchronizationLevel]), and engine-wide atom, fragment, health and attention figures.
  */
 data class MeshStatusResponse(
     val agents: Float,
@@ -558,6 +652,7 @@ data class MeshStatusResponse(
  * Request to register an agent; [autonomyLevel] becomes the agent's autonomy (and the autonomy index of its
  * tensors). When null, the type's configured [AgentType.baseAutonomy] is used.
  */
+@Serializable
 data class AgentRegistrationRequest(
     val name: String,
     val type: AgentType,
@@ -566,6 +661,7 @@ data class AgentRegistrationRequest(
 )
 
 /** Result of `registerAgent`, with the generated agent id and its per-agent endpoint paths. */
+@Serializable
 data class AgentRegistrationResponse(
     val agentId: String,
     val success: Boolean,
@@ -576,6 +672,7 @@ data class AgentRegistrationResponse(
 /**
  * Path strings built from the agent id at registration time for status, sensors, effectors and WebSocket.
  */
+@Serializable
 data class ApiEndpoints(
     val status: String,
     val sensors: String,
@@ -596,6 +693,7 @@ data class SensorDataRequest(
 )
 
 /** Result of `submitSensorData`; [cognitiveResponse] is null when the agent is not found. */
+@Serializable
 data class SensorDataResponse(
     val success: Boolean,
     val message: String,
@@ -611,6 +709,7 @@ data class SensorDataResponse(
  * through hypergraph links (the agent's atom and its earlier readings). [recommendations] are computed from
  * these results and the request values (see `CognitiveMeshAPI.submitSensorData`).
  */
+@Serializable
 data class CognitiveProcessingResponse(
     val processed: Boolean,
     val attentionLevel: Float,
@@ -619,6 +718,7 @@ data class CognitiveProcessingResponse(
 )
 
 /** Actions available to an agent, or an empty list with a message when the agent is not found. */
+@Serializable
 data class EffectorActionsResponse(
     val actions: List<AvailableAction>,
     val message: String
@@ -629,6 +729,7 @@ data class EffectorActionsResponse(
  * action's configured base priority while the agent has no stored readings; afterwards it is the mean of that
  * base and the agent's own attention (see [AgentCognitiveState.attention]).
  */
+@Serializable
 data class AvailableAction(
     val id: String,
     val name: String, 
@@ -640,8 +741,9 @@ data class AvailableAction(
 // WebSocket update classes
 
 /**
- * Mesh snapshot pushed every 5 seconds by the monitoring loop: counts, synchronization level and the engine's verification health percentage.
+ * Mesh snapshot emitted by the monitoring loop while the API is started: counts, synchronization level and the engine's verification health percentage.
  */
+@Serializable
 data class MeshUpdate(
     val timestamp: Long,
     val agents: Int,
@@ -651,7 +753,7 @@ data class MeshUpdate(
     val cognitiveHealth: Float
 )
 
-/** Per-agent snapshot emitted every second by `getAgentStream` while the agent is registered. */
+/** Per-agent snapshot emitted by `getAgentStream` while the agent is registered. */
 data class AgentUpdate(
     val agentId: String,
     val timestamp: Long,
@@ -669,11 +771,48 @@ data class AgentUpdate(
  * 0.1); [relatedAtoms] counts atoms whose name contains the agent id; [autonomyLevel] is the agent's
  * registered autonomy.
  */
+@Serializable
 data class AgentCognitiveState(
     val attention: Float,
     val activeFragments: Int, 
     val relatedAtoms: Int,
     val autonomyLevel: Float
 )
+/** Action requested through [CognitiveMeshAPI.requestAction]: one of the agent's available action ids and values for its declared parameters. */
+@Serializable
+data class ActionRequest(
+    val actionId: String,
+    val parameters: Map<String, String> = emptyMap()
+)
+
+/** An accepted action as sent to the agent's streams: the catalog entry's id, name and priority with the requested parameter values. */
+@Serializable
+data class ActionDispatch(
+    val agentId: String,
+    val actionId: String,
+    val name: String,
+    val parameters: Map<String, String>,
+    val priority: Float,
+    val timestamp: Long
+)
+
+/**
+ * Result of [CognitiveMeshAPI.requestAction]. [dispatch] is null when the request is rejected;
+ * [deliveredToStreams] is how many of the agent's streams were collecting when it was sent.
+ */
+@Serializable
+data class ActionRequestResponse(
+    val accepted: Boolean,
+    val message: String,
+    val dispatch: ActionDispatch? = null,
+    val deliveredToStreams: Int = 0
+)
+
+/** An agent counts as active for the synchronization level when seen within this window. */
+private const val ACTIVE_AGENT_WINDOW_MS = 60_000L
+
+/** A sensor stream counts as fresh for the synchronization level when updated within this window. */
+private const val FRESH_READING_WINDOW_MS = 30_000L
+
 /** Total importance at or above which an agent's sensor atom counts as active (same threshold as the engine's active tensors). */
 private const val ACTIVE_ATTENTION_THRESHOLD = 0.1f

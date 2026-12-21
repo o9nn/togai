@@ -1,5 +1,10 @@
 # Phase 3: Neural-Symbolic Synthesis via Custom GGML Kernels
 
+> **Superseded.** This report describes the first, mock-GGML version of the kernel. The kernel now
+> runs as real ggml compute graphs on the ggml CPU backend of the pinned llama.cpp build, and only
+> backends present in that build can be selected; see [README.md](README.md).
+
+
 ## Implementation Summary
 
 This document describes the complete implementation of Phase 3, including all three subtasks for seamless neural-symbolic computation using custom GGML kernels.

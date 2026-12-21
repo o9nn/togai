@@ -1,6 +1,9 @@
 package org.ninelym.layla.tasker
 
+import android.content.Context
+import android.util.Log
 import org.ninelym.layla.inference.LaylaInferenceService
+import org.ninelym.layla.tasker.plugin.TaskerPluginContract
 import org.ninelym.llm.LanguageModel
 import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.ask
@@ -9,33 +12,44 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Tasker Plugin Service
- * Phase 2: Enhancement - Task automation integration
- * 
- * Provides Tasker integration for AI-powered automation workflows.
+ *
+ * The actions and events Layla offers to Tasker (and other Locale-plugin hosts). Tasker configures an
+ * action in `TaskerActionEditActivity` and fires it through `TaskerFireReceiver`, which runs it here
+ * (via [executeAction]) and returns `%layla_result` to Tasker. Events ([triggerEvent]) are delivered
+ * to Tasker with the Locale `REQUEST_QUERY` broadcast and answered by `TaskerQueryReceiver`; this
+ * needs an Android [context].
  */
 class TaskerPluginService(
     private val inferenceService: LaylaInferenceService = LaylaInferenceService(),
     private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
-    private val outputDir: File = File(System.getProperty("java.io.tmpdir"))
+    private val outputDir: File = File(System.getProperty("java.io.tmpdir")),
+    /** Android context used to broadcast events to Tasker; null disables event delivery. */
+    private val context: Context? = null
 ) {
 
     private val actions = ConcurrentHashMap<String, TaskerAction>()
     private val events = ConcurrentHashMap<String, TaskerEvent>()
     private val activeInferences = ConcurrentHashMap<String, InferenceTask>()
-    
+
+    @Volatile
     private var isInitialized = false
-    
+
+    init {
+        registerDefaultActions()
+        registerDefaultEvents()
+    }
+
     /**
-     * Initialize Tasker plugin service
+     * Enable action execution. When the language model is available this fires the
+     * `inference_ready` event. Safe to call more than once (the event fires once).
      */
-    suspend fun initialize(): Result<Unit> {
-        return try {
-            registerDefaultActions()
-            registerDefaultEvents()
-            isInitialized = true
-            Result.success(Unit)
-        } catch (e: Exception) {
-            Result.failure(e)
+    suspend fun initialize(): Result<Unit> = runCatching {
+        if (isInitialized) return@runCatching
+        isInitialized = true
+        if (modelProvider().isSuccess) {
+            triggerEvent(EVENT_INFERENCE_READY, emptyMap()).onFailure {
+                Log.i(TAG, "inference_ready not delivered: ${it.message}")
+            }
         }
     }
     
@@ -87,9 +101,11 @@ class TaskerPluginService(
             
             activeInferences.remove(taskId)
             
-            // Trigger completion event
+            // Tell Tasker the background task completed
             response.onSuccess { text ->
-                triggerEvent("task_complete", mapOf("taskId" to taskId, "result" to text))
+                triggerEvent(EVENT_TASK_COMPLETE, mapOf("taskId" to taskId, "result" to text)).onFailure {
+                    Log.i(TAG, "task_complete not delivered: ${it.message}")
+                }
             }
             
             response
@@ -143,10 +159,16 @@ class TaskerPluginService(
     }
     
     /**
-     * Trigger event
+     * Fire event [eventId] with [data]: calls the event's in-process [TaskerEvent.trigger] listener
+     * and asks Tasker (via the Locale `REQUEST_QUERY` broadcast) to evaluate its Layla event
+     * profiles; matching profiles receive [data] as `%layla_<key>` variables. Fails for an unknown
+     * event, or when there is no Android context to broadcast with.
      */
-    private fun triggerEvent(eventId: String, data: Map<String, String>) {
-        events[eventId]?.trigger?.invoke(data)
+    fun triggerEvent(eventId: String, data: Map<String, String>): Result<Unit> = runCatching {
+        val event = events[eventId] ?: throw NoSuchElementException("Unknown Tasker event: $eventId")
+        event.trigger(data)
+        val ctx = context ?: throw IllegalStateException("Tasker events need an Android context to broadcast")
+        ctx.sendBroadcast(TaskerPluginContract.requestQueryIntent(eventId, data))
     }
     
     /**
@@ -232,22 +254,40 @@ class TaskerPluginService(
     
     private fun registerDefaultEvents() {
         // Task Completed Event
-        events["task_complete"] = TaskerEvent(
-            id = "task_complete",
+        events[EVENT_TASK_COMPLETE] = TaskerEvent(
+            id = EVENT_TASK_COMPLETE,
             name = "Task Completed",
             description = "Triggered when background task completes"
         )
         
         // Inference Ready Event
-        events["inference_ready"] = TaskerEvent(
-            id = "inference_ready",
+        events[EVENT_INFERENCE_READY] = TaskerEvent(
+            id = EVENT_INFERENCE_READY,
             name = "Inference Ready",
             description = "Triggered when inference service is ready"
         )
     }
     
     private fun generateTaskId(): String {
-        return "task_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}"
+        return "task_${java.util.UUID.randomUUID()}"
+    }
+
+    /** Event ids and the background-worker hook. */
+    companion object {
+        private const val TAG = "TaskerPluginService"
+        /** Fired when a background inference completes. */
+        const val EVENT_TASK_COMPLETE = "task_complete"
+        /** Fired once the language model is available. */
+        const val EVENT_INFERENCE_READY = "inference_ready"
+
+        /**
+         * How the plugin receiver's worker finds the service in a (possibly freshly started)
+         * process. Defaults to the app container's service; tests may replace it.
+         */
+        @Volatile
+        var workerServiceProvider: (Context) -> TaskerPluginService? = { ctx ->
+            (ctx.applicationContext as? org.ninelym.togai.TogaiApplication)?.layla?.taskerService
+        }
     }
 }
 
@@ -263,7 +303,8 @@ data class TaskerAction(
 )
 
 /**
- * Tasker event
+ * An event Layla can report to Tasker. [trigger] is an optional in-process listener called whenever
+ * the event fires (in addition to the Tasker broadcast).
  */
 data class TaskerEvent(
     val id: String,

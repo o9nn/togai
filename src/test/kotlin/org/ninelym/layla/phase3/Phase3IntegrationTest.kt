@@ -48,12 +48,12 @@ class Phase3IntegrationTest {
         syncServer = KeyValueHttpServer()
         notifications = NotificationService()
         documentService = DocumentProcessingService()
-        billingService = BillingService()
+        billingService = BillingService(gateway = null, catalog = org.ninelym.layla.billing.BillingCatalog(listOf("premium_monthly"), emptyList()))
         sharingService = SharingService()
         workflowService = AdvancedTaskerWorkflowService(
             notifier = { message -> notifications.showSimpleNotification("Workflow", message) }
         )
-        cloudSyncService = CloudSyncService(serverUrl = syncServer.url)
+        cloudSyncService = CloudSyncService(serverUrl = syncServer.url, kdfIterations = 1_000)
     }
     
     @After
@@ -182,12 +182,12 @@ class Phase3IntegrationTest {
     
     @Test
     fun testBillingNeverFakesPurchases(): Unit = runBlocking {
-        // No Play Billing client is bundled: nothing may report a purchase, license or product
+        // Without Google Play (no Android context) nothing may report a purchase, license or product;
+        // the Play-backed behaviour is covered by BillingServiceTest with a fake gateway
         assert(billingService.initialize().isFailure) { "Billing must not connect without Play Billing" }
         assert(billingService.products.value.isEmpty()) { "No invented products" }
-        assert(billingService.purchase("premium_monthly").isFailure) { "No purchase without Play Billing" }
         assert(billingService.verifyLicense().isFailure) { "No unverified license reported as valid" }
-        assert(billingService.applyPromoCode("SAVE20").isFailure) { "No invented promo offer" }
+        assert(billingService.applyPromoCode("SAVE20").getOrThrow().startsWith("https://play.google.com/redeem")) { "Promo codes are redeemed by Play" }
         assert(!billingService.hasPremiumSubscription()) { "No subscription exists" }
     }
     
@@ -273,7 +273,7 @@ class Phase3IntegrationTest {
     // ===== Advanced Workflow Service Tests =====
     
     @Test
-    fun testWorkflowCreation() {
+    fun testWorkflowCreation(): Unit = runBlocking {
         val workflow = workflowService.createWorkflow(
             name = "Test Workflow",
             description = "A test workflow",
@@ -314,7 +314,7 @@ class Phase3IntegrationTest {
     }
     
     @Test
-    fun testWorkflowAnalytics() {
+    fun testWorkflowAnalytics(): Unit = runBlocking {
         val workflow = workflowService.createWorkflow(
             name = "Analytics Test",
             description = "Test analytics",
@@ -343,7 +343,7 @@ class Phase3IntegrationTest {
         cloudSyncService.setSyncEnabled(true)
         assert(cloudSyncService.initialize("test_user").isSuccess) { "Should connect to the sync server" }
         
-        val noServer = CloudSyncService()
+        val noServer = CloudSyncService(storageDir = java.nio.file.Files.createTempDirectory("nosync").toFile())
         noServer.setSyncEnabled(true)
         assert(noServer.initialize("test_user").isFailure) { "Without a server, sync must not report success" }
     }
@@ -367,6 +367,7 @@ class Phase3IntegrationTest {
     fun testCloudSyncOperations(): Unit = runBlocking {
         cloudSyncService.setSyncEnabled(true)
         cloudSyncService.initialize("test_user").getOrThrow()
+        cloudSyncService.unlock("integration passphrase").getOrThrow()
         
         val upload = cloudSyncService.syncToCloud(SyncDataType.PREFERENCES, mapOf("theme" to "midnight-blue")).getOrThrow()
         assert(upload.bytesTransferred > 0) { "Data should reach the server" }
@@ -421,6 +422,7 @@ class Phase3IntegrationTest {
         requireModel()
         cloudSyncService.setSyncEnabled(true)
         cloudSyncService.initialize("test_user").getOrThrow()
+        cloudSyncService.unlock("integration passphrase").getOrThrow()
         
         val testFile = File.createTempFile("full_test", ".txt")
         testFile.writeText("Complete Phase 3 integration test content about photosynthesis in plants.")

@@ -11,8 +11,9 @@ import kotlin.math.sqrt
 /**
  * Vector Database (LVDB equivalent)
  *
- * Local vector database for storing and querying embeddings.
- * Supports similarity search, metadata filtering, and persistence.
+ * Local, pure-Kotlin vector database for storing and querying embeddings: exact cosine-similarity
+ * search, metadata filtering, and persistence of each namespace to a file. The memory store
+ * ([org.ninelym.layla.memory.MemoryStore]) uses a [VectorNamespace] as its similarity index.
  */
 
 /**
@@ -317,78 +318,13 @@ class VectorDatabase(private val basePath: String) {
 }
 
 /**
- * JNI interface for native LVDB (optional optimization)
- */
-object LvdbJni {
-
-    private var isLoaded = false
-
-    fun loadLibrary(): Boolean {
-        return try {
-            if (!isLoaded) {
-                System.loadLibrary("lvdb-jni")
-                isLoaded = true
-            }
-            true
-        } catch (e: UnsatisfiedLinkError) {
-            false
-        }
-    }
-
-    fun isLibraryLoaded(): Boolean = isLoaded
-
-    // Native methods (optional - for when native lib is available)
-    @JvmStatic
-    external fun lvdb_save_embeddings(
-        dbPath: String,
-        namespace: String,
-        vector: FloatArray,
-        metadata: String
-    )
-
-    @JvmStatic
-    external fun lvdb_query_top_n_similar(
-        dbPath: String,
-        namespace: String,
-        queryVector: FloatArray,
-        n: Int
-    ): Array<Any> // Returns array of [id, similarity, metadata]
-
-    @JvmStatic
-    external fun lvdb_delete_embeddings_by_metadata(
-        dbPath: String,
-        namespace: String,
-        metadata: String
-    )
-
-    @JvmStatic
-    external fun lvdb_exists(
-        dbPath: String,
-        namespace: String,
-        key: String
-    ): Boolean
-
-    @JvmStatic
-    external fun lvdb_save_to_disk(
-        dbPath: String,
-        namespace: String
-    )
-}
-
-/**
- * Factory for creating VectorDatabase with optional native acceleration
+ * Creates [VectorDatabase] instances. The store is pure Kotlin: there is no native LVDB backend in
+ * this build, so nothing native is loaded.
  */
 object VectorDatabaseFactory {
 
     /**
-     * Create a VectorDatabase instance
-     * @param basePath Base path for persistence
-     * @param useNative Attempt to use native implementation
+     * Create a VectorDatabase persisting its namespaces as `<namespace>.lvdb` files under [basePath].
      */
-    fun create(basePath: String, useNative: Boolean = true): VectorDatabase {
-        if (useNative) {
-            LvdbJni.loadLibrary() // Try to load, ignore failure
-        }
-        return VectorDatabase(basePath)
-    }
+    fun create(basePath: String): VectorDatabase = VectorDatabase(basePath)
 }

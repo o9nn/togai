@@ -24,21 +24,18 @@ Access via: `termux.executeCommand()`, `termux.python()`, `termux.git()`
 - Host local HTTP/WebSocket servers
 - Install packages via pkg
 
-## 2. COGAI (AI Services)
-Access via: `cogai.ask()`, `cogai.chat()`, `cogai.transcribe()`
-- Multi-provider LLM (OpenAI, Anthropic, Groq, Ollama)
-- Speech-to-text transcription
-- Text-to-speech synthesis
-- Attention/presence detection
-- App usage prediction
+## 2. LANGUAGE MODEL (the app's configured model)
+Access via: `askModel()`, `LanguageModels.current()`, orchestrator LLM/SPEECH steps
+- Chat with the model configured in Model settings (one model path for the whole app)
+- Speech-to-text and text-to-speech through the configured media endpoint
 
 ## 3. TOTAL COMMANDER (File Management)
-Access via: `tc.copy()`, `tc.searchFiles()`, `tc.openCloud()`
-- File operations (copy, move, delete, rename)
+Access via: `tc.copy()`, `tc.searchFiles()`, `tc.viewFile()`, `tc.documents`
+- File operations (copy, move, delete, rename) in app-visible storage
+- Folders the user picked in Device integrations (Storage Access Framework)
 - Search files with patterns or natural language
-- Access cloud storage (Google Drive, Dropbox, OneDrive)
-- Connect to LAN/SMB network shares
-- Create/extract archives (ZIP, 7z, TAR)
+- Open, edit or send files in Total Commander (shared through FileProvider)
+- Create/extract ZIP archives
 - Sync folders between locations
 - Watch directories for changes
 
@@ -46,8 +43,8 @@ Access via: `tc.copy()`, `tc.searchFiles()`, `tc.openCloud()`
 Access via: `systemIntel.getScreenContent()`, `systemIntel.executeVoiceCommand()`
 - Read text from any screen (OCR-like)
 - Detect current app and UI elements
-- Get Now Playing media info
-- Predict which apps user wants
+- Get Now Playing media info (needs notification access)
+- Rank likely next apps from usage statistics (needs usage access)
 - Navigate via voice commands
 - Click buttons, scroll, go back/home
 
@@ -55,7 +52,7 @@ Access via: `systemIntel.getScreenContent()`, `systemIntel.executeVoiceCommand()
 Access via: `orchestrator.executeWorkflow()`, `orchestrator.ask()`
 - Chain multiple steps together
 - Pass data between steps with {{stepId.output}}
-- Natural language command execution
+- Natural language command execution (every command is shown to the user for approval)
 - Predefined workflows for common tasks
 
 When helping users, suggest specific methods and provide example code when appropriate.
@@ -66,22 +63,22 @@ When helping users, suggest specific methods and provide example code when appro
      */
     val quickReference = mapOf(
         // File operations
-        "find files" to "tc.searchFiles(directory, \"*.pdf\") or tc.searchWithAI(\"tax documents from 2024\", directory, cogai)",
-        "organize files" to "tc.organizeWithAI(sourceDir, destDir, cogai)",
+        "find files" to "tc.searchFiles(directory, \"*.pdf\") or tc.searchWithAI(\"tax documents from 2024\", directory)",
+        "organize files" to "tc.organizeWithAI(sourceDir, destDir)",
         "copy files" to "tc.copy(source, destination)",
-        "backup folder" to "tc.smartBackup(sourceDir, backupDir, cogai)",
+        "backup folder" to "tc.smartBackup(sourceDir, backupDir)",
         "sync folders" to "tc.syncFolders(source, dest, SyncMode.MIRROR)",
         "zip files" to "tc.zip(listOf(file1, file2), \"archive.zip\")",
-        "open cloud" to "tc.openCloud(CloudProvider.GOOGLE_DRIVE)",
-        "access nas" to "tc.openNetworkShare(\"192.168.1.100\", \"share\", \"user\", \"pass\")",
+        "open in total commander" to "tc.viewFile(path)",
+        "picked folders" to "tc.trees() / tc.documents.copyInto(file, tc.treeDocument(uri))",
 
         // Screen operations
         "read screen" to "systemIntel.extractTextFromScreen()",
-        "summarize screen" to "systemIntel.summarizeScreenWithAI(cogai)",
+        "summarize screen" to "systemIntel.summarizeScreenWithAI()",
         "click button" to "systemIntel.clickByText(\"Button Text\")",
         "scroll down" to "systemIntel.scroll(forward = true)",
         "go back" to "systemIntel.goBack()",
-        "voice command" to "systemIntel.executeVoiceCommand(\"open settings\", cogai)",
+        "voice command" to "systemIntel.executeVoiceCommand(\"open settings\")",
         "what's playing" to "systemIntel.getCurrentMediaInfo()",
         "predict apps" to "systemIntel.getPredictedApps(5)",
 
@@ -96,16 +93,15 @@ When helping users, suggest specific methods and provide example code when appro
         "start server" to "termux.startHttpServer(8080, \"./www\")",
 
         // AI operations
-        "ask ai" to "cogai.ask(\"Your question here\")",
-        "chat with ai" to "cogai.chat(messages, model = \"llama3.2\")",
-        "transcribe audio" to "cogai.transcribe(\"/path/to/audio.mp3\")",
-        "text to speech" to "cogai.synthesize(\"Hello world\")",
+        "ask ai" to "askModel(\"Your question here\")",
+        "transcribe audio" to "WorkflowStep(\"t\", \"SPEECH\", \"transcribe\", mapOf(\"audio_path\" to path))",
+        "text to speech" to "WorkflowStep(\"s\", \"SPEECH\", \"synthesize\", mapOf(\"text\" to \"Hello world\"))",
 
         // Workflows
         "analyze repo" to "orchestrator.analyzeRepoTodos(repoUrl)",
         "setup project" to "orchestrator.setupPythonProject(name, description, packages)",
         "monitor server" to "orchestrator.monitorServer(host) { alert -> notify(alert) }",
-        "natural command" to "orchestrator.execute(\"find all PDFs and summarize them\")"
+        "natural command" to "orchestrator.execute(\"find all PDFs\", confirmation)"
     )
 
     /**
@@ -117,12 +113,10 @@ When helping users, suggest specific methods and provide example code when appro
             description = "AI categorizes and organizes your Downloads folder",
             code = """
 val tc = TotalCommanderService.getInstance(context)
-val cogai = CogAIBridge.getInstance(context)
 
 val result = tc.organizeWithAI(
-    sourceDir = tc.Paths.downloads,
-    destDir = "/storage/emulated/0/Organized",
-    cogai = cogai
+    sourceDir = tc.appStorage.path + "/Inbox",
+    destDir = tc.appStorage.path + "/Organized"
 )
 
 println(result) // Shows files moved per category
@@ -149,35 +143,32 @@ println(result.stepResults["summarize"]?.output)
             description = "Navigate Android using natural language",
             code = """
 val systemIntel = SystemIntelligenceService.getInstance()
-val cogai = CogAIBridge.getInstance(context)
 
 // "Open WiFi settings"
-val result = systemIntel?.executeVoiceCommand("open wifi settings", cogai)
+val result = systemIntel?.executeVoiceCommand("open wifi settings")
 println(result?.message)
 
 // "Scroll down and tap Connect"
-systemIntel?.executeVoiceCommand("scroll down", cogai)
-systemIntel?.executeVoiceCommand("tap Connect", cogai)
+systemIntel?.executeVoiceCommand("scroll down")
+systemIntel?.executeVoiceCommand("tap Connect")
 """.trimIndent()
         ),
 
         ExampleWorkflow(
-            name = "Smart Backup to NAS",
-            description = "Backup photos to network storage with AI naming",
+            name = "Smart Backup to a Picked Folder",
+            description = "Backup a folder with AI naming, then copy it to a folder you picked",
             code = """
 val tc = TotalCommanderService.getInstance(context)
-val cogai = CogAIBridge.getInstance(context)
 
-// Create smart backup
+// Create smart backup (a ZIP with a model-suggested name)
 val backup = tc.smartBackup(
-    sourceDir = tc.Paths.dcim,
-    backupBaseDir = "/storage/emulated/0/Backups",
-    cogai = cogai
+    sourceDir = tc.appStorage.path + "/Notes",
+    backupBaseDir = tc.appStorage.path + "/Backups"
 )
 
-// Sync to NAS
-tc.openNetworkShare("192.168.1.100", "photos", "user", "pass")
-tc.syncFolders(backup.backupPath, "smb://nas/photos", SyncMode.BACKUP)
+// Copy it into the first folder picked in Device integrations
+val folder = tc.treeDocument(tc.trees().first())
+tc.documents.copyInto(java.io.File(backup.backupPath), folder)
 """.trimIndent()
         ),
 
@@ -299,16 +290,16 @@ println("Success: ${'$'}{result.success}")
 
 **Search & Find:**
 - `tc.searchFiles(dir, "*.pdf")` - Search by pattern
-- `tc.searchWithAI("tax docs 2024", dir, cogai)` - Natural language search
+- `tc.searchWithAI("tax docs 2024", dir)` - Natural language search
 - `tc.findImages()`, `tc.findDocuments()` - Find by type
 
 **Organize:**
-- `tc.organizeWithAI(src, dest, cogai)` - AI-powered organization
+- `tc.organizeWithAI(src, dest)` - AI-powered organization
 - `tc.copy(src, dest)`, `tc.move(src, dest)`, `tc.delete(path)`
 
-**Cloud & Network:**
-- `tc.openCloud(CloudProvider.GOOGLE_DRIVE)`
-- `tc.openNetworkShare("192.168.1.1", "share", "user", "pass")`
+**Total Commander & picked folders:**
+- `tc.viewFile(path)`, `tc.editFile(path)`, `tc.sendFiles(paths)` - via FileProvider
+- `tc.trees()`, `tc.documents.copyInto(file, tc.treeDocument(uri))`, `tc.documents.syncInto(dir, folder, mode)`
 - `tc.syncFolders(src, dest, SyncMode.MIRROR)`
 
 **Archives:**
@@ -322,20 +313,20 @@ println("Success: ${'$'}{result.success}")
 **Read Screen:**
 - `systemIntel.extractTextFromScreen()` - Get all visible text
 - `systemIntel.getScreenContent()` - Full screen snapshot
-- `systemIntel.summarizeScreenWithAI(cogai)` - AI summary
+- `systemIntel.summarizeScreenWithAI()` - AI summary
 
 **Navigate:**
 - `systemIntel.clickByText("Button")` - Click element
 - `systemIntel.scroll(forward = true)` - Scroll
 - `systemIntel.goBack()`, `systemIntel.goHome()`
-- `systemIntel.executeVoiceCommand("open settings", cogai)`
+- `systemIntel.executeVoiceCommand("open settings")`
 
 **Context:**
-- `systemIntel.getCurrentMediaInfo()` - Now Playing
-- `systemIntel.getPredictedApps(5)` - App suggestions
+- `systemIntel.getCurrentMediaInfo()` - Now Playing (notification access)
+- `systemIntel.getPredictedApps(5)` - App suggestions (usage access)
 - `systemIntel.observeScreenChanges()` - Watch for changes
 
-**Requires:** Enable Accessibility Service in Android Settings
+**Requires:** the permissions in Device integrations
 """.trimIndent()
 
     private fun getTermuxHelp() = """
@@ -359,26 +350,21 @@ println("Success: ${'$'}{result.success}")
 - `termux.scheduleCronJob("0 * * * *", "script.sh")`
 - `termux.installPackage("python")`
 
-**Requires:** Termux app from F-Droid
+**Requires:** Termux app from F-Droid, the Termux permission (Device integrations) and
+`allow-external-apps=true` in `~/.termux/termux.properties`
 """.trimIndent()
 
     private fun getAIHelp() = """
-## AI Services (CogAI)
+## AI Services (configured model)
 
 **Chat:**
-- `cogai.ask("Your question")` - Simple question
-- `cogai.chat(messages, model, provider)` - Full chat
-- `cogai.chatStream(messages)` - Streaming response
+- `askModel("Your question")` - Simple question to the configured model
+- `LanguageModels.current()` - The model itself (chat, streaming)
 
-**Providers:** OpenAI, Anthropic, Groq, Ollama
-- `cogai.setDefaultProvider("ollama")`
-- `cogai.configureProvider("openai", apiKey)`
+**Speech (configured media endpoint):**
+- SPEECH workflow steps `transcribe` and `synthesize`
 
-**Speech:**
-- `cogai.transcribe("/path/audio.mp3")` - Speech-to-text
-- `cogai.synthesize("Hello world")` - Text-to-speech
-
-**Requires:** CogAI installed via `cogai.install()`
+**Requires:** a model endpoint set in Model settings
 """.trimIndent()
 
     private fun getWorkflowHelp() = """
@@ -386,7 +372,7 @@ println("Success: ${'$'}{result.success}")
 
 **Quick Actions:**
 - `orchestrator.ask("How do I...")` - Ask with context
-- `orchestrator.execute("find all PDFs")` - Natural language
+- `orchestrator.execute("find all PDFs", confirmation)` - Natural language (user approves the command)
 
 **Predefined Workflows:**
 - `orchestrator.analyzeRepoTodos(repoUrl)`
@@ -403,7 +389,7 @@ val steps = listOf(
 orchestrator.executeWorkflow(steps)
 ```
 
-**Services:** TERMUX, LLM, SPEECH, FILE, SYSTEM_INTELLIGENCE
+**Services:** TERMUX, LLM, SPEECH, FILE
 """.trimIndent()
 
     private fun getOverview() = """
@@ -412,8 +398,8 @@ orchestrator.executeWorkflow(steps)
 Togai+ combines 5 powerful integrations:
 
 1. **Termux** - Full Linux environment on Android
-2. **CogAI** - Multi-provider AI (OpenAI, Anthropic, Ollama)
-3. **Total Commander** - Advanced file management & cloud
+2. **Language model** - the model configured in Model settings
+3. **Total Commander** - File management, picked folders, hand-off to Total Commander
 4. **System Intelligence** - Screen reading & voice control
 5. **Orchestrator** - Workflow automation engine
 
@@ -427,8 +413,8 @@ togaiPlus.initialize { status -> Log.d("Setup", status) }
 // Ask anything
 val answer = togaiPlus.ask("How do I organize my files?")
 
-// Execute natural language commands
-togaiPlus.execute("backup my photos to the NAS")
+// Execute natural language commands (the UI confirms each command)
+togaiPlus.execute("list my largest files") { command, _ -> askUser(command) }
 ```
 
 Type a topic for specific help: files, screen, linux, ai, workflow
@@ -438,8 +424,7 @@ Type a topic for specific help: files, screen, linux, ai, workflow
      * Generate contextual help based on current screen
      */
     suspend fun getContextualSuggestions(
-        systemIntel: SystemIntelligenceService?,
-        cogai: CogAIBridge
+        systemIntel: SystemIntelligenceService?
     ): List<String> {
         val content = systemIntel?.getScreenContent()
         val suggestions = mutableListOf<String>()
@@ -457,7 +442,7 @@ Type a topic for specific help: files, screen, linux, ai, workflow
             if (screen.packageName.contains("browser") ||
                 screen.packageName.contains("chrome")) {
                 suggestions.add("Try: systemIntel.extractTextFromScreen() to capture page content")
-                suggestions.add("Try: cogai.ask() to summarize what you're reading")
+                suggestions.add("Try: askModel() to summarize what you're reading")
             }
 
             // Terminal detected

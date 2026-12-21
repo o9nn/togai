@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     kotlin("android")
@@ -20,6 +22,9 @@ android {
         
         ndk {
             abiFilters += listOf("arm64-v8a")
+            // Extra ABIs for testing on an emulator, e.g. -Ptogai.extraAbis=x86_64 (not shipped)
+            (project.findProperty("togai.extraAbis") as String?)?.split(',')?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }?.let { abiFilters += it }
         }
         
         externalNativeBuild {
@@ -29,6 +34,13 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DANDROID_PLATFORM=android-26"
                 )
+                // Optional: build llama.cpp from a local checkout (at the pinned commit) instead of
+                // fetching it: -Ptogai.llamaCppSourceDir=/path/to/llama.cpp
+                (project.findProperty("togai.llamaCppSourceDir") as String?)?.let {
+                    arguments += "-DFETCHCONTENT_SOURCE_DIR_LLAMA_CPP=$it"
+                }
+                // Optional: cap parallel native compile jobs, e.g. -Ptogai.nativeJobs=2
+                (project.findProperty("togai.nativeJobs") as String?)?.let { arguments += "-DTOGAI_MAX_JOBS=$it" }
             }
         }
     }
@@ -97,16 +109,26 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            // Robolectric reads the merged manifest and resources
+            isIncludeAndroidResources = true
+        }
+    }
+
     lint {
         abortOnError = false
         checkReleaseBuilds = false
     }
 
-    // Configure CMake for native library builds
+    // Native libraries: llama.cpp (fetched at the pinned release), its ggml, the llama.cpp JNI
+    // bridge and the ggml neural-symbolic kernel. Needs CMake 3.31.6 (sdkmanager "cmake;3.31.6", or
+    // cmake.dir=<CMake 3.31.6 install with ninja in bin/> in local.properties), the NDK, and git
+    // with access to github.com for the llama.cpp fetch.
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.31.5"
+            version = "3.31.6"
         }
     }
 }
@@ -135,6 +157,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.7.0")
     implementation("androidx.lifecycle:lifecycle-livedata-ktx:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
     
     // Jetpack Compose
     implementation(platform("androidx.compose:compose-bom:2024.02.00"))
@@ -218,10 +241,9 @@ dependencies {
     // Logging
     implementation("com.jakewharton.timber:timber:5.0.1")
     
-    // React Native Integration
-    implementation("com.facebook.react:react-android:0.73.4")
-    implementation("com.facebook.react:hermes-android:0.73.4")
-    
+    // Storage Access Framework trees chosen by the user (Total Commander integration)
+    implementation("androidx.documentfile:documentfile:1.0.1")
+
     // MMKV Storage
     implementation("com.tencent:mmkv:1.3.3")
     
@@ -233,8 +255,15 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.0")
     testImplementation("androidx.arch.core:core-testing:2.2.0")
     testImplementation("io.mockk:mockk:1.13.9")
+    // Android framework in JVM unit tests (Context, ContentResolver, notifications, Room, WorkManager)
+    testImplementation("org.robolectric:robolectric:4.11.1")
+    testImplementation("androidx.test:core-ktx:1.5.0")
+    testImplementation("androidx.test.ext:junit-ktx:1.1.5")
+    testImplementation("androidx.work:work-testing:2.9.0")
+    testImplementation("androidx.room:room-testing:2.6.1")
     
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.02.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
@@ -253,6 +282,25 @@ tasks.withType<Test>().configureEach {
         showStandardStreams = false
     }
 }
+
+// Host (linux-x86_64) build of the JNI libraries for the JVM tests in org.ninelym.nativehost:
+//   gradle :app:buildHostNative :app:testDebugUnitTest --tests 'org.ninelym.nativehost.*'
+// Output: app/build/host-native/bin. Uses cmake.dir from local.properties when set, else cmake on PATH.
+val buildHostNative by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds libllama-jni and libggml-neural-symbolic for the host JVM (tests load them with System.load)"
+    val script = file("src/main/cpp/build-host.sh")
+    inputs.dir("src/main/cpp")
+    outputs.dir(layout.buildDirectory.dir("host-native/bin"))
+    commandLine("bash", script.absolutePath)
+    val localProps = rootProject.file("local.properties")
+    if (localProps.isFile) {
+        val props = Properties().apply { localProps.inputStream().use { load(it) } }
+        props.getProperty("cmake.dir")?.let { environment("CMAKE", "$it/bin/cmake") }
+    }
+    (project.findProperty("togai.llamaCppSourceDir") as String?)?.let { environment("LLAMA_CPP_SOURCE_DIR", it) }
+}
+tasks.withType<Test>().configureEach { mustRunAfter(buildHostNative) }
 
 // Apply Google Services plugin
 apply(plugin = "com.google.gms.google-services")

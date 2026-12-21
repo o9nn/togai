@@ -23,14 +23,16 @@ import java.io.File
  * - Language models (LLaMA via GGML)
  * - Image generation (Stable Diffusion)
  * - Speech processing (Kaldi, Piper)
- * - Quantum neural processing
+ * - Quantum circuit simulation (small state-vector simulator, on request only)
  * - Cognitive reasoning
  */
 class MultimodalOrchestrator(
     private val memoryOptimizer: MemoryOptimizer,
     private val performanceMonitor: PerformanceMonitor,
     private val quantumProcessor: QuantumNeuralProcessor,
-    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
+    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
+    /** Server for speech and image models (the media endpoint, which may differ from the chat one). */
+    private val mediaEndpointProvider: () -> Result<OpenAICompatibleModel> = { LanguageModels.currentMediaEndpoint() }
 ) {
     private val TAG = "MultimodalOrchestrator"
     
@@ -45,171 +47,128 @@ class MultimodalOrchestrator(
             "answering clearly, warmly and concisely."
     )
 
-    // Modality engines
-    private var languageModelLoaded = false
-    private var imageGeneratorLoaded = false
-    private var speechProcessorLoaded = false
-    private var quantumProcessorInitialized = false
-    
+    // Availability as measured by the most recent probe (each request probes again)
+    @Volatile private var languageModelLoaded = false
+    @Volatile private var imageGeneratorLoaded = false
+    @Volatile private var speechProcessorLoaded = false
+    @Volatile private var quantumProcessorInitialized = false
+
     /**
-     * Initialize all AI modalities
+     * Initialize the orchestrator: starts the quantum processor and takes a first availability
+     * reading. Model availability is not fixed here; every request checks it again, so a model
+     * server started (or reconfigured) later is used as soon as it answers.
      */
     suspend fun initialize() = withContext(Dispatchers.Default) {
         Log.i(TAG, "Initializing multimodal AI orchestrator...")
-        
         try {
-            // Initialize quantum processor
-            quantumProcessor.initialize(numQubits = 64)
+            quantumProcessor.initialize()
             quantumProcessorInitialized = true
-            
-            // Check memory availability for models
-            val availableMemory = memoryOptimizer.memoryStats.value.availableMemoryMB
-            Log.i(TAG, "Available memory: ${availableMemory}MB")
-            
-            // Load models based on available memory
-            if (availableMemory > 2000) {
-                loadAllModalities()
-            } else if (availableMemory > 1000) {
-                loadEssentialModalities()
-            } else {
-                loadMinimalModalities()
-            }
-            
-            updateOrchestrationState()
+            Log.i(TAG, "Available memory: ${memoryOptimizer.memoryStats.value.availableMemoryMB}MB")
+            checkAvailability()
             Log.i(TAG, "Multimodal orchestrator initialized successfully")
-            
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize orchestrator", e)
             throw e
         }
     }
-    
+
     /**
-     * Load all AI modalities (high memory mode)
+     * Probes every modality now (the chat model on the chat endpoint, image generation and speech on
+     * the media endpoint) and returns what is available.
      */
-    private suspend fun loadAllModalities() {
-        Log.i(TAG, "Loading all modalities (high memory mode)")
-        
-        coroutineScope {
-            launch { loadLanguageModel() }
-            launch { loadImageGenerator() }
-            launch { loadSpeechProcessor() }
-        }
-    }
-    
-    /**
-     * Load essential modalities (medium memory mode)
-     */
-    private suspend fun loadEssentialModalities() {
-        Log.i(TAG, "Loading essential modalities (medium memory mode)")
-        
-        loadLanguageModel()
-        loadSpeechProcessor()
-    }
-    
-    /**
-     * Load minimal modalities (low memory mode)
-     */
-    private suspend fun loadMinimalModalities() {
-        Log.i(TAG, "Loading minimal modalities (low memory mode)")
-        
-        loadLanguageModel()
-    }
-    
-    /**
-     * Load language model (LLaMA)
-     */
-    private suspend fun loadLanguageModel() {
-        performanceMonitor.measureOperation("load_language_model") {
-            languageModelLoaded = endpointServing()
-            if (languageModelLoaded) Log.i(TAG, "✓ Language model serving")
-            else Log.w(TAG, "✗ No language model serving at the configured endpoint")
-        }
+    suspend fun checkAvailability(): OrchestrationCapabilities = coroutineScope {
+        val language = async { languageUnavailableReason() }
+        val media = async { mediaUnavailableReason() }
+        val mediaReason = media.await()
+        languageModelLoaded = language.await() == null
+        imageGeneratorLoaded = mediaReason == null
+        speechProcessorLoaded = mediaReason == null
+        updateOrchestrationState()
+        getCapabilities()
     }
 
-    /** True when the configured model server answers and lists the configured model. */
-    private suspend fun endpointServing(): Boolean {
-        val model = modelProvider().getOrElse { return false }
-        val endpoint = model as? OpenAICompatibleModel ?: return true
-        return endpoint.listModels().map { served -> served.isEmpty() || model.modelId in served }.getOrDefault(false)
-    }
-    
-    /**
-     * Load image generator (Stable Diffusion)
-     */
-    private suspend fun loadImageGenerator() {
-        performanceMonitor.measureOperation("load_image_generator") {
-            // Served by the same endpoint's /images/generations; failures surface per request
-            imageGeneratorLoaded = endpointServing()
-            Log.i(TAG, if (imageGeneratorLoaded) "✓ Image endpoint reachable" else "✗ Image endpoint unavailable")
+    /** Null when the configured chat model server answers and serves the configured model; otherwise why not. */
+    private suspend fun languageUnavailableReason(): String? {
+        val model = modelProvider().getOrElse { return "no language model is serving: ${it.message}" }
+        val endpoint = model as? OpenAICompatibleModel ?: return null
+        val served = endpoint.listModels().getOrElse {
+            return "no language model is serving at ${endpoint.config.baseUrl}: ${it.message ?: it.javaClass.simpleName}"
         }
+        return if (served.isEmpty() || model.modelId in served) null
+        else "no language model is serving: ${model.modelId} is not served by ${endpoint.config.baseUrl} (serving: $served)"
     }
-    
-    /**
-     * Load speech processor (Kaldi + Piper)
-     */
-    private suspend fun loadSpeechProcessor() {
-        performanceMonitor.measureOperation("load_speech_processor") {
-            // Served by the same endpoint's /audio/transcriptions; failures surface per request
-            speechProcessorLoaded = endpointServing()
-            Log.i(TAG, if (speechProcessorLoaded) "✓ Speech endpoint reachable" else "✗ Speech endpoint unavailable")
-        }
+
+    /** Null when the media endpoint (speech and image models) answers; otherwise why not. */
+    private suspend fun mediaUnavailableReason(): String? {
+        val endpoint = mediaEndpointProvider().getOrElse { return "no media endpoint is configured: ${it.message}" }
+        return endpoint.listModels().fold(
+            onSuccess = { null },
+            onFailure = { "the media endpoint ${endpoint.config.baseUrl} is not reachable: ${it.message ?: it.javaClass.simpleName}" }
+        )
     }
-    
+
     /**
-     * Process multimodal input
+     * Process multimodal input. Availability of each requested modality is checked for this
+     * request; each modality runs concurrently and its result or failure is recorded on its own.
      */
     suspend fun processMultimodal(request: MultimodalRequest): MultimodalResponse {
         return performanceMonitor.measureOperation("multimodal_processing") {
+            val started = System.currentTimeMillis()
             try {
-                val results = mutableMapOf<Modality, Any>()
-                
-                // Process each requested modality
+                val results = java.util.concurrent.ConcurrentHashMap<Modality, Any>()
+                val errors = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
                 coroutineScope {
-                    if (request.textInput != null && languageModelLoaded) {
-                        launch {
-                            results[Modality.LANGUAGE] = processLanguage(request.textInput)
+                    // Probe only what this request needs, now
+                    val languageCheck = if (request.textInput != null) async { languageUnavailableReason() } else null
+                    val mediaCheck = if (request.imagePrompt != null || request.audioInput != null) {
+                        async { mediaUnavailableReason() }
+                    } else null
+                    val languageReason = languageCheck?.await()
+                    val mediaReason = mediaCheck?.await()
+                    languageCheck?.let { languageModelLoaded = languageReason == null }
+                    mediaCheck?.let { imageGeneratorLoaded = mediaReason == null; speechProcessorLoaded = mediaReason == null }
+                    updateOrchestrationState()
+
+                    suspend fun runModality(modality: Modality, block: suspend () -> Any) {
+                        try {
+                            results[modality] = block()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            errors += "${modality.name.lowercase()} failed: ${e.message ?: e.javaClass.simpleName}"
                         }
                     }
-                    
-                    if (request.imagePrompt != null && imageGeneratorLoaded) {
-                        launch {
-                            results[Modality.IMAGE] = generateImage(request.imagePrompt)
-                        }
+
+                    request.textInput?.let { text ->
+                        if (languageReason != null) errors += languageReason
+                        else launch { runModality(Modality.LANGUAGE) { processLanguage(text) } }
                     }
-                    
-                    if (request.audioInput != null && speechProcessorLoaded) {
-                        launch {
-                            results[Modality.SPEECH] = processSpeech(request.audioInput)
-                        }
+                    request.imagePrompt?.let { prompt ->
+                        if (mediaReason != null) errors += "no image model is serving: $mediaReason"
+                        else launch { runModality(Modality.IMAGE) { generateImage(prompt) } }
                     }
-                    
-                    if (request.quantumProcessing && quantumProcessorInitialized) {
-                        launch {
-                            results[Modality.QUANTUM] = processQuantum(request)
-                        }
+                    request.audioInput?.let { audio ->
+                        if (mediaReason != null) errors += "no speech model is serving: $mediaReason"
+                        else launch { runModality(Modality.SPEECH) { processSpeech(audio) } }
                     }
-                }
-                
-                // A requested modality whose model isn't serving is a failure, never a silent success
-                val unavailable = buildList {
-                    if (request.textInput != null && !languageModelLoaded) add("no language model is serving")
-                    if (request.imagePrompt != null && !imageGeneratorLoaded) add("no image model is serving")
-                    if (request.audioInput != null && !speechProcessorLoaded) add("no speech model is serving")
-                    if (request.quantumProcessing && !quantumProcessorInitialized) add("the quantum processor is not initialized")
+                    if (request.quantumProcessing) {
+                        if (!quantumProcessorInitialized) errors += "the quantum processor is not initialized"
+                        else launch { runModality(Modality.QUANTUM) { processQuantum(request) } }
+                    }
                 }
 
-                // Fuse multimodal results
-                val fusedResult = fuseMultimodalResults(results)
-                
+                val finalResults = results.toMap()
                 MultimodalResponse(
-                    results = results,
-                    fusedResult = fusedResult,
-                    success = unavailable.isEmpty(),
-                    error = unavailable.takeIf { it.isNotEmpty() }?.joinToString("; "),
-                    processingTimeMs = System.currentTimeMillis()
+                    results = finalResults,
+                    fusedResult = fuseMultimodalResults(finalResults),
+                    // A requested modality that failed or isn't serving is a failure, never a silent success
+                    success = errors.isEmpty(),
+                    error = errors.toList().takeIf { it.isNotEmpty() }?.joinToString("; "),
+                    processingTimeMs = System.currentTimeMillis() - started
                 )
-                
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Multimodal processing error", e)
                 MultimodalResponse(
@@ -233,7 +192,7 @@ class MultimodalOrchestrator(
      * Generate image from prompt
      */
     private suspend fun generateImage(prompt: String): ImageResult {
-        val endpoint = LanguageModels.currentMediaEndpoint().getOrThrow()
+        val endpoint = mediaEndpointProvider().getOrThrow()
         val bytes = endpoint.generateImage(prompt, size = "512x512").getOrThrow()
         val file = withContext(Dispatchers.IO) {
             File(System.getProperty("java.io.tmpdir"), "togai_image_${System.currentTimeMillis()}.png").apply { writeBytes(bytes) }
@@ -245,7 +204,7 @@ class MultimodalOrchestrator(
      * Process speech input
      */
     private suspend fun processSpeech(audioData: ByteArray): SpeechResult {
-        val endpoint = LanguageModels.currentMediaEndpoint().getOrThrow()
+        val endpoint = mediaEndpointProvider().getOrThrow()
         val audio = withContext(Dispatchers.IO) {
             File.createTempFile("togai_audio_", ".wav").apply { writeBytes(audioData); deleteOnExit() }
         }
@@ -276,6 +235,7 @@ class MultimodalOrchestrator(
         val tensor = CognitiveTensor.fromArray(FloatArray(dims) { (folded[it] - lo) / span })
         
         val quantumResult = quantumProcessor.processQuantum(tensor)
+        check(quantumResult.success) { "Quantum circuit simulation failed: ${quantumResult.error}" }
         
         return QuantumResult(
             coherence = quantumResult.coherence,
@@ -324,7 +284,8 @@ class MultimodalOrchestrator(
     }
     
     /**
-     * Get orchestration capabilities
+     * Capabilities as measured by the most recent availability probe ([checkAvailability] or the
+     * last request); call [checkAvailability] for a fresh reading.
      */
     fun getCapabilities(): OrchestrationCapabilities {
         return OrchestrationCapabilities(
@@ -421,7 +382,8 @@ data class SpeechResult(
 )
 
 /**
- * Quantum processing result
+ * Measurements of the quantum circuit simulation (see [QuantumNeuralProcessor]): normalised
+ * l1 coherence, entanglement entropy in bits and interference (total-variation distance).
  */
 data class QuantumResult(
     val coherence: Float,

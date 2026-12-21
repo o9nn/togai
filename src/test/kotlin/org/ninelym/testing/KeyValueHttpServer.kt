@@ -8,7 +8,7 @@ import kotlin.concurrent.thread
 
 /**
  * A small real HTTP/1.1 key/value store for tests of networked services: `PUT path` stores the
- * body, `GET path` returns it (404 if absent), `GET /` answers 200. One request per connection.
+ * body, `GET path` returns it (404 if absent), `DELETE path` removes it, `GET /` answers 200. One request per connection.
  */
 class KeyValueHttpServer : AutoCloseable {
     val stored = ConcurrentHashMap<String, ByteArray>()
@@ -45,6 +45,7 @@ class KeyValueHttpServer : AutoCloseable {
         val body = ByteArray(length).also { var read = 0; while (read < length) read += input.read(it, read, length - read) }
         val (status, response) = when {
             method == "PUT" -> { stored[path] = body; "200 OK" to ByteArray(0) }
+            method == "DELETE" -> { stored.remove(path); "200 OK" to ByteArray(0) }
             method == "GET" && path == "/" -> "200 OK" to ByteArray(0)
             method == "GET" -> stored[path]?.let { "200 OK" to it } ?: ("404 Not Found" to ByteArray(0))
             else -> "405 Method Not Allowed" to ByteArray(0)

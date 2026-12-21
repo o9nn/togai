@@ -17,6 +17,7 @@ class TensorFragmentProcessor {
     /**
      * Create a tensor fragment from cognitive tensor
      */
+    @Synchronized
     fun createFragment(id: String, tensor: CognitiveTensor): TensorFragment {
         val fragment = TensorFragment(
             id = id,
@@ -30,6 +31,7 @@ class TensorFragmentProcessor {
     /**
      * Process tensor through transformation pipeline
      */
+    @Synchronized
     fun processTensor(tensor: CognitiveTensor, operations: List<TensorOperation>): CognitiveTensor {
         return operations.fold(tensor) { acc, operation ->
             operation.apply(acc)
@@ -39,6 +41,7 @@ class TensorFragmentProcessor {
     /**
      * Combine multiple tensor fragments
      */
+    @Synchronized
     fun combineFragments(fragmentIds: List<String>, combiner: TensorCombiner): CognitiveTensor? {
         val tensors = fragmentIds.mapNotNull { fragments[it]?.tensor }
         if (tensors.isEmpty()) return null
@@ -49,6 +52,7 @@ class TensorFragmentProcessor {
     /**
      * Get tensor fragments by attention threshold
      */
+    @Synchronized
     fun getActiveFragments(minAttention: Float = 0.3f): List<TensorFragment> {
         return fragments.values.filter { 
             it.tensor.computeAttentionWeight() >= minAttention 
@@ -58,6 +62,7 @@ class TensorFragmentProcessor {
     /**
      * Convert atom to tensor fragment
      */
+    @Synchronized
     fun atomToFragment(atom: Atom): TensorFragment {
         return TensorFragment(
             id = atom.id,
@@ -67,9 +72,26 @@ class TensorFragmentProcessor {
         )
     }
     
+    /** Every stored fragment, in insertion order. */
+    @Synchronized
+    fun getAllFragments(): List<TensorFragment> = fragments.values.toList()
+
+    /** Store [fragment] under its id, replacing any fragment with the same id. */
+    @Synchronized
+    fun putFragment(fragment: TensorFragment) {
+        fragments[fragment.id] = fragment
+    }
+
+    /** Remove every stored fragment. */
+    @Synchronized
+    fun clear() {
+        fragments.clear()
+    }
+
     /**
      * Cleanup old fragments based on age and attention
      */
+    @Synchronized
     fun cleanup(maxAge: Long = 3600000, minAttention: Float = 0.1f) {
         val currentTime = System.currentTimeMillis()
         fragments.entries.removeAll { (_, fragment) ->

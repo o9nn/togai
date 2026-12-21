@@ -1,388 +1,310 @@
 package org.ninelym.quantum
 
-import android.util.Log
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.ninecog.cognitive.CognitiveTensor
-import kotlin.math.*
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Quantum Neural Network Processor
- * 
- * Implements quantum-inspired neural processing using the Layla QNN native library
- * Provides quantum entanglement simulation, superposition states, and quantum gates
+ * A small, exact state-vector quantum circuit simulator used as a "quantum feature map".
+ *
+ * Nothing here is quantum hardware and there is no native library: the processor keeps the full
+ * complex state vector of `n` qubits (2^n amplitudes) in Kotlin and applies real unitary gates to
+ * it, so it is limited to [MAX_QUBITS] qubits (4096 amplitudes); larger registers are rejected.
+ *
+ * [processVector] encodes an input vector into the circuit
+ *
+ * ```
+ * |0…0⟩ → RY(πx₀)…RY(πxₙ₋₁) → CNOT(0→1)…CNOT(n-2→n-1) → RZ(πx₀)… → RY(πxₙ)…RY(πx₂ₙ₋₁)
+ * ```
+ *
+ * (input components are clamped to [0, 1] and reused cyclically when the vector is shorter than
+ * the number of angles) and measures the resulting state exactly:
+ * - [QuantumProcessingResult.measurement]: P(qubit i = 1) for every qubit;
+ * - [QuantumProcessingResult.entanglement]: von Neumann entanglement entropy (bits) of the
+ *   bipartition first ⌊n/2⌋ qubits | rest, between 0 (product state) and ⌊n/2⌋;
+ * - [QuantumProcessingResult.coherence]: normalised l1-norm of coherence of the final state in
+ *   the computational basis, (Σ|aᵢ|)² − 1 divided by its maximum 2ⁿ − 1, in [0, 1];
+ * - [QuantumProcessingResult.interference]: total-variation distance between the real output
+ *   distribution and the one obtained when the last RY layer acts on probabilities instead of
+ *   amplitudes (i.e. with the phases discarded), in [0, 1] — how much the outcome depends on
+ *   amplitudes interfering.
  */
 class QuantumNeuralProcessor {
-    private val TAG = "QuantumNeuralProcessor"
-    
-    private val _quantumState = MutableStateFlow(QuantumSystemState())
-    val quantumState: StateFlow<QuantumSystemState> = _quantumState.asStateFlow()
-    
-    private val processingScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
-    
-    // Quantum register (qubits)
-    private val qubits = mutableListOf<Qubit>()
-    private val entanglementMatrix = mutableMapOf<Pair<Int, Int>, Float>()
-    
-    // Native library interface
-    private external fun nativeQuantumInference(
-        input: FloatArray,
-        qubits: Int,
-        layers: Int
-    ): FloatArray
-    
-    private external fun nativeQuantumEntangle(
-        qubit1: Int,
-        qubit2: Int,
-        strength: Float
-    ): Boolean
-    
-    private external fun nativeQuantumMeasure(
-        qubitIndex: Int
-    ): Float
-    
+
     companion object {
-        init {
-            try {
-                System.loadLibrary("laylaQNN")
-                Log.i("QuantumNeuralProcessor", "Loaded laylaQNN native library")
-            } catch (e: UnsatisfiedLinkError) {
-                Log.w("QuantumNeuralProcessor", "laylaQNN library not available; computing qubit state in Kotlin")
-            }
-        }
+        /** Largest register this simulator accepts (2^12 = 4096 complex amplitudes). */
+        const val MAX_QUBITS = 12
     }
-    
+
+    private val _quantumState = MutableStateFlow(QuantumSystemState())
+
+    /** Summary of the register and of the last processed input. */
+    val quantumState: StateFlow<QuantumSystemState> = _quantumState.asStateFlow()
+
+    private var numQubits = 0
+    private var re = DoubleArray(0)
+    private var im = DoubleArray(0)
+
     /**
-     * Initialize quantum neural network
+     * Allocate a register of [numQubits] qubits in |0…0⟩. Defaults to one qubit per
+     * [CognitiveTensor] dimension.
+     *
+     * @throws IllegalArgumentException when [numQubits] is not in 1..[MAX_QUBITS].
      */
-    fun initialize(numQubits: Int = 64) {
-        Log.i(TAG, "Initializing quantum neural processor with $numQubits qubits")
-        
-        qubits.clear()
-        entanglementMatrix.clear()
-        
-        // Initialize qubits in superposition state
-        repeat(numQubits) { i ->
-            qubits.add(Qubit(
-                index = i,
-                alpha = 1f / sqrt(2f),
-                beta = 1f / sqrt(2f),
-                phase = 0f
-            ))
+    fun initialize(numQubits: Int = CognitiveTensor.TENSOR_DIMENSIONS) {
+        require(numQubits in 1..MAX_QUBITS) {
+            "The state-vector simulator supports 1..$MAX_QUBITS qubits, not $numQubits"
         }
-        
-        updateQuantumState()
+        this.numQubits = numQubits
+        resetState()
+        _quantumState.value = QuantumSystemState(numQubits = numQubits)
     }
-    
+
+    /** Whether [initialize] has allocated a register. */
+    val isInitialized: Boolean get() = numQubits > 0
+
+    /** Run the circuit on the values of [tensor] (see the class documentation). */
+    suspend fun processQuantum(tensor: CognitiveTensor): QuantumProcessingResult = processVector(tensor.toArray())
+
     /**
-     * Process cognitive tensor through quantum neural network
+     * Run the encoding circuit on [input] and measure the final state. Fails (success = false
+     * with an error) when the register is not initialized or [input] is empty.
      */
-    suspend fun processQuantum(tensor: CognitiveTensor): QuantumProcessingResult {
-        return withContext(Dispatchers.Default) {
-            try {
-                val startTime = System.currentTimeMillis()
-                
-                // Convert tensor to quantum state
-                val quantumInput = tensorToQuantumState(tensor)
-                
-                // Apply quantum gates
-                applyQuantumGates(quantumInput)
-                
-                // Perform quantum interference
-                val interference = computeQuantumInterference()
-                
-                // Measure quantum state
-                val measurement = measureQuantumState()
-                
-                // Apply quantum entanglement effects
-                val entanglementEffect = computeEntanglementEffect()
-                
-                val processingTime = System.currentTimeMillis() - startTime
-                
-                QuantumProcessingResult(
-                    quantumState = quantumInput,
-                    interference = interference,
-                    measurement = measurement,
-                    entanglement = entanglementEffect,
-                    coherence = computeCoherence(),
-                    processingTimeMs = processingTime,
-                    success = true
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "Quantum processing error", e)
-                QuantumProcessingResult(success = false, error = e.message)
-            }
-        }
-    }
-    
-    /**
-     * Convert cognitive tensor to quantum state representation
-     */
-    private fun tensorToQuantumState(tensor: CognitiveTensor): QuantumState {
-        val numQubits = min(qubits.size, 64)
-        val amplitudes = FloatArray(1 shl numQubits) // 2^numQubits
-        
-        // Encode tensor values into quantum amplitudes
-        val tensorValues = tensor.toArray()
-        val scale = 1f / sqrt(tensorValues.size.toFloat())
-        
-        for (i in amplitudes.indices) {
-            if (i < tensorValues.size) {
-                amplitudes[i] = tensorValues[i] * scale
-            }
-        }
-        
-        // Normalize amplitudes
-        val norm = sqrt(amplitudes.map { it * it }.sum())
-        if (norm > 0) {
-            for (i in amplitudes.indices) {
-                amplitudes[i] /= norm
-            }
-        }
-        
-        return QuantumState(
-            amplitudes = amplitudes,
-            numQubits = numQubits,
-            isEntangled = entanglementMatrix.isNotEmpty()
-        )
-    }
-    
-    /**
-     * Apply quantum gates to qubits
-     */
-    private fun applyQuantumGates(state: QuantumState) {
-        // Apply Hadamard gates for superposition
-        for (i in 0 until state.numQubits) {
-            applyHadamardGate(i)
-        }
-        
-        // Apply rotation gates
-        for (i in 0 until state.numQubits) {
-            applyRotationGate(i, PI.toFloat() / 4)
-        }
-        
-        // Apply CNOT gates for entanglement
-        for (i in 0 until state.numQubits - 1) {
-            applyCNOTGate(i, i + 1)
-        }
-    }
-    
-    /**
-     * Apply Hadamard gate to create superposition
-     */
-    private fun applyHadamardGate(qubitIndex: Int) {
-        if (qubitIndex >= qubits.size) return
-        
-        val qubit = qubits[qubitIndex]
-        val newAlpha = (qubit.alpha + qubit.beta) / sqrt(2f)
-        val newBeta = (qubit.alpha - qubit.beta) / sqrt(2f)
-        
-        qubits[qubitIndex] = qubit.copy(alpha = newAlpha, beta = newBeta)
-    }
-    
-    /**
-     * Apply rotation gate
-     */
-    private fun applyRotationGate(qubitIndex: Int, angle: Float) {
-        if (qubitIndex >= qubits.size) return
-        
-        val qubit = qubits[qubitIndex]
-        val cos = cos(angle)
-        val sin = sin(angle)
-        
-        val newAlpha = qubit.alpha * cos - qubit.beta * sin
-        val newBeta = qubit.alpha * sin + qubit.beta * cos
-        
-        qubits[qubitIndex] = qubit.copy(alpha = newAlpha, beta = newBeta)
-    }
-    
-    /**
-     * Apply CNOT gate for entanglement
-     */
-    private fun applyCNOTGate(controlIndex: Int, targetIndex: Int) {
-        if (controlIndex >= qubits.size || targetIndex >= qubits.size) return
-        
-        val control = qubits[controlIndex]
-        val target = qubits[targetIndex]
-        
-        // If control is |1⟩, flip target
-        val controlProbability = control.beta * control.beta
-        if (controlProbability > 0.5f) {
-            qubits[targetIndex] = target.copy(
-                alpha = target.beta,
-                beta = target.alpha
+    suspend fun processVector(input: FloatArray): QuantumProcessingResult = withContext(Dispatchers.Default) {
+        val start = System.currentTimeMillis()
+        try {
+            check(isInitialized) { "The quantum processor is not initialized" }
+            require(input.isNotEmpty()) { "Quantum processing needs a non-empty input vector" }
+            val n = numQubits
+            fun angle(k: Int) = PI * input[k % input.size].coerceIn(0f, 1f)
+
+            resetState()
+            for (q in 0 until n) applyRy(q, angle(q))
+            for (q in 0 until n - 1) applyCnot(q, q + 1)
+            for (q in 0 until n) applyRz(q, angle(q))
+
+            // Phase-free reference for the interference measure: the last layer applied to probabilities
+            var classical = probabilities()
+            for (q in 0 until n) classical = stochasticRy(classical, q, angle(n + q))
+            for (q in 0 until n) applyRy(q, angle(n + q))
+
+            val probs = probabilities()
+            val interference = 0.5 * probs.indices.sumOf { abs(probs[it] - classical[it]) }
+            val entanglement = entanglementEntropy(n / 2)
+            val coherence = l1Coherence()
+            val state = QuantumState(
+                real = FloatArray(re.size) { re[it].toFloat() },
+                imag = FloatArray(im.size) { im[it].toFloat() },
+                numQubits = n,
+                isEntangled = entanglement > 1e-6
             )
+            val result = QuantumProcessingResult(
+                quantumState = state,
+                interference = interference.toFloat(),
+                measurement = FloatArray(n) { q -> marginalOne(probs, q).toFloat() },
+                entanglement = entanglement.toFloat(),
+                coherence = coherence.toFloat(),
+                processingTimeMs = System.currentTimeMillis() - start,
+                success = true
+            )
+            _quantumState.value = QuantumSystemState(
+                numQubits = n,
+                lastEntanglementBits = result.entanglement,
+                lastCoherence = result.coherence,
+                lastInterference = result.interference
+            )
+            result
+        } catch (e: Exception) {
+            QuantumProcessingResult(success = false, error = e.message, processingTimeMs = System.currentTimeMillis() - start)
         }
-        
-        // Record entanglement
-        entanglementMatrix[Pair(controlIndex, targetIndex)] = controlProbability
     }
-    
-    /**
-     * Compute quantum interference effects
-     */
-    private fun computeQuantumInterference(): Float {
-        var totalInterference = 0f
-        
-        for (i in qubits.indices) {
-            for (j in i + 1 until qubits.size) {
-                val qubit1 = qubits[i]
-                val qubit2 = qubits[j]
-                
-                // Compute interference between qubits
-                val interference = (qubit1.alpha * qubit2.alpha + qubit1.beta * qubit2.beta)
-                totalInterference += abs(interference)
-            }
-        }
-        
-        return totalInterference / (qubits.size * (qubits.size - 1) / 2f)
-    }
-    
-    /**
-     * Measure quantum state (collapse superposition)
-     */
-    private fun measureQuantumState(): FloatArray {
-        val measurements = FloatArray(qubits.size)
-        
-        for (i in qubits.indices) {
-            val qubit = qubits[i]
-            // Probability of measuring |1⟩
-            measurements[i] = qubit.beta * qubit.beta
-        }
-        
-        return measurements
-    }
-    
-    /**
-     * Compute entanglement effect across system
-     */
-    private fun computeEntanglementEffect(): Float {
-        if (entanglementMatrix.isEmpty()) return 0f
-        
-        return entanglementMatrix.values.average().toFloat()
-    }
-    
-    /**
-     * Compute quantum coherence
-     */
-    private fun computeCoherence(): Float {
-        var totalCoherence = 0f
-        
-        for (qubit in qubits) {
-            // Coherence is related to off-diagonal density matrix elements
-            val coherence = 2f * abs(qubit.alpha * qubit.beta)
-            totalCoherence += coherence
-        }
-        
-        return totalCoherence / qubits.size
-    }
-    
-    /**
-     * Entangle two qubits
-     */
-    fun entangleQubits(qubit1Index: Int, qubit2Index: Int, strength: Float = 1f) {
-        if (qubit1Index >= qubits.size || qubit2Index >= qubits.size) return
-        
-        applyCNOTGate(qubit1Index, qubit2Index)
-        entanglementMatrix[Pair(qubit1Index, qubit2Index)] = strength
-        
-        Log.d(TAG, "Entangled qubits $qubit1Index and $qubit2Index with strength $strength")
-        updateQuantumState()
-    }
-    
-    /**
-     * Reset quantum system
-     */
+
+    /** Return the register to |0…0⟩. */
     fun reset() {
-        for (i in qubits.indices) {
-            qubits[i] = Qubit(
-                index = i,
-                alpha = 1f,
-                beta = 0f,
-                phase = 0f
-            )
-        }
-        entanglementMatrix.clear()
-        updateQuantumState()
+        if (isInitialized) resetState()
     }
-    
-    /**
-     * Update quantum system state
-     */
-    private fun updateQuantumState() {
-        _quantumState.value = QuantumSystemState(
-            numQubits = qubits.size,
-            entangledPairs = entanglementMatrix.size,
-            averageCoherence = computeCoherence(),
-            totalInterference = computeQuantumInterference()
-        )
-    }
-    
-    /**
-     * Get quantum system statistics
-     */
-    fun getStatistics(): QuantumStatistics {
-        return QuantumStatistics(
-            numQubits = qubits.size,
-            numEntanglements = entanglementMatrix.size,
-            averageCoherence = computeCoherence(),
-            totalInterference = computeQuantumInterference(),
-            qubitsInSuperposition = qubits.count { 
-                abs(it.alpha * it.beta) > 0.1f 
-            }
-        )
-    }
-    
-    /**
-     * Shutdown quantum processor
-     */
+
+    /** Release the register. */
     fun shutdown() {
-        processingScope.cancel()
-        qubits.clear()
-        entanglementMatrix.clear()
+        numQubits = 0
+        re = DoubleArray(0)
+        im = DoubleArray(0)
+        _quantumState.value = QuantumSystemState()
+    }
+
+    // ----- state vector -----
+
+    private fun resetState() {
+        re = DoubleArray(1 shl numQubits)
+        im = DoubleArray(1 shl numQubits)
+        re[0] = 1.0
+    }
+
+    /** RY(θ) = [[cos θ/2, −sin θ/2], [sin θ/2, cos θ/2]] on qubit [q] (bit q of the basis index). */
+    private fun applyRy(q: Int, theta: Double) {
+        val c = cos(theta / 2); val s = sin(theta / 2)
+        val bit = 1 shl q
+        for (i in re.indices) {
+            if (i and bit != 0) continue
+            val j = i or bit
+            val r0 = re[i]; val i0 = im[i]; val r1 = re[j]; val i1 = im[j]
+            re[i] = c * r0 - s * r1; im[i] = c * i0 - s * i1
+            re[j] = s * r0 + c * r1; im[j] = s * i0 + c * i1
+        }
+    }
+
+    /** RZ(θ) = diag(e^{−iθ/2}, e^{iθ/2}) on qubit [q]. */
+    private fun applyRz(q: Int, theta: Double) {
+        val bit = 1 shl q
+        for (i in re.indices) {
+            val phi = if (i and bit == 0) -theta / 2 else theta / 2
+            val c = cos(phi); val s = sin(phi)
+            val r = re[i]; val m = im[i]
+            re[i] = r * c - m * s
+            im[i] = r * s + m * c
+        }
+    }
+
+    /** CNOT: flips [target] in every basis state whose [control] bit is 1. */
+    private fun applyCnot(control: Int, target: Int) {
+        val cb = 1 shl control; val tb = 1 shl target
+        for (i in re.indices) {
+            if (i and cb != 0 && i and tb == 0) {
+                val j = i or tb
+                val r = re[i]; re[i] = re[j]; re[j] = r
+                val m = im[i]; im[i] = im[j]; im[j] = m
+            }
+        }
+    }
+
+    private fun probabilities(): DoubleArray = DoubleArray(re.size) { re[it] * re[it] + im[it] * im[it] }
+
+    /** The RY layer acting on a probability vector: transition probabilities |U_ij|². */
+    private fun stochasticRy(p: DoubleArray, q: Int, theta: Double): DoubleArray {
+        val c2 = cos(theta / 2).let { it * it }; val s2 = 1 - c2
+        val bit = 1 shl q
+        val out = p.copyOf()
+        for (i in p.indices) {
+            if (i and bit != 0) continue
+            val j = i or bit
+            out[i] = c2 * p[i] + s2 * p[j]
+            out[j] = s2 * p[i] + c2 * p[j]
+        }
+        return out
+    }
+
+    private fun marginalOne(p: DoubleArray, q: Int): Double {
+        val bit = 1 shl q
+        return p.indices.filter { it and bit != 0 }.sumOf { p[it] }
+    }
+
+    private fun l1Coherence(): Double {
+        val dim = re.size
+        if (dim < 2) return 0.0
+        val sumAbs = re.indices.sumOf { hypot(re[it], im[it]) }
+        return ((sumAbs * sumAbs - 1.0) / (dim - 1)).coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Von Neumann entropy (bits) of the reduced state of the lowest [k] qubits. The reduced
+     * density matrix ρ = A A† (A: 2^k × 2^(n−k) amplitude matrix) is Hermitian; its eigenvalues are
+     * found with the Jacobi method on the real symmetric embedding [[Re ρ, −Im ρ], [Im ρ, Re ρ]],
+     * whose spectrum is ρ's with every eigenvalue doubled.
+     */
+    internal fun entanglementEntropy(k: Int): Double {
+        if (k <= 0 || k >= numQubits) return 0.0
+        val dA = 1 shl k
+        val dB = 1 shl (numQubits - k)
+        // index = a + dA * b  (qubits 0..k-1 are subsystem A)
+        val rhoRe = Array(dA) { DoubleArray(dA) }
+        val rhoIm = Array(dA) { DoubleArray(dA) }
+        for (a1 in 0 until dA) for (a2 in 0 until dA) {
+            var sr = 0.0; var si = 0.0
+            for (b in 0 until dB) {
+                val i1 = a1 + dA * b; val i2 = a2 + dA * b
+                // ψ(a1,b) · conj(ψ(a2,b))
+                sr += re[i1] * re[i2] + im[i1] * im[i2]
+                si += im[i1] * re[i2] - re[i1] * im[i2]
+            }
+            rhoRe[a1][a2] = sr; rhoIm[a1][a2] = si
+        }
+        val m = 2 * dA
+        val sym = Array(m) { r -> DoubleArray(m) { c ->
+            val rr = r % dA; val cc = c % dA
+            when {
+                r < dA && c < dA -> rhoRe[rr][cc]
+                r < dA -> -rhoIm[rr][cc]
+                c < dA -> rhoIm[rr][cc]
+                else -> rhoRe[rr][cc]
+            }
+        } }
+        val eigen = jacobiEigenvalues(sym)
+        val ln2 = ln(2.0)
+        return 0.5 * eigen.filter { it > 1e-12 }.sumOf { -it * ln(it) / ln2 }
+    }
+
+    private fun jacobiEigenvalues(input: Array<DoubleArray>): DoubleArray {
+        val a = Array(input.size) { input[it].copyOf() }
+        val n = a.size
+        repeat(100) {
+            var off = 0.0
+            for (p in 0 until n) for (q in p + 1 until n) off += a[p][q] * a[p][q]
+            if (off < 1e-22) return DoubleArray(n) { a[it][it] }
+            for (p in 0 until n) for (q in p + 1 until n) {
+                if (abs(a[p][q]) < 1e-300) continue
+                val theta = (a[q][q] - a[p][p]) / (2 * a[p][q])
+                val t = (if (theta >= 0) 1.0 else -1.0) / (abs(theta) + sqrt(theta * theta + 1))
+                val c = 1 / sqrt(t * t + 1); val s = t * c
+                for (k in 0 until n) {
+                    val akp = a[k][p]; val akq = a[k][q]
+                    a[k][p] = c * akp - s * akq
+                    a[k][q] = s * akp + c * akq
+                }
+                for (k in 0 until n) {
+                    val apk = a[p][k]; val aqk = a[q][k]
+                    a[p][k] = c * apk - s * aqk
+                    a[q][k] = s * apk + c * aqk
+                }
+            }
+        }
+        return DoubleArray(n) { a[it][it] }
     }
 }
 
 /**
- * Quantum bit (qubit) representation
- */
-data class Qubit(
-    val index: Int,
-    val alpha: Float,  // Amplitude for |0⟩
-    val beta: Float,   // Amplitude for |1⟩
-    val phase: Float   // Quantum phase
-) {
-    // Probability of measuring |0⟩
-    val prob0: Float get() = alpha * alpha
-    
-    // Probability of measuring |1⟩
-    val prob1: Float get() = beta * beta
-    
-    // Check if in superposition
-    val isInSuperposition: Boolean get() = abs(alpha * beta) > 0.01f
-}
-
-/**
- * Quantum state representation
+ * Final state vector of a run: amplitude i is [real]`[i]` + i·[imag]`[i]`, where bit q of i is the
+ * value of qubit q.
  */
 data class QuantumState(
-    val amplitudes: FloatArray,
+    val real: FloatArray,
+    val imag: FloatArray,
     val numQubits: Int,
+    /** True when the half/half bipartition has non-zero entanglement entropy. */
     val isEntangled: Boolean
 ) {
+    /** Born-rule probability of every basis state. */
+    fun probabilities(): FloatArray = FloatArray(real.size) { real[it] * real[it] + imag[it] * imag[it] }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-        other as QuantumState
-        return amplitudes.contentEquals(other.amplitudes) &&
-               numQubits == other.numQubits &&
-               isEntangled == other.isEntangled
+        if (other !is QuantumState) return false
+        return real.contentEquals(other.real) && imag.contentEquals(other.imag) &&
+            numQubits == other.numQubits && isEntangled == other.isEntangled
     }
-    
+
     override fun hashCode(): Int {
-        var result = amplitudes.contentHashCode()
+        var result = real.contentHashCode()
+        result = 31 * result + imag.contentHashCode()
         result = 31 * result + numQubits
         result = 31 * result + isEntangled.hashCode()
         return result
@@ -390,12 +312,14 @@ data class QuantumState(
 }
 
 /**
- * Quantum processing result
+ * Measurements of one run of [QuantumNeuralProcessor.processVector]; see that class for the
+ * definition of each quantity. On failure only [success] = false and [error] are meaningful.
  */
 data class QuantumProcessingResult(
     val quantumState: QuantumState? = null,
     val interference: Float = 0f,
     val measurement: FloatArray? = null,
+    /** Entanglement entropy in bits of the first ⌊n/2⌋ qubits against the rest. */
     val entanglement: Float = 0f,
     val coherence: Float = 0f,
     val processingTimeMs: Long = 0,
@@ -404,16 +328,16 @@ data class QuantumProcessingResult(
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
-        if (javaClass != other?.javaClass) return false
-        other as QuantumProcessingResult
+        if (other !is QuantumProcessingResult) return false
         return quantumState == other.quantumState &&
-               interference == other.interference &&
-               measurement?.contentEquals(other.measurement ?: floatArrayOf()) == true &&
-               entanglement == other.entanglement &&
-               coherence == other.coherence &&
-               success == other.success
+            interference == other.interference &&
+            (measurement?.contentEquals(other.measurement) ?: (other.measurement == null)) &&
+            entanglement == other.entanglement &&
+            coherence == other.coherence &&
+            success == other.success &&
+            error == other.error
     }
-    
+
     override fun hashCode(): Int {
         var result = quantumState?.hashCode() ?: 0
         result = 31 * result + interference.hashCode()
@@ -425,23 +349,10 @@ data class QuantumProcessingResult(
     }
 }
 
-/**
- * Quantum system state
- */
+/** Register size and the measurements of the most recent run (zeros before the first run). */
 data class QuantumSystemState(
     val numQubits: Int = 0,
-    val entangledPairs: Int = 0,
-    val averageCoherence: Float = 0f,
-    val totalInterference: Float = 0f
-)
-
-/**
- * Quantum statistics
- */
-data class QuantumStatistics(
-    val numQubits: Int,
-    val numEntanglements: Int,
-    val averageCoherence: Float,
-    val totalInterference: Float,
-    val qubitsInSuperposition: Int
+    val lastEntanglementBits: Float = 0f,
+    val lastCoherence: Float = 0f,
+    val lastInterference: Float = 0f
 )

@@ -4,11 +4,12 @@ import kotlinx.serialization.json.jsonObject
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import org.ninelym.llm.LanguageModels
 
 /**
  * AI-Powered Extensions for System Intelligence
  *
- * Combines screen reading capabilities with CogAI for:
+ * Combines screen reading capabilities with the configured language model for:
  * - Intelligent screen summarization
  * - Context-aware assistance
  * - Smart action suggestions
@@ -21,7 +22,7 @@ import kotlinx.coroutines.flow.*
  * Summarize current screen content with AI
  */
 suspend fun SystemIntelligenceService.summarizeScreenWithAI(
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): ScreenSummary {
     val content = getScreenContent()
         ?: throw IllegalStateException("Screen content is unavailable (is the accessibility service enabled?)")
@@ -48,7 +49,7 @@ suspend fun SystemIntelligenceService.summarizeScreenWithAI(
     // Re-ask the model if its output can't be parsed; never substitute a summary of our own
     var lastError: Exception? = null
     repeat(3) {
-        val response = cogai.ask(
+        val response = askModel(provider = model, 
             prompt = prompt,
             systemPrompt = "You are a helpful assistant analyzing Android screens. Be concise and practical. Output only JSON."
         )
@@ -58,7 +59,7 @@ suspend fun SystemIntelligenceService.summarizeScreenWithAI(
             lastError = e
         }
     }
-    throw CogAIException("Model did not produce a usable screen summary: ${lastError?.message}")
+    throw IntegrationModelException("Model did not produce a usable screen summary: ${lastError?.message}")
 }
 
 data class ScreenSummary(
@@ -136,10 +137,10 @@ private fun detectScreenType(content: SystemIntelligenceService.ScreenContent): 
  */
 suspend fun SystemIntelligenceService.getContextualHelp(
     userQuestion: String,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): String {
     val content = getScreenContent()
-        ?: return cogai.ask(
+        ?: return askModel(provider = model, 
             prompt = "The user asked: $userQuestion\n\n(Their screen content could not be read.)",
             systemPrompt = "You are a helpful Android assistant. Answer the question as well as you can, " +
                 "and mention that you couldn't see their screen."
@@ -159,7 +160,7 @@ suspend fun SystemIntelligenceService.getContextualHelp(
         appendLine("User question: $userQuestion")
     }
 
-    return cogai.ask(
+    return askModel(provider = model, 
         prompt = prompt,
         systemPrompt = "You are a helpful Android assistant. Answer the user's question based on what's visible on their screen. Be specific and actionable."
     )
@@ -169,7 +170,7 @@ suspend fun SystemIntelligenceService.getContextualHelp(
  * Suggest next actions based on context
  */
 suspend fun SystemIntelligenceService.suggestNextActions(
-    cogai: CogAIBridge,
+    model: ModelProvider = LanguageModels::current,
     recentApps: List<String> = emptyList()
 ): List<ActionSuggestion> {
     val content = getScreenContent()
@@ -182,16 +183,16 @@ suspend fun SystemIntelligenceService.suggestNextActions(
             appendLine("- App: ${content.packageName}")
             appendLine("- Screen: ${content.windowTitle ?: "Unknown"}")
         }
-        if (mediaInfo != null) {
-            appendLine("- Playing: $mediaInfo")
-        }
+        mediaInfo.onSuccess { if (it != null) appendLine("- Playing: $it") }
         if (recentApps.isNotEmpty()) {
             appendLine("- Recent apps: ${recentApps.joinToString(", ")}")
         }
-        appendLine("- Predicted apps: ${predictedApps.map { it.appName }.joinToString(", ")}")
+        predictedApps.onSuccess { apps ->
+            if (apps.isNotEmpty()) appendLine("- Frequently used now: ${apps.joinToString(", ") { it.appName }}")
+        }
     }
 
-    val response = cogai.ask(
+    val response = askModel(provider = model, 
         prompt = """Based on this context, suggest 3-5 actions the user might want to take next.
 
 $context
@@ -251,7 +252,7 @@ private fun parseActionSuggestions(response: String): List<ActionSuggestion> {
  */
 suspend fun SystemIntelligenceService.executeVoiceCommand(
     command: String,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): VoiceCommandResult {
     val content = getScreenContent() ?: return VoiceCommandResult(
         success = false,
@@ -280,7 +281,7 @@ suspend fun SystemIntelligenceService.executeVoiceCommand(
     }
 
     // Keep the model's wording: button labels and explanations are matched/shown as written
-    val response = cogai.ask(
+    val response = askModel(provider = model, 
         prompt = prompt,
         systemPrompt = "You are a voice command interpreter. Output only the action in the exact format specified."
     ).trim()
@@ -385,7 +386,7 @@ data class AppChangeEvent(
  */
 suspend fun SystemIntelligenceService.generateActivityLog(
     durationSeconds: Int,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): ActivityLog {
     val events = mutableListOf<ActivityLogEntry>()
     val startTime = System.currentTimeMillis()
@@ -412,7 +413,7 @@ suspend fun SystemIntelligenceService.generateActivityLog(
             "${entry.timestamp / 1000}s: ${entry.app} - ${entry.screen ?: "Unknown"}"
         }
 
-        cogai.ask(
+        askModel(provider = model, 
             prompt = "Summarize this user activity log:\n$eventList",
             systemPrompt = "You are an activity analyst. Provide a brief summary of what the user was doing."
         )
@@ -445,13 +446,14 @@ data class ActivityLog(
 // ========== Integration with Orchestrator ==========
 
 /**
- * Add System Intelligence to orchestrator workflow steps
+ * Run one System Intelligence workflow step ([action] with [params]) for the orchestrator.
+ * Returns whether it succeeded and its output or error text.
  */
 suspend fun TogaiPlusOrchestrator.executeSystemIntelligenceStep(
     action: String,
     params: Map<String, String>,
     helper: SystemIntelligenceHelper,
-    cogai: CogAIBridge
+    model: ModelProvider = LanguageModels::current
 ): Pair<Boolean, String> {
     val service = helper.service
         ?: return false to "System Intelligence service not available. Enable Accessibility Service."
@@ -462,25 +464,27 @@ suspend fun TogaiPlusOrchestrator.executeSystemIntelligenceStep(
             (text.isNotBlank()) to text.ifBlank { "No text found on screen" }
         }
         "summarize_screen" -> {
-            val summary = service.summarizeScreenWithAI(cogai)
+            val summary = service.summarizeScreenWithAI(model)
             true to summary.summary
         }
         "get_context" -> {
             val context = service.getScreenContext()
             (context != null) to (context ?: "No screen content available")
         }
-        "get_media" -> {
-            val media = service.getCurrentMediaInfo()
-            (media != null) to (media?.toString() ?: "No media playing")
-        }
+        "get_media" -> helper.getCurrentMedia().fold(
+            onSuccess = { media -> (media != null) to (media?.toString() ?: "No media playing") },
+            onFailure = { false to (it.message ?: "Now Playing unavailable") }
+        )
         "predict_apps" -> {
             val limit = params["limit"]?.toIntOrNull() ?: 5
-            val predictions = service.getPredictedApps(limit)
-            true to predictions.joinToString("\n") { "${it.appName} (${(it.confidence * 100).toInt()}%)" }
+            helper.getPredictedApps(limit).fold(
+                onSuccess = { predictions -> true to predictions.joinToString("\n") { "${it.appName} (score ${"%.2f".format(it.confidence)})" } },
+                onFailure = { false to (it.message ?: "Usage statistics unavailable") }
+            )
         }
         "voice_command" -> {
             val command = params["command"] ?: return false to "Missing 'command' parameter"
-            val result = service.executeVoiceCommand(command, cogai)
+            val result = service.executeVoiceCommand(command, model)
             result.success to result.message
         }
         "click" -> {

@@ -92,7 +92,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 | File | Purpose | Standards |
 |------|---------|-----------|
-| `AccessibilityManager.kt` | A11y management | WCAG AA/AAA compliance |
 
 ### 2.4 Sync (`app/src/main/kotlin/org/ninelym/togai/sync/`)
 
@@ -273,7 +272,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 
 | Directory | File | Purpose |
 |-----------|------|---------|
-| `ui/` | `ResponsiveUIFramework.kt` | Adaptive layouts, WCAG |
 | `performance/` | `PerformanceOptimizationService.kt` | Memory, battery optimization |
 | `privacy/` | `PrivacyEnhancementService.kt` | Dashboard, differential privacy |
 | `analytics/` | `AnalyticsMonitoringService.kt` | Privacy-respecting metrics |
@@ -335,19 +333,16 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | GPU | 3 | opencl, vulkan |
 | Image | 3 | sd-jni, mediapipe |
 | Speech | 9 | kaldi, sherpa, piper, sentencepiece |
-| React Native | 10 | hermes, jsi, reanimated |
 | Storage | 2 | leveldb, mmkv |
 | Animation | 2 | rive, cubism |
-| Cognitive | 2 | laylaQNN, ucd |
+| Cognitive | 1 | ucd |
 | Performance | 3 | openblas, openmp, spdlog |
 
 ### 8.2 JNI Interfaces (`app/src/main/kotlin/org/ninelym/jni/`)
 
 | File | Purpose | Native Binding |
 |------|---------|----------------|
-| `CTranslate2Jni.kt` | Translation | M2M100, OPUS models |
 | `LlamaCppJni.kt` | LLM inference | LLaMA model interface |
-| `SDJni.kt` | Image generation | Stable Diffusion interface |
 
 ### 8.3 Database (`app/src/main/kotlin/org/ninelym/db/`)
 
@@ -362,23 +357,13 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `MemoryOptimizer.kt` | Memory management | Weak references, pools, GC triggers |
 | `PerformanceMonitor.kt` | Metrics | Operation timing, memory tracking |
 
-### 8.5 MLC Engine (`app/src/main/kotlin/org/ninelym/mlc/`)
+### 8.5 Removed engines
 
-| File | Purpose | Backend |
-|------|---------|---------|
-| `MLCChatEngine.kt` | Chat engine | TVM-based inference |
-
-### 8.6 Executorch (`app/src/main/kotlin/org/ninelym/executorch/`)
-
-| File | Purpose | Framework |
-|------|---------|-----------|
-| `ExecutorchRuntime.kt` | Model runtime | PyTorch Executorch |
-
-### 8.7 Tokenizer (`app/src/main/kotlin/org/ninelym/tokenizer/`)
-
-| File | Purpose | Models |
-|------|---------|--------|
-| `TokenizerEngine.kt` | Tokenization | BPE, SentencePiece |
+mlc/MLCChatEngine.kt, executorch/ExecutorchRuntime.kt, tokenizer/TokenizerEngine.kt and
+bridge/ReactNativeBridge.kt were removed: the MLC/ExecuTorch classes only forwarded to the HTTP
+model under misleading names, the tokenizer was used only by the React Native bridge, and the app UI
+is Jetpack Compose (no React Native). On-device llama.cpp lives behind `jni/LlamaCppJni.kt` and `llm/LlamaCppModel.kt`; the APK packages
+`libllama.so`, `libllama-jni.so` and ggml (see `app/src/main/cpp/README.md`).
 
 ### 8.8 Animation (`app/src/main/kotlin/org/ninelym/animation/`)
 

@@ -54,8 +54,16 @@ class MemoryOptimizer(private val context: Context) {
     private fun startMemoryMonitoring() {
         monitoringScope.launch {
             while (isActive) {
-                updateMemoryStatistics()
-                checkMemoryPressure()
+                try {
+                    updateMemoryStatistics()
+                    checkMemoryPressure()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // A failing system service call (e.g. while the system restarts) must not
+                    // take the app down from a background monitor; try again next round
+                    android.util.Log.w("Togai", "Monitoring round failed: ${e.message}")
+                }
                 delay(5000) // Check every 5 seconds
             }
         }

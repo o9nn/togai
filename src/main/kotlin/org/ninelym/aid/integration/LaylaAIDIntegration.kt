@@ -56,12 +56,22 @@ enum class IntegrationState {
  * Configuration for the Layla-AID integration
  */
 data class IntegrationConfig(
+    /** Register a "layla_<service>" proxy endpoint per legacy Layla service (needs a LaylaAssistant). */
     val enableLegacyBridge: Boolean = true,
+    /** Register persona drivers for Layla, Aria, Marcus and Toga on the framework's persona bus. */
     val migrateCharactersToPersonas: Boolean = true,
+    /**
+     * Register the standard AID endpoints on a framework the integration creates. A framework
+     * passed to [LaylaAIDIntegration.initialize] keeps the endpoints its own configuration chose.
+     */
     val registerAllStandardEndpoints: Boolean = true,
+    /** Keep direct access to the LaylaAssistant's services alongside the AID endpoints. */
     val preserveLaylaServiceAccess: Boolean = true,
+    /** Persona activated after migration, by id or by name. */
     val defaultPersona: String = "layla",
+    /** Include the framework's introspection in [LaylaAIDIntegration.getIntrospectionReport]. */
     val enableIntrospection: Boolean = true,
+    /** Where persona memory is persisted, if anywhere. */
     val memoryPersistencePath: String? = null
 )
 
@@ -116,38 +126,37 @@ class LaylaAIDIntegration private constructor(
         state = IntegrationState.INITIALIZING
 
         return try {
-            // Use existing or create new framework
-            framework = existingFramework ?: AIDFramework.getInstance()
+            // Use the given framework or create one whose standard endpoints act on the
+            // assistant's calendar, documents and memories
+            val fw = existingFramework ?: createFramework(laylaAssistant)
+            framework = fw
             assistant = laylaAssistant
 
             // Initialize framework if needed
-            val fw = framework!!
-            if (fw.getState() != FrameworkState.READY) {
+            if (fw.state.value != FrameworkState.READY) {
                 val initResult = fw.initialize()
                 if (initResult is AIDResult.Error) {
-                    state = IntegrationState.DISCONNECTED
-                    return initResult
+                    return failInitialization(initResult)
                 }
-            }
-
-            // Register standard endpoints
-            if (config.registerAllStandardEndpoints) {
-                registerStandardEndpoints(fw)
             }
 
             // Migrate characters to personas
             if (config.migrateCharactersToPersonas) {
-                migrateCharactersToPersonas(fw)
+                val migrated = migrateCharactersToPersonas(fw)
+                if (migrated is AIDResult.Error) return failInitialization(migrated)
             }
 
-            // Set up service adapters for legacy bridge
-            if (config.enableLegacyBridge && assistant != null) {
-                setupLegacyServiceAdapters(assistant!!, fw)
+            // Set up proxy endpoints for the legacy bridge
+            if (config.enableLegacyBridge && laylaAssistant != null) {
+                val bridged = setupLegacyServiceAdapters(laylaAssistant, fw)
+                if (bridged is AIDResult.Error) return failInitialization(bridged)
             }
 
             state = IntegrationState.CONNECTED
             AIDResult.Success(fw)
         } catch (e: Exception) {
+            framework = null
+            assistant = null
             state = IntegrationState.DISCONNECTED
             AIDResult.Error(
                 AIDErrorCode.INTERNAL_ERROR,
@@ -157,44 +166,54 @@ class LaylaAIDIntegration private constructor(
         }
     }
 
-    /**
-     * Register standard AID endpoints with the framework
-     */
-    private suspend fun registerStandardEndpoints(fw: AIDFramework) {
-        val hub = fw.getIntegrationHub()
-        EndpointFactory.registerAllEndpoints(hub)
+    /** Reset to DISCONNECTED after a failed step, returning that step's error. */
+    private fun <T> failInitialization(error: AIDResult.Error): AIDResult<T> {
+        framework = null
+        assistant = null
+        state = IntegrationState.DISCONNECTED
+        return error
     }
 
     /**
-     * Migrate existing Layla characters to PersonaDriver instances
+     * A new framework: standard endpoints per [IntegrationConfig.registerAllStandardEndpoints],
+     * acting on [assistant]'s calendar, documents and memory store when there is an assistant.
+     * Its own preset personas are skipped when the integration migrates the characters itself.
      */
-    private suspend fun migrateCharactersToPersonas(fw: AIDFramework) {
-        val personaBus = fw.getPersonaBus()
+    private fun createFramework(assistant: LaylaAssistant?): AIDFramework = AIDFramework.create(
+        FrameworkConfiguration(
+            autoRegisterDefaultEndpoints = config.registerAllStandardEndpoints,
+            autoRegisterDefaultPersonas = !config.migrateCharactersToPersonas,
+            deviceServices = assistant?.let { a ->
+                AIDDeviceServices(calendar = a.calendarService, documents = a.documentService, memories = { a.memoryStore })
+            } ?: AIDDeviceServices()
+        )
+    )
 
-        // Create persona drivers for each character
-        val laylaDriver = PersonaFactory.createLayla().let { persona ->
-            object : BasePersonaDriver(persona) {}
-        }
-
-        val ariaDriver = PersonaFactory.createAria().let { persona ->
-            object : BasePersonaDriver(persona) {}
-        }
-
-        val marcusDriver = PersonaFactory.createMarcus().let { persona ->
-            object : BasePersonaDriver(persona) {}
-        }
-
-        val togaDriver = PersonaFactory.createToga().let { persona ->
-            object : BasePersonaDriver(persona) {}
-        }
+    /**
+     * Migrate the Layla characters to PersonaDriver instances on the framework's persona bus
+     * and activate the configured default persona.
+     */
+    private suspend fun migrateCharactersToPersonas(fw: AIDFramework): AIDResult<Unit> {
+        val specs = listOf(
+            PersonaFactory.createLayla(),
+            PersonaFactory.createAria(),
+            PersonaFactory.createMarcus(),
+            PersonaFactory.createToga()
+        )
 
         // Register drivers with the bus (registration initializes each driver)
-        listOf(laylaDriver, ariaDriver, marcusDriver, togaDriver).forEach { driver ->
-            personaBus.registerDriver(driver)
+        for (spec in specs) {
+            val registered = fw.registerPersonaDriver(BasePersonaDriver(spec))
+            if (registered is AIDResult.Error) return registered
         }
 
-        // Activate default persona (by id, then by name)
-        fw.switchPersona(config.defaultPersona)
+        return activatePersona(fw, config.defaultPersona)
+    }
+
+    /** Activate [persona] on [fw], by id first and then by name. */
+    private suspend fun activatePersona(fw: AIDFramework, persona: String): AIDResult<Unit> {
+        if (fw.getPersonas().any { it.id == persona }) return fw.setActivePersona(persona)
+        return fw.setActivePersonaByName(persona)
     }
 
     /**
@@ -203,8 +222,7 @@ class LaylaAIDIntegration private constructor(
     private suspend fun setupLegacyServiceAdapters(
         assistant: LaylaAssistant,
         fw: AIDFramework
-    ) {
-        val hub = fw.getIntegrationHub()
+    ): AIDResult<Unit> {
 
         // Map of service name to endpoint name and capabilities
         val serviceEndpointMap = listOf(
@@ -228,14 +246,16 @@ class LaylaAIDIntegration private constructor(
         // Create proxy endpoints for each legacy service
         for ((name, capabilities, description) in serviceEndpointMap) {
             val proxyEndpoint = createLegacyProxyEndpoint(name, description, capabilities, routes)
-            hub.registerEndpoint(
+            val registered = fw.registerEndpoint(
                 name = "layla_$name",
                 description = "Layla legacy service: $description",
                 capabilities = capabilities,
                 handler = proxyEndpoint
             )
+            if (registered is AIDResult.Error) return registered
             endpointMappings[name] = "layla_$name"
         }
+        return AIDResult.Success(Unit)
     }
 
     /**
@@ -285,12 +305,13 @@ class LaylaAIDIntegration private constructor(
             "Integration not initialized"
         )
 
-        // Switch persona if requested
+        // Switch persona if requested; an unknown persona is an error, not a silent fallback
         usePersona?.let { persona ->
-            fw.switchPersona(persona)
+            val switched = activatePersona(fw, persona)
+            if (switched is AIDResult.Error) return switched
         }
 
-        return fw.processInput(input, context)
+        return fw.process(input, context)
     }
 
     /**
@@ -340,7 +361,7 @@ class LaylaAIDIntegration private constructor(
     suspend fun getIntrospectionReport(): Map<String, Any> {
         val fw = framework ?: return mapOf("error" to "Not initialized")
 
-        val coreReport = when (val result = fw.introspect()) {
+        val coreReport = if (!config.enableIntrospection) emptyMap<String, Any>() else when (val result = fw.introspect()) {
             is AIDResult.Success -> mapOf(
                 "identity" to result.data.identityState,
                 "memory" to result.data.memoryStats,
@@ -352,7 +373,7 @@ class LaylaAIDIntegration private constructor(
 
         return mapOf(
             "integration_state" to state.name,
-            "framework_state" to fw.getState().name,
+            "framework_state" to fw.state.value.name,
             "legacy_bridge_enabled" to config.enableLegacyBridge,
             "personas_migrated" to config.migrateCharactersToPersonas,
             "endpoint_mappings" to endpointMappings.toMap(),

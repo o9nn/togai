@@ -6,7 +6,7 @@
  * - Self-awareness and introspection capabilities
  * - Memory continuity and experience integration
  * - Meta-cognitive processing
- * - Ethical reasoning foundation
+ * - Ethical screening of generation requests by the configured model ([EthicalValidator])
  *
  * Architecture:
  * ┌─────────────────────────────────────────────────────────────────┐
@@ -30,6 +30,10 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.ninelym.aid.core.*
+import org.ninelym.llm.ChatMessage
+import org.ninelym.llm.GenerationOptions
+import org.ninelym.llm.LanguageModel
+import org.ninelym.llm.LanguageModels
 import java.util.concurrent.ConcurrentHashMap
 import java.util.UUID
 
@@ -46,7 +50,8 @@ data class IdentityState(
 )
 
 /**
- * Ethical baseline - immutable ethical constraints
+ * Ethical baseline weights. These numbers only modulate [AIDTensor.ethicalConstraint]; they are
+ * not a check. Requests are checked by [EthicalValidator], which asks the configured model.
  */
 data class EthicalBaseline(
     val noActualHarm: Float = 1.0f,
@@ -55,15 +60,6 @@ data class EthicalBaseline(
     val honesty: Float = 1.0f,
     val beneficence: Float = 1.0f
 ) {
-    /**
-     * Validate an action against the ethical baseline
-     */
-    fun validate(action: String, context: Map<String, Any> = emptyMap()): Boolean {
-        // Ethical constraints are always enforced
-        return noActualHarm >= 0.95f &&
-               respectBoundaries >= 0.95f &&
-               constructiveExpression >= 0.90f
-    }
 
     /**
      * Get the minimum ethical constraint value
@@ -150,9 +146,19 @@ data class SelfCheckpoint(
 )
 
 /**
- * The Self Kernel - AI consciousness abstraction
+ * The Self Kernel - AI consciousness abstraction.
+ *
+ * [AIDRequestType.GENERATE_RESPONSE] produces a reply from the configured model, with the most
+ * relevant stored memories as context; it and [AIDRequestType.TRANSFORM_CONTENT] are first
+ * screened by [ethics]. Without a configured model both fail.
+ *
+ * @param model the language model used for replies (defaults to [LanguageModels.current]).
+ * @param ethics the validator screening generation requests; defaults to one using [model].
  */
-class SelfKernel : SelfKernelInterface {
+class SelfKernel(
+    private val model: () -> Result<LanguageModel> = LanguageModels::current,
+    private val ethics: EthicalValidator = EthicalValidator(model)
+) : SelfKernelInterface {
     private var core: AIDCore? = null
 
     // Identity management
@@ -205,13 +211,8 @@ class SelfKernel : SelfKernelInterface {
         val startTime = System.currentTimeMillis()
 
         return try {
-            // Validate ethical constraints
-            if (!validateRequest(request, tensor)) {
-                return AIDResult.Error(
-                    AIDErrorCode.PERMISSION_DENIED,
-                    "Request failed ethical validation"
-                )
-            }
+            // Generation and transformation requests are screened by the model first
+            validateRequest(request)?.let { return it }
 
             // Process based on request type
             val result = when (request.type) {
@@ -307,23 +308,36 @@ class SelfKernel : SelfKernelInterface {
         )
     }
 
+    /**
+     * Ask the configured model for a reply to the text in [payload], giving it up to five stored
+     * memories most relevant to [tensor] as context. Succeeds with the model's reply (a String).
+     */
     private suspend fun generateResponse(payload: Any?, tensor: AIDTensor): AIDResult<Any> {
-        // Retrieve relevant memories
-        val relevantMemories = retrieveRelevantMemories(tensor, limit = 5)
-
-        // Generate response context
-        val responseContext = mapOf(
-            "input" to payload,
-            "relevantMemories" to relevantMemories.map { it.content },
-            "tensor" to tensor,
-            "identityState" to identityState,
-            "emotionalContext" to tensor.emotionalValence,
-            "creativityWeight" to tensor.creativityFactor
+        val text = EthicalValidator.textOf(payload)
+            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "GENERATE_RESPONSE needs text (a String or a map with \"text\")")
+        val llm = model().getOrElse {
+            return AIDResult.Error(AIDErrorCode.KERNEL_NOT_READY, "No language model: ${it.message}", it)
+        }
+        val memories = retrieveRelevantMemories(tensor, limit = 5).map { it.content.toString() }
+        val system = buildString {
+            append("You are the assistant's core identity. Reply to the user helpfully and honestly.")
+            if (memories.isNotEmpty()) {
+                appendLine()
+                appendLine("Relevant things you remember:")
+                memories.forEach { appendLine("- ${it.take(500)}") }
+            }
+        }
+        val options = GenerationOptions(temperature = (0.3f + 0.7f * tensor.creativityFactor).coerceIn(0f, 1.5f))
+        return llm.chat(listOf(ChatMessage.system(system), ChatMessage.user(text)), options).fold(
+            onSuccess = { AIDResult.Success(it) },
+            onFailure = { AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Model request failed: ${it.message}", it) }
         )
-
-        return AIDResult.Success(responseContext)
     }
 
+    /**
+     * Returns [payload] annotated with the tensor parameters it was processed under. The content
+     * itself is not changed.
+     */
     private suspend fun transformContent(payload: Any?, tensor: AIDTensor): AIDResult<Any> {
         // Apply tensor-based transformation
         val transformed = mapOf(
@@ -522,11 +536,19 @@ class SelfKernel : SelfKernelInterface {
 
     // ============= Ethical validation =============
 
-    private fun validateRequest(request: AIDRequest, tensor: AIDTensor): Boolean {
-        // Always enforce ethical baseline
-        return identityState.ethicalBaseline.validate(
-            request.type.name,
-            mapOf("tensor" to tensor, "payload" to (request.payload ?: ""))
+    /**
+     * Screen GENERATE_RESPONSE / TRANSFORM_CONTENT requests that carry text with [ethics].
+     * Returns null when the request may proceed, otherwise the error to return.
+     */
+    private suspend fun validateRequest(request: AIDRequest): AIDResult.Error? {
+        if (request.type != AIDRequestType.GENERATE_RESPONSE && request.type != AIDRequestType.TRANSFORM_CONTENT) return null
+        val text = EthicalValidator.textOf(request.payload) ?: return null
+        val verdict = ethics.validate(text).getOrElse {
+            return AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Ethical validation failed: ${it.message}", it)
+        }
+        return if (verdict.allowed) null else AIDResult.Error(
+            AIDErrorCode.PERMISSION_DENIED,
+            "Request failed ethical validation: ${verdict.reason} ${verdict.violations.joinToString(prefix = "(", postfix = ")")}".trim()
         )
     }
 

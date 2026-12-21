@@ -16,8 +16,6 @@ import org.ninelym.aid.driver.BasePersonaDriver
 import org.ninelym.aid.persona.PersonaFactory
 import org.ninelym.layla.chat.ChatService
 import org.ninelym.layla.inference.LaylaInferenceService
-import org.ninelym.mlc.MLCChatEngine
-import org.ninelym.mlc.MLCModelConfig
 import org.ninelym.togai.character.Personalities
 import org.ninelym.togai.character.PersonalityEngine
 import io.mockk.coEvery
@@ -138,14 +136,6 @@ class CharacterProvenanceTest {
     }
 
     @Test
-    fun `MLC engine reply is the model's text`(): Unit = runBlocking {
-        val model = recorder()
-        val engine = MLCChatEngine { Result.success(model) }
-        engine.loadModel(MLCModelConfig(modelPath = liveConfig().model, modelLib = "served")).getOrThrow()
-        model.assertFromModel("MLCChatEngine.generate", engine.generate("Name a fruit.").getOrThrow())
-    }
-
-    @Test
     fun `without a reachable model no character entry point answers`(): Unit = runBlocking {
         val inference = LaylaInferenceService(unreachable)
         assertTrue("LaylaInferenceService answered without a model", inference.infer("hello").isFailure)
@@ -184,7 +174,7 @@ class CharacterProvenanceTest {
         try { return block() } finally { unmockkStatic(android.util.Log::class) }
     }
 
-    /** The orchestrator behind MainActivity's test button; only device readings (memory, build info) are stubbed. */
+    /** The multimodal orchestrator; only device readings (memory, build info) are stubbed. */
     private fun orchestrator(provider: () -> Result<LanguageModel>): MultimodalOrchestrator {
         val memory = mockk<MemoryOptimizer> {
             every { memoryStats } returns MutableStateFlow(MemoryStatistics(availableMemoryMB = 512))
@@ -197,7 +187,7 @@ class CharacterProvenanceTest {
     }
 
     @Test
-    fun `MainActivity multimodal language reply is the model's text`(): Unit = withAndroidLog {
+    fun `multimodal language reply is the model's text`(): Unit = withAndroidLog {
         runBlocking {
             val model = recorder()
             val orchestrator = orchestrator { Result.success(model) }
@@ -206,13 +196,11 @@ class CharacterProvenanceTest {
             val language = response.results[Modality.LANGUAGE] as? LanguageResult
             assertTrue("no language result: $response", language != null)
             model.assertFromModel("MultimodalOrchestrator language", language!!.response)
-            // What MainActivity displays for this response
-            model.assertFromModel("MainActivity test button", org.ninelym.togai.testButtonReply(response))
         }
     }
 
     @Test
-    fun `MainActivity multimodal path gives no language reply without a model`(): Unit = withAndroidLog {
+    fun `multimodal path gives no language reply without a model`(): Unit = withAndroidLog {
         runBlocking {
             val orchestrator = orchestrator(unreachable)
             orchestrator.initialize()
@@ -220,9 +208,6 @@ class CharacterProvenanceTest {
             assertTrue("a language reply appeared without a model: $response", Modality.LANGUAGE !in response.results)
             assertTrue("the request must fail without a model, not report success: $response", !response.success)
             assertTrue("the failure must say why: $response", response.error?.contains("language model") == true)
-            // MainActivity shows the real error, not a reply
-            val shown = org.ninelym.togai.testButtonReply(response)
-            assertTrue("MainActivity must show the error: $shown", shown.startsWith("Error: ") && "language model" in shown)
         }
     }
 
@@ -233,7 +218,7 @@ class CharacterProvenanceTest {
         try {
             val layla = LaylaAssistant()
             val conversation = layla.startChat()
-            layla.getChatService().setActiveConversation(conversation)
+            layla.chatService.setActiveConversation(conversation)
             model.assertFromModel("LaylaAssistant.sendMessage", layla.sendMessage("What are qubits?").getOrThrow())
             model.assertFromModel("LaylaAssistant.reply", layla.reply("Name one planet.").getOrThrow())
         } finally {
@@ -248,7 +233,7 @@ class CharacterProvenanceTest {
         try {
             val layla = LaylaAssistant()
             val conversation = layla.startChat()
-            layla.getChatService().setActiveConversation(conversation)
+            layla.chatService.setActiveConversation(conversation)
             assertTrue("LaylaAssistant.sendMessage answered without a model", layla.sendMessage("hello").isFailure)
             assertTrue("LaylaAssistant.reply answered without a model", layla.reply("hello").isFailure)
         } finally {

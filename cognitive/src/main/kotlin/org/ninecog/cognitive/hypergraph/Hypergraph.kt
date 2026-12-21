@@ -6,50 +6,96 @@ import kotlin.math.pow
  * Hypergraph structure for cognitive representation
  * 
  * Implements a simplified AtomSpace-compatible hypergraph for storing
- * and manipulating cognitive primitives and their relationships
+ * and manipulating cognitive primitives and their relationships.
+ *
+ * Thread-safe: every member function synchronises on this instance, so the app's coroutines and
+ * the mesh API server's request threads can read and change the same graph.
  */
 class Hypergraph {
     private var atoms = mutableMapOf<String, Atom>()
     private var links = mutableMapOf<String, HyperLink>()
+
+    /**
+     * Modification counter: incremented by every call that changes an atom or link (add, remove,
+     * update, repair, clear). Two reads that see the same version saw the same graph content, so
+     * caches such as [HypergraphOptimizations] key their entries on it.
+     */
+    @Volatile
+    var version: Long = 0L
+        private set
+
+    @Synchronized
+    private fun touch() {
+        version++
+    }
     
     /**
      * Add an atom to the hypergraph
      */
+    @Synchronized
     fun addAtom(atom: Atom): Boolean {
         if (atoms.containsKey(atom.id)) {
             return false
         }
         atoms[atom.id] = atom
+        touch()
         return true
     }
     
     /**
      * Remove an atom from the hypergraph
      */
+    @Synchronized
     fun removeAtom(atomId: String): Boolean {
-        return atoms.remove(atomId) != null
+        return (atoms.remove(atomId) != null).also { if (it) touch() }
     }
     
     /**
      * Get an atom by ID
      */
+    @Synchronized
     fun getAtom(atomId: String): Atom? = atoms[atomId]
     
     /**
      * Add a hyperlink connecting multiple atoms
      */
+    @Synchronized
     fun addLink(link: HyperLink): Boolean {
         // Verify all target atoms exist
         if (!link.targets.all { atoms.containsKey(it) }) {
             return false
         }
         links[link.id] = link
+        touch()
         return true
+    }
+
+    /** Remove the link with [linkId]; returns false when there is none. */
+    @Synchronized
+    fun removeLink(linkId: String): Boolean {
+        return (links.remove(linkId) != null).also { if (it) touch() }
+    }
+
+    /** Get a link by ID. */
+    @Synchronized
+    fun getLink(linkId: String): HyperLink? = links[linkId]
+
+    /** All links, in insertion order. */
+    @Synchronized
+    fun getAllLinks(): List<HyperLink> = links.values.toList()
+
+    /** Remove every atom and link. */
+    @Synchronized
+    fun clear() {
+        atoms.clear()
+        links.clear()
+        touch()
     }
     
     /**
      * Get all atoms of a specific type
      */
+    @Synchronized
     fun getAtomsByType(type: AtomType): List<Atom> {
         return atoms.values.filter { it.type == type }
     }
@@ -57,6 +103,7 @@ class Hypergraph {
     /**
      * Get atoms connected to a specific atom
      */
+    @Synchronized
     fun getConnectedAtoms(atomId: String): List<Atom> {
         val connectedIds = links.values
             .filter { it.targets.contains(atomId) }
@@ -70,6 +117,7 @@ class Hypergraph {
     /**
      * Convert atoms in attention range to cognitive tensors
      */
+    @Synchronized
     fun getActiveTensors(minAttention: Float = 0.3f): List<org.ninecog.cognitive.CognitiveTensor> {
         return getActiveAtoms(minAttention).map { it.toCognitiveTensor() }
     }
@@ -77,6 +125,7 @@ class Hypergraph {
     /**
      * Atoms whose total importance meets the threshold, in the same order getActiveTensors uses
      */
+    @Synchronized
     fun getActiveAtoms(minAttention: Float = 0.3f): List<Atom> {
         return atoms.values.filter { it.attentionValue.totalImportance() >= minAttention }
     }
@@ -85,14 +134,17 @@ class Hypergraph {
      * Links that reference at least one atom no longer in the graph.
      * removeAtom() does not remove links, so these accumulate after deletions.
      */
+    @Synchronized
     fun findDanglingLinks(): List<String> {
         return links.values.filter { link -> link.targets.any { it !in atoms } }.map { it.id }
     }
 
     /** Removes the links returned by [findDanglingLinks] and returns how many were removed. */
+    @Synchronized
     fun removeDanglingLinks(): Int {
         val dangling = findDanglingLinks()
         dangling.forEach { links.remove(it) }
+        if (dangling.isNotEmpty()) touch()
         return dangling.size
     }
 
@@ -100,6 +152,7 @@ class Hypergraph {
      * Links that list the same atom more than once among their targets.
      * (Cycles across distinct atoms are ordinary hypergraph structure and are not reported.)
      */
+    @Synchronized
     fun findSelfReferentialLinks(): List<String> {
         return links.values.filter { it.targets.size != it.targets.toSet().size }.map { it.id }
     }
@@ -108,6 +161,7 @@ class Hypergraph {
      * De-duplicate self-referential link targets; a link left with fewer than two
      * distinct atoms can't be a valid HyperLink and is removed. Returns links changed.
      */
+    @Synchronized
     fun repairSelfReferentialLinks(): Int {
         val ids = findSelfReferentialLinks()
         ids.forEach { id ->
@@ -115,6 +169,7 @@ class Hypergraph {
             val distinct = link.targets.distinct()
             if (distinct.size >= 2) links[id] = link.copy(targets = distinct) else links.remove(id)
         }
+        if (ids.isNotEmpty()) touch()
         return ids.size
     }
 
@@ -122,6 +177,7 @@ class Hypergraph {
      * Rebuild the backing maps so their capacity matches their current size
      * (hash maps don't shrink after removals).
      */
+    @Synchronized
     fun compactStorage() {
         atoms = LinkedHashMap(atoms)
         links = LinkedHashMap(links)
@@ -130,6 +186,7 @@ class Hypergraph {
     /**
      * Get basic statistics about the hypergraph
      */
+    @Synchronized
     fun getStats(): HypergraphStats {
         return HypergraphStats(
             atomCount = atoms.size,
@@ -142,6 +199,7 @@ class Hypergraph {
     /**
      * Get all atoms in the hypergraph (for ECAN processing)
      */
+    @Synchronized
     fun getAllAtoms(): List<Atom> {
         return atoms.values.toList()
     }
@@ -149,19 +207,23 @@ class Hypergraph {
     /**
      * Update attention value for a specific atom (for ECAN kernel)
      */
+    @Synchronized
     fun updateAtomAttention(atomId: String, newAttentionValue: AttentionValue): Boolean {
         val atom = atoms[atomId] ?: return false
         val updatedAtom = atom.copy(attentionValue = newAttentionValue)
         atoms[atomId] = updatedAtom
+        touch()
         return true
     }
 
     /**
      * Replace an existing atom (matched by id); returns false if it isn't present
      */
+    @Synchronized
     fun updateAtom(atom: Atom): Boolean {
         if (!atoms.containsKey(atom.id)) return false
         atoms[atom.id] = atom
+        touch()
         return true
     }
     
@@ -171,6 +233,7 @@ class Hypergraph {
      * Implements dynamic mesh connectivity based on attention values,
      * allowing activation to spread through the cognitive network
      */
+    @Synchronized
     fun performActivationSpreading(
         initialAtoms: List<String>,
         spreadingStrength: Float = 0.8f,
@@ -243,6 +306,7 @@ class Hypergraph {
     /**
      * Calculate activation spread amount between atoms
      */
+    @Synchronized
     private fun calculateActivationSpread(
         sourceActivation: Float,
         targetBaseActivation: Float,
@@ -261,6 +325,7 @@ class Hypergraph {
     /**
      * Get mesh connectivity patterns based on attention values
      */
+    @Synchronized
     fun getMeshConnectivity(minAttention: Float = 0.3f): MeshConnectivityResult {
         val highAttentionAtoms = atoms.values.filter { 
             it.attentionValue.totalImportance() >= minAttention 
@@ -298,6 +363,7 @@ class Hypergraph {
     /**
      * Find attention-based clusters in the hypergraph
      */
+    @Synchronized
     private fun findAttentionCluster(
         startAtom: Atom,
         candidateAtoms: List<Atom>,
@@ -339,6 +405,7 @@ class Hypergraph {
     /**
      * Calculate cohesion strength of an attention cluster
      */
+    @Synchronized
     private fun calculateClusterCohesion(clusterAtoms: List<Atom>): Float {
         if (clusterAtoms.size < 2) return 0.0f
         

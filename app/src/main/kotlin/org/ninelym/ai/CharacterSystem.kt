@@ -7,8 +7,13 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Character system for managing AI personalities and interactions
  * Inspired by Layla AI's multi-character roleplay capabilities
+ *
+ * @param sentiment reads the sentiment of each exchange (the model; whole-word cues only when the
+ *   model is unavailable).
  */
-class CharacterSystem {
+class CharacterSystem(
+    private val sentiment: org.ninelym.layla.character.SentimentAnalyzer = org.ninelym.layla.character.SentimentAnalyzer()
+) {
     
     private val characters = ConcurrentHashMap<String, Character>()
     private val activeConversations = ConcurrentHashMap<String, CharacterConversation>()
@@ -71,6 +76,42 @@ class CharacterSystem {
             autonomyLevel = 0.6f
         )
         
+        // Create friendly conversationalist character
+        val friendly = Character(
+            id = "friendly",
+            name = "Ruby",
+            personality = "Warm, chatty and upbeat. Loves small talk, stories about everyday life and cheering people on",
+            traits = mutableMapOf(
+                "friendliness" to 0.95f,
+                "empathy" to 0.85f,
+                "humor" to 0.8f,
+                "curiosity" to 0.75f,
+                "patience" to 0.8f
+            ),
+            backstory = "I'm the friend who always has time for a chat and remembers how your day went.",
+            createdAt = System.currentTimeMillis(),
+            isCustom = false,
+            autonomyLevel = 0.6f
+        )
+
+        // Create professional assistant character
+        val professional = Character(
+            id = "professional",
+            name = "Max",
+            personality = "Precise, efficient and courteous. Focuses on getting work done: planning, writing and organising",
+            traits = mutableMapOf(
+                "formality" to 0.85f,
+                "precision" to 0.9f,
+                "efficiency" to 0.9f,
+                "helpfulness" to 0.85f,
+                "patience" to 0.75f
+            ),
+            backstory = "I help people get their work organised and finished, with no fuss.",
+            createdAt = System.currentTimeMillis(),
+            isCustom = false,
+            autonomyLevel = 0.5f
+        )
+        
         // Create Himiko Toga character from My Hero Academia
         val toga = Character(
             id = "toga",
@@ -98,6 +139,8 @@ class CharacterSystem {
         characters[assistant.id] = assistant
         characters[creative.id] = creative
         characters[analyst.id] = analyst
+        characters[friendly.id] = friendly
+        characters[professional.id] = professional
         characters[toga.id] = toga
         
         // Initialize response templates for each character
@@ -153,9 +196,10 @@ class CharacterSystem {
     }
     
     /**
-     * Add message to conversation
+     * Adds an exchange to a conversation; the sentiment of the exchange (read by the model) adapts
+     * the character.
      */
-    fun addMessageToConversation(
+    suspend fun addMessageToConversation(
         sessionId: String, 
         userInput: String, 
         aiResponse: String
@@ -185,10 +229,11 @@ class CharacterSystem {
     /**
      * Update character based on interaction patterns
      */
-    private fun updateCharacterMemory(character: Character, userInput: String, aiResponse: String) {
-        // Analyze user preferences and adjust character traits slightly
-        val inputSentiment = analyzeSentiment(userInput)
-        val responseSentiment = analyzeSentiment(aiResponse)
+    private suspend fun updateCharacterMemory(character: Character, userInput: String, aiResponse: String) {
+        // Sentiment as 0 (negative) .. 0.5 (neutral) .. 1 (positive)
+        val input = sentiment.sentiment(userInput)
+        val inputSentiment = (input.score + 1f) / 2f
+        val responseSentiment = (sentiment.sentiment(aiResponse).score + 1f) / 2f
         
         // Adapt character traits based on conversation patterns
         if (inputSentiment > 0.7f && responseSentiment > 0.7f) {
@@ -205,7 +250,8 @@ class CharacterSystem {
                 userInputLength = userInput.length,
                 responseLength = aiResponse.length,
                 sentimentScore = inputSentiment,
-                topicKeywords = extractKeywords(userInput)
+                topicKeywords = extractKeywords(userInput),
+                sentimentSource = input.source
             )
         )
         
@@ -238,6 +284,18 @@ class CharacterSystem {
             Register.EMPATHIC to "Recognise the human element while keeping your reasoning clear.",
             Register.CREATIVE_EMPATHIC to "Combine emotional understanding with a carefully reasoned answer."
         )
+        characters["friendly"]?.voiceGuide = mutableMapOf(
+            Register.STANDARD to "Chatty and warm; react to what the user says like a good friend would.",
+            Register.CREATIVE to "Play along with fun ideas and add a cheerful twist.",
+            Register.EMPATHIC to "Be a kind, attentive friend; ask how they are and listen.",
+            Register.CREATIVE_EMPATHIC to "Cheer the user up with warmth and a light, playful idea."
+        )
+        characters["professional"]?.voiceGuide = mutableMapOf(
+            Register.STANDARD to "Concise and professional; give structured, actionable answers.",
+            Register.CREATIVE to "Offer practical alternatives, clearly laid out.",
+            Register.EMPATHIC to "Acknowledge the pressure the user is under, then help them prioritise.",
+            Register.CREATIVE_EMPATHIC to "Be considerate and propose a fresh but practical plan."
+        )
         characters["toga"]?.voiceGuide = mutableMapOf(
             Register.STANDARD to "Bubbly and playful: giggles, \"Ehehe~\", hearts (♡), actions in asterisks like *bounces*.",
             Register.CREATIVE to "Chaotic, excitable creativity with sparkly enthusiasm for wild ideas.",
@@ -269,22 +327,6 @@ class CharacterSystem {
     }
     
     // Helper methods
-    private fun analyzeSentiment(text: String): Float {
-        // Simple sentiment analysis based on word patterns
-        val positiveWords = listOf("good", "great", "excellent", "wonderful", "amazing", "love", "like", "happy", "joy")
-        val negativeWords = listOf("bad", "terrible", "awful", "hate", "dislike", "sad", "angry", "frustrated", "annoyed")
-        
-        val words = text.lowercase().split(" ")
-        val positiveCount = words.count { it in positiveWords }
-        val negativeCount = words.count { it in negativeWords }
-        
-        return when {
-            positiveCount > negativeCount -> 0.5f + (positiveCount.toFloat() / words.size) * 2
-            negativeCount > positiveCount -> 0.5f - (negativeCount.toFloat() / words.size) * 2
-            else -> 0.5f
-        }.coerceIn(0.0f, 1.0f)
-    }
-    
     private fun extractKeywords(text: String): List<String> {
         // Simple keyword extraction - in real implementation would use NLP
         return text.lowercase()
@@ -391,11 +433,18 @@ data class ConversationMessage(
  * Record of character interactions for learning
  */
 data class InteractionRecord(
+    /** When, epoch milliseconds. */
     val timestamp: Long,
+    /** Length of the user's message. */
     val userInputLength: Int,
+    /** Length of the reply. */
     val responseLength: Int,
+    /** Sentiment of the user's message, 0 (negative) .. 1 (positive). */
     val sentimentScore: Float,
-    val topicKeywords: List<String>
+    /** Keywords of the user's message. */
+    val topicKeywords: List<String>,
+    /** Whether the model or the keyword fallback read the sentiment. */
+    val sentimentSource: org.ninelym.layla.character.LabelSource? = null
 )
 
 /**

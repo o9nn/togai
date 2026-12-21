@@ -6,7 +6,8 @@ import org.ninecog.cognitive.hypergraph.AtomType
 import org.ninecog.cognitive.hypergraph.TruthValue
 import org.ninecog.cognitive.ecan.ECANKernel
 import org.ninecog.cognitive.ecan.ECANScheduler
-import org.ninecog.cognitive.selfhealing.*
+import org.ninecog.cognitive.healing.CognitiveHealthProbe
+import org.ninecog.cognitive.healing.SelfHealingSystem
 import org.ninecog.cognitive.distributed.*
 import org.ninecog.cognitive.neurosymbolic.*
 import kotlinx.coroutines.*
@@ -93,53 +94,31 @@ class Phase7Demo {
         println(" 1. SELF-HEALING COGNITIVE SYSTEM")
         println("-".repeat(60))
 
-        val selfHealing = SelfHealingCognitiveSystem(
-            cognitiveEngine = cognitiveEngine,
-            hypergraph = hypergraph,
-            ecanScheduler = ECANScheduler(ecanKernel),
-            config = SelfHealingConfig(
-                attentionMonitorIntervalMs = 1000,
-                autoRecoveryEnabled = true
-            )
-        )
+        val healingSystem = SelfHealingSystem(engine = cognitiveEngine)
+        val probe = CognitiveHealthProbe(cognitiveEngine, hypergraph, healingSystem)
 
-        // Subscribe to alerts
-        selfHealing.subscribeToAlerts { alert ->
-            println("   [ALERT] ${alert.severity}: ${alert.message}")
-        }
-
-        println("\n   Starting self-healing monitoring...")
-        selfHealing.startMonitoring()
-
-        // Wait for initial monitoring cycle
-        delay(2000)
-
-        // Perform manual health check
-        println("\n   Performing manual health check...")
-        val healthCheck = selfHealing.performHealthCheck()
+        println("\n   Probing the hypergraph...")
+        val report = probe.probe()
 
         println("\n   Health Check Results:")
-        println("   - Duration: ${healthCheck.duration}ms")
-        println("   - Anomalies Detected: ${healthCheck.anomaliesDetected}")
-        println("   - Repairs Attempted: ${healthCheck.repairsAttempted}")
-        println("   - Repairs Successful: ${healthCheck.repairsSuccessful}")
-        println("   - Overall Health: ${String.format("%.2f", healthCheck.overallHealth * 100)}%")
+        println("   - Atoms: ${report.atomCount}, links: ${report.linkCount}")
+        println("   - Dangling links: ${report.danglingLinks}, self-referential links: ${report.selfReferentialLinks}")
+        println("   - Atoms with invalid values: ${report.invalidAtoms}")
+        println("   - Repairs applied: ${report.repairsApplied}")
+        println("   - Link health: ${String.format("%.2f", report.linkHealth * 100)}%")
+        println("   - Tensor health: ${String.format("%.2f", report.tensorHealth * 100)}%")
 
-        // Get current status
-        val status = selfHealing.getHealthStatus()
+        val status = healingSystem.getSystemHealth()
         println("\n   System Health Status:")
-        println("   - State: ${status.status}")
-        println("   - Overall Health: ${String.format("%.2f", status.overallHealth * 100)}%")
-        println("   - Active Anomalies: ${status.activeAnomalies.size}")
-        println("   - Total Recoveries: ${status.totalRecoveriesPerformed}")
+        println("   - State: ${status.overallStatus}")
+        println("   - Overall Health: ${String.format("%.2f", status.overallScore * 100)}%")
+        println("   - Recent Anomalies: ${status.recentAnomalies}")
 
-        // Component health
         println("\n   Component Health:")
-        status.componentHealth.forEach { (component, metric) ->
-            println("   - $component: ${String.format("%.2f", metric.score * 100)}% (${metric.details})")
+        healingSystem.getAllComponentHealth().forEach { component ->
+            println("   - ${component.name}: ${String.format("%.2f", component.healthScore * 100)}% (${component.status})")
         }
 
-        selfHealing.stopMonitoring()
         println("\n   [OK] Self-healing demo completed")
     }
 
@@ -168,9 +147,11 @@ class Phase7Demo {
         nodeA.startSync()
         nodeB.startSync()
 
-        // Node Alpha listens on a real loopback port; Node Beta connects to it with the normal handshake
-        val alphaEndpoint = LoopbackSyncEndpoint()
-        val connection = nodeB.connectPeer("node-alpha", alphaEndpoint.url)
+        // Node Alpha serves /sync on a free loopback port through the mesh server; Node Beta
+        // connects to it with the HTTP handshake (node ids and vector clocks)
+        val alphaMesh = org.ninecog.cognitive.api.CognitiveMeshAPI(cognitiveEngine, port = 0)
+        val alphaPort = alphaMesh.start(sync = nodeA)
+        val connection = nodeB.connectPeer("node-alpha", "http://127.0.0.1:$alphaPort")
         println("   - Node Beta -> Node Alpha: ${connection.message}")
 
         // Add atom on node A
@@ -219,7 +200,7 @@ class Phase7Demo {
 
         nodeA.stopSync()
         nodeB.stopSync()
-        alphaEndpoint.close()
+        alphaMesh.stop()
         println(
             if (mergeResult.success) "\n   [OK] Distributed sync demo completed"
             else "\n   [FAILED] Distributed sync demo: ${mergeResult.message}"
@@ -405,27 +386,3 @@ private fun Hypergraph.addRelation(sourceId: String, targetId: String, relationT
     this.addAtom(relationAtom)
 }
 
-/** A real listening socket on 127.0.0.1 that acknowledges each sync POST with HTTP 200. */
-private class LoopbackSyncEndpoint : AutoCloseable {
-    private val socket = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
-    /** HTTP base URL of the loopback socket, using the port the OS assigned. */
-    val url: String get() = "http://127.0.0.1:${socket.localPort}"
-
-    init {
-        kotlin.concurrent.thread(isDaemon = true) {
-            while (!socket.isClosed) {
-                val client = try { socket.accept() } catch (e: Exception) { break }
-                kotlin.concurrent.thread(isDaemon = true) {
-                    client.use {
-                        it.soTimeout = 2000
-                        val input = it.getInputStream()
-                        runCatching { while (input.available() > 0 || input.read() != -1) { if (input.available() == 0) break } }
-                        it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                    }
-                }
-            }
-        }
-    }
-
-    override fun close() = socket.close()
-}

@@ -35,6 +35,10 @@ import org.ninelym.llm.LanguageModel
 import org.ninelym.llm.LanguageModels
 import org.ninelym.llm.OpenAICompatibleModel
 import org.ninelym.llm.ask
+import org.ninelym.layla.calendar.CalendarEvent
+import org.ninelym.layla.calendar.CalendarService
+import org.ninelym.layla.memory.MemoryEntry
+import org.ninelym.layla.memory.MemoryStore
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -409,7 +413,9 @@ class ImageEndpoint(
  * and extractions are written by the language model from that text.
  */
 class DocumentEndpoint(
-    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() }
+    private val modelProvider: () -> Result<LanguageModel> = { LanguageModels.current() },
+    /** The app's document service; PDFs (text layer via PDFBox) are read through it. */
+    private val documentService: org.ninelym.layla.document.DocumentProcessingService? = null
 ) : BaseEndpointAdapter(
     endpointName = "document",
     endpointDescription = "Document processing endpoint for PDF, text, and structured documents",
@@ -440,15 +446,25 @@ class DocumentEndpoint(
         }
     }
 
-    private fun handleLoad(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleLoad(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
         val path = request.parameters["path"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Document path required")
         val file = File(path)
         if (!file.isFile) return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Document not found: $path")
-        if (path.endsWith(".pdf", ignoreCase = true)) {
-            return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "PDF text extraction isn't available here; use DocumentProcessingService")
+        val text = if (path.endsWith(".pdf", ignoreCase = true)) {
+            val service = documentService ?: return AIDResult.Error(
+                AIDErrorCode.INVALID_REQUEST,
+                "Reading PDFs needs the app's document service (AIDDeviceServices.documents)"
+            )
+            val loaded = service.loadDocument(path).getOrElse {
+                return AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Couldn't open $path: ${it.message}")
+            }
+            service.extractText(loaded.id).getOrElse {
+                return AIDResult.Error(AIDErrorCode.INTERNAL_ERROR, "Couldn't read $path: ${it.message}")
+            }
+        } else {
+            file.readText()
         }
-        val text = file.readText()
         val id = UUID.randomUUID().toString()
         documents[id] = LoadedDocument(path, text)
         return AIDResult.Success(mapOf(
@@ -514,10 +530,17 @@ class DocumentEndpoint(
 // ============= Calendar Endpoint =============
 
 /**
- * Endpoint adapter for calendar operations. Events are held by this endpoint; device calendar
- * sync is CalendarService's job.
+ * Endpoint adapter for the device calendar: every action is carried out by [calendar]
+ * ([CalendarService], i.e. the Android CalendarContract provider). Without a calendar service
+ * every action fails with an explanation; events are never kept only in memory.
+ *
+ * Actions: `createEvent` (title, startTime, [endTime, description, location, reminder,
+ * calendarId]), `getEvents` (startDate, endDate), `updateEvent` (eventId + fields to change),
+ * `deleteEvent` (eventId). Times are epoch milliseconds.
  */
-class CalendarEndpoint : BaseEndpointAdapter(
+class CalendarEndpoint(
+    private val calendar: CalendarService? = null
+) : BaseEndpointAdapter(
     endpointName = "calendar",
     endpointDescription = "Calendar integration endpoint for event management",
     endpointCapabilities = setOf(
@@ -525,18 +548,20 @@ class CalendarEndpoint : BaseEndpointAdapter(
         ServiceCapability.MEMORY
     )
 ) {
-    private val events = ConcurrentHashMap<String, MutableMap<String, Any>>()
-
     override suspend fun doInitialize(): AIDResult<Unit> {
         return AIDResult.Success(Unit)
     }
 
     override suspend fun doHandle(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+        val service = calendar ?: return AIDResult.Error(
+            AIDErrorCode.ENDPOINT_NOT_AVAILABLE,
+            "No device calendar is connected to the calendar endpoint (create it with a CalendarService)"
+        )
         return when (request.action) {
-            "createEvent" -> handleCreateEvent(request, tensor)
-            "getEvents" -> handleGetEvents(request, tensor)
-            "updateEvent" -> handleUpdateEvent(request, tensor)
-            "deleteEvent" -> handleDeleteEvent(request, tensor)
+            "createEvent" -> handleCreateEvent(service, request)
+            "getEvents" -> handleGetEvents(service, request)
+            "updateEvent" -> handleUpdateEvent(service, request)
+            "deleteEvent" -> handleDeleteEvent(service, request)
             else -> AIDResult.Error(
                 AIDErrorCode.INVALID_REQUEST,
                 "Unknown calendar action: ${request.action}"
@@ -544,39 +569,68 @@ class CalendarEndpoint : BaseEndpointAdapter(
         }
     }
 
-    private fun handleCreateEvent(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
-        val title = request.parameters["title"] as? String
-            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Event title required")
-        val startTime = (request.parameters["startTime"] as? Number)?.toLong()
-            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Start time required")
-        val id = UUID.randomUUID().toString()
-        events[id] = (request.parameters + mapOf("eventId" to id, "title" to title, "startTime" to startTime)).toMutableMap()
-        return AIDResult.Success(mapOf("eventId" to id, "title" to title, "startTime" to startTime))
+    private fun CalendarEvent.toMap(): Map<String, Any> = buildMap {
+        put("eventId", id); put("calendarId", calendarId); put("title", title)
+        put("startTime", startTime); put("endTime", endTime)
+        description?.let { put("description", it) }
+        location?.let { put("location", it) }
+        reminder?.let { put("reminder", it) }
     }
 
-    private fun handleGetEvents(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private fun <T> Result<T>.toEndpoint(transform: (T) -> Any): AIDResult<Any> = fold(
+        onSuccess = { AIDResult.Success(transform(it)) },
+        onFailure = { AIDResult.Error(AIDErrorCode.INTEGRATION_HUB_ERROR, "Calendar: ${it.message}", it) }
+    )
+
+    private suspend fun handleCreateEvent(service: CalendarService, request: EndpointRequest): AIDResult<Any> {
+        val p = request.parameters
+        val title = p["title"] as? String
+            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Event title required")
+        val startTime = (p["startTime"] as? Number)?.toLong()
+            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Start time required")
+        val event = CalendarEvent(
+            id = "",
+            calendarId = p["calendarId"]?.toString() ?: "",
+            title = title,
+            description = p["description"] as? String,
+            startTime = startTime,
+            endTime = (p["endTime"] as? Number)?.toLong() ?: (startTime + 60 * 60 * 1000),
+            location = p["location"] as? String,
+            reminder = (p["reminder"] as? Number)?.toInt()
+        )
+        return service.createEvent(event).toEndpoint { id -> event.copy(id = id).toMap() }
+    }
+
+    private suspend fun handleGetEvents(service: CalendarService, request: EndpointRequest): AIDResult<Any> {
         val startDate = (request.parameters["startDate"] as? Number)?.toLong() ?: System.currentTimeMillis()
         val endDate = (request.parameters["endDate"] as? Number)?.toLong() ?: (startDate + 7 * 24 * 60 * 60 * 1000)
-        val inRange = events.values
-            .filter { (it["startTime"] as Long) in startDate..endDate }
-            .sortedBy { it["startTime"] as Long }
-            .map { it.toMap() }
-        return AIDResult.Success(mapOf("events" to inRange, "startDate" to startDate, "endDate" to endDate))
+        return service.getEvents(startDate, endDate).toEndpoint { events ->
+            mapOf("events" to events.map { it.toMap() }, "startDate" to startDate, "endDate" to endDate)
+        }
     }
 
-    private fun handleUpdateEvent(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
-        val eventId = request.parameters["eventId"] as? String
+    private suspend fun handleUpdateEvent(service: CalendarService, request: EndpointRequest): AIDResult<Any> {
+        val p = request.parameters
+        val eventId = p["eventId"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Event ID required")
-        val event = events[eventId] ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No event $eventId")
-        event.putAll(request.parameters - "eventId")
-        return AIDResult.Success(event.toMap())
+        val existing = service.getEvent(eventId).getOrElse {
+            return AIDResult.Error(AIDErrorCode.INTEGRATION_HUB_ERROR, "Calendar: ${it.message}", it)
+        } ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No event $eventId")
+        val updated = existing.copy(
+            title = p["title"] as? String ?: existing.title,
+            description = p["description"] as? String ?: existing.description,
+            startTime = (p["startTime"] as? Number)?.toLong() ?: existing.startTime,
+            endTime = (p["endTime"] as? Number)?.toLong() ?: existing.endTime,
+            location = p["location"] as? String ?: existing.location,
+            reminder = (p["reminder"] as? Number)?.toInt() ?: existing.reminder
+        )
+        return service.updateEvent(eventId, updated).toEndpoint { updated.toMap() }
     }
 
-    private fun handleDeleteEvent(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleDeleteEvent(service: CalendarService, request: EndpointRequest): AIDResult<Any> {
         val eventId = request.parameters["eventId"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Event ID required")
-        events.remove(eventId) ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No event $eventId")
-        return AIDResult.Success(mapOf("deleted" to true, "eventId" to eventId))
+        return service.deleteEvent(eventId).toEndpoint { mapOf("deleted" to true, "eventId" to eventId) }
     }
 }
 
@@ -693,9 +747,16 @@ class AutomationEndpoint(
 // ============= Memory Endpoint =============
 
 /**
- * Endpoint adapter for memory and context management: an in-process store with keyword search.
+ * Endpoint adapter for the user's persistent memories: every action is carried out by the
+ * [MemoryStore] that [memories] returns (Room-backed, semantic search). Without one every action
+ * fails with an explanation.
+ *
+ * Actions: `store` (content, [tags]), `retrieve` (memoryId), `search` (query, [limit]),
+ * `forget` (memoryId).
  */
-class MemoryEndpoint : BaseEndpointAdapter(
+class MemoryEndpoint(
+    private val memories: (() -> MemoryStore)? = null
+) : BaseEndpointAdapter(
     endpointName = "memory",
     endpointDescription = "Memory and context management endpoint",
     endpointCapabilities = setOf(
@@ -704,20 +765,20 @@ class MemoryEndpoint : BaseEndpointAdapter(
         ServiceCapability.CACHING
     )
 ) {
-    private data class Memory(val id: String, val content: Any, val tags: List<String>, val salience: Float, val storedAt: Long)
-
-    private val memories = ConcurrentHashMap<String, Memory>()
-
     override suspend fun doInitialize(): AIDResult<Unit> {
         return AIDResult.Success(Unit)
     }
 
     override suspend fun doHandle(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+        val store = memories?.invoke() ?: return AIDResult.Error(
+            AIDErrorCode.ENDPOINT_NOT_AVAILABLE,
+            "No memory store is connected to the memory endpoint (create it with a MemoryStore)"
+        )
         return when (request.action) {
-            "store" -> handleStore(request, tensor)
-            "retrieve" -> handleRetrieve(request, tensor)
-            "search" -> handleSearch(request, tensor)
-            "forget" -> handleForget(request, tensor)
+            "store" -> handleStore(store, request)
+            "retrieve" -> handleRetrieve(store, request)
+            "search" -> handleSearch(store, request)
+            "forget" -> handleForget(store, request)
             else -> AIDResult.Error(
                 AIDErrorCode.INVALID_REQUEST,
                 "Unknown memory action: ${request.action}"
@@ -725,45 +786,45 @@ class MemoryEndpoint : BaseEndpointAdapter(
         }
     }
 
-    private fun Memory.toMap() = mapOf("memoryId" to id, "content" to content, "tags" to tags, "salience" to salience, "storedAt" to storedAt)
+    private fun MemoryEntry.toMap(): Map<String, Any> =
+        mapOf("memoryId" to id, "content" to content, "tags" to tags, "storedAt" to createdAt)
 
-    private fun handleStore(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
-        val content = request.parameters["content"]
+    private suspend fun handleStore(store: MemoryStore, request: EndpointRequest): AIDResult<Any> {
+        val content = request.parameters["content"]?.toString()
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Content required")
         val tags = (request.parameters["tags"] as? List<*>)?.map { it.toString() } ?: emptyList()
-        val memory = Memory(UUID.randomUUID().toString(), content, tags, tensor.salience, System.currentTimeMillis())
-        memories[memory.id] = memory
-        return AIDResult.Success(memory.toMap())
+        return store.remember(content, sourceLabel = "AI-ID", tags = tags).fold(
+            onSuccess = { outcome ->
+                AIDResult.Success(outcome.entry.toMap() + mapOf("embedded" to (outcome.embeddingError == null)))
+            },
+            onFailure = { AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Could not store memory: ${it.message}", it) }
+        )
     }
 
-    private fun handleRetrieve(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleRetrieve(store: MemoryStore, request: EndpointRequest): AIDResult<Any> {
         val memoryId = request.parameters["memoryId"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Memory ID required")
-        val memory = memories[memoryId] ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No memory $memoryId")
+        val memory = store.get(memoryId) ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No memory $memoryId")
         return AIDResult.Success(memory.toMap())
     }
 
-    private fun handleSearch(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleSearch(store: MemoryStore, request: EndpointRequest): AIDResult<Any> {
         val query = request.parameters["query"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Search query required")
         val limit = (request.parameters["limit"] as? Number)?.toInt() ?: 10
-        val terms = query.lowercase().split(Regex("\\W+")).filter { it.isNotEmpty() }.toSet()
-        val results = memories.values
-            .map { m ->
-                val words = (m.content.toString() + " " + m.tags.joinToString(" ")).lowercase().split(Regex("\\W+")).toSet()
-                m to terms.count { it in words }
-            }
-            .filter { it.second > 0 }
-            .sortedWith(compareByDescending<Pair<Memory, Int>> { it.second }.thenByDescending { it.first.salience })
-            .take(limit)
-            .map { it.first.toMap() + ("matches" to it.second) }
-        return AIDResult.Success(mapOf("query" to query, "results" to results, "limit" to limit))
+        val result = store.search(query, limit)
+        return AIDResult.Success(mapOf(
+            "query" to query,
+            "ranking" to result.ranking.name,
+            "results" to result.hits.map { it.entry.toMap() + ("score" to it.score) },
+            "limit" to limit
+        ))
     }
 
-    private fun handleForget(request: EndpointRequest, tensor: AIDTensor): AIDResult<Any> {
+    private suspend fun handleForget(store: MemoryStore, request: EndpointRequest): AIDResult<Any> {
         val memoryId = request.parameters["memoryId"] as? String
             ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Memory ID required")
-        memories.remove(memoryId) ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No memory $memoryId")
+        if (!store.delete(memoryId)) return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "No memory $memoryId")
         return AIDResult.Success(mapOf("forgotten" to true, "memoryId" to memoryId))
     }
 }
@@ -851,10 +912,16 @@ class AnalyticsEndpoint(
 // ============= Privacy Endpoint =============
 
 /**
- * Endpoint adapter for privacy management: PII redaction, AES-GCM encryption with keys held in
- * memory, a configurable policy, and an audit log of the requests this endpoint served.
+ * Endpoint adapter for privacy management: PII redaction, AES-GCM encryption and decryption with
+ * a persistent key ([PrivacyCipher], by default in the Android Keystore), a configurable policy,
+ * and an audit log of the requests this endpoint served.
+ *
+ * Actions: `anonymize` (data), `encrypt` (data: String or ByteArray), `decrypt` (keyId, iv,
+ * ciphertext — Base64 as returned by `encrypt`), `getPolicy` ([update]), `auditLog`.
  */
-class PrivacyEndpoint : BaseEndpointAdapter(
+class PrivacyEndpoint(
+    cipherProvider: () -> PrivacyCipher = { AndroidKeyStoreCipher() }
+) : BaseEndpointAdapter(
     endpointName = "privacy",
     endpointDescription = "Privacy and data protection endpoint",
     endpointCapabilities = setOf(
@@ -862,7 +929,7 @@ class PrivacyEndpoint : BaseEndpointAdapter(
         ServiceCapability.ENCRYPTION
     )
 ) {
-    private val keys = ConcurrentHashMap<String, javax.crypto.SecretKey>()
+    private val cipher by lazy(cipherProvider)
     private val audit = java.util.concurrent.ConcurrentLinkedQueue<Map<String, Any>>()
     private val policy = ConcurrentHashMap<String, Any>(mapOf(
         "dataRetentionDays" to 30,
@@ -879,6 +946,7 @@ class PrivacyEndpoint : BaseEndpointAdapter(
         return when (request.action) {
             "anonymize" -> handleAnonymize(request, tensor)
             "encrypt" -> handleEncrypt(request, tensor)
+            "decrypt" -> handleDecrypt(request)
             "getPolicy" -> handleGetPolicy(request, tensor)
             "auditLog" -> handleAuditLog(request, tensor)
             else -> AIDResult.Error(
@@ -904,15 +972,33 @@ class PrivacyEndpoint : BaseEndpointAdapter(
             is String -> d.toByteArray()
             else -> return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "Data required")
         }
-        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply { init(javax.crypto.Cipher.ENCRYPT_MODE, key) }
-        val keyId = UUID.randomUUID().toString()
-        keys[keyId] = key
+        val sealed = cipher.encrypt(data)
         val encoder = java.util.Base64.getEncoder()
         return AIDResult.Success(mapOf(
-            "keyId" to keyId,
-            "iv" to encoder.encodeToString(cipher.iv),
-            "ciphertext" to encoder.encodeToString(cipher.doFinal(data))
+            "keyId" to cipher.keyId,
+            "iv" to encoder.encodeToString(sealed.iv),
+            "ciphertext" to encoder.encodeToString(sealed.ciphertext)
+        ))
+    }
+
+    private fun handleDecrypt(request: EndpointRequest): AIDResult<Any> {
+        val p = request.parameters
+        val keyId = p["keyId"] as? String ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "keyId required")
+        if (keyId != cipher.keyId) {
+            return AIDResult.Error(AIDErrorCode.PERMISSION_DENIED, "Unknown key $keyId")
+        }
+        val decoder = java.util.Base64.getDecoder()
+        val iv = (p["iv"] as? String)?.let(decoder::decode) ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "iv required")
+        val ciphertext = (p["ciphertext"] as? String)?.let(decoder::decode)
+            ?: return AIDResult.Error(AIDErrorCode.INVALID_REQUEST, "ciphertext required")
+        val plain = try {
+            cipher.decrypt(SealedData(iv, ciphertext))
+        } catch (e: java.security.GeneralSecurityException) {
+            return AIDResult.Error(AIDErrorCode.PERMISSION_DENIED, "Decryption failed: the data was altered or not encrypted with this key", e)
+        }
+        return AIDResult.Success(mapOf(
+            "plaintext" to String(plain, Charsets.UTF_8),
+            "bytes" to java.util.Base64.getEncoder().encodeToString(plain)
         ))
     }
 
@@ -938,29 +1024,50 @@ class PrivacyEndpoint : BaseEndpointAdapter(
 // ============= Endpoint Factory =============
 
 /**
+ * App services the standard endpoints act on (normally taken from
+ * [org.ninelym.layla.LaylaAssistant]).
+ *
+ * @property calendar device calendar for the calendar endpoint; null leaves it unconnected.
+ * @property memories persistent memory store for the memory endpoint; null leaves it unconnected.
+ * @property privacyCipher persistent key for the privacy endpoint's encrypt/decrypt.
+ */
+data class AIDDeviceServices(
+    val calendar: CalendarService? = null,
+    /** The app's document service, used by the document endpoint to read PDFs. */
+    val documents: org.ninelym.layla.document.DocumentProcessingService? = null,
+    val memories: (() -> MemoryStore)? = null,
+    val privacyCipher: () -> PrivacyCipher = { AndroidKeyStoreCipher() }
+)
+
+/**
  * Factory for creating and registering all standard endpoints
  */
 object EndpointFactory {
     /**
-     * Create all standard endpoints
+     * Create all standard endpoints. The calendar and memory endpoints act on [services]'
+     * device calendar and memory store; without them those endpoints report that they are not
+     * connected.
      */
-    fun createAllEndpoints(): List<BaseEndpointAdapter> = listOf(
+    fun createAllEndpoints(services: AIDDeviceServices = AIDDeviceServices()): List<BaseEndpointAdapter> = listOf(
         InferenceEndpoint(),
         VoiceEndpoint(),
         ImageEndpoint(),
-        DocumentEndpoint(),
-        CalendarEndpoint(),
+        DocumentEndpoint(documentService = services.documents),
+        CalendarEndpoint(services.calendar),
         AutomationEndpoint(),
-        MemoryEndpoint(),
+        MemoryEndpoint(services.memories),
         AnalyticsEndpoint(),
-        PrivacyEndpoint()
+        PrivacyEndpoint(services.privacyCipher)
     )
 
     /**
      * Register all endpoints with the integration hub, wiring automation and analytics to it
      */
-    suspend fun registerAllEndpoints(hub: IntegrationHub): List<AIDResult<ServiceEndpoint>> {
-        return createAllEndpoints().map { endpoint ->
+    suspend fun registerAllEndpoints(
+        hub: IntegrationHub,
+        services: AIDDeviceServices = AIDDeviceServices()
+    ): List<AIDResult<ServiceEndpoint>> {
+        return createAllEndpoints(services).map { endpoint ->
             when (endpoint) {
                 is AutomationEndpoint -> endpoint.dispatch = { name, action, params -> hub.invokeByName(name, action, params) }
                 is AnalyticsEndpoint -> endpoint.healthSource = { hub.endpointHealth() }

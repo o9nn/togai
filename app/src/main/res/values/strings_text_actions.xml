@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- System-wide text actions (text selection toolbar and share sheet) -->
+    <string name="text_action_remember">Remember this</string>
+    <string name="text_action_chat">Chat with text</string>
+    <string name="text_action_remember_title">Remember this</string>
+    <string name="text_action_chat_title">Chat about this text</string>
+    <string name="text_action_saving">Saving…</string>
+    <string name="text_action_saved">Remembered.</string>
+    <string name="text_action_saved_from">Remembered from %1$s.</string>
+    <string name="text_action_semantic_pending">Saved without a semantic index (%1$s); it will be indexed when an embedding endpoint is reachable.</string>
+    <string name="text_action_removed">Removed.</string>
+    <string name="text_action_no_text">No text was shared.</string>
+    <string name="text_action_failed">Could not remember the text: %1$s</string>
+    <string name="text_action_undo">Undo</string>
+    <string name="text_action_done">Done</string>
+    <string name="text_action_close">Close</string>
+    <string name="text_action_ask">Ask</string>
+    <string name="text_action_question_hint">Ask something about this text</string>
+    <string name="text_action_asking">Asking the model…</string>
+    <string name="text_action_ask_failed">The model could not answer: %1$s</string>
+    <string name="text_action_remember_text">Remember text</string>
+    <string name="text_action_remember_answer">Remember answer</string>
+    <string name="text_action_from">From %1$s</string>
+</resources>

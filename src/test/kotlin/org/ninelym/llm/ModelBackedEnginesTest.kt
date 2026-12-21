@@ -5,11 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
-import org.ninelym.executorch.ExecutorchRuntime
-import org.ninelym.executorch.LlamaModelConfig
 import org.ninelym.layla.inference.LaylaInferenceService
-import org.ninelym.mlc.MLCChatEngine
-import org.ninelym.mlc.MLCModelConfig
 
 /**
  * The inference engines must answer with text produced by a real served model. Runs against
@@ -37,32 +33,6 @@ class ModelBackedEnginesTest {
         assertEquals(reply.text, streamed.toString())
         assertEquals(config!!.model, reply.modelName)
         assertEquals(2, service.getHistory().size)
-    }
-
-    @Test
-    fun `MLC engine generates with the served model`(): Unit = runBlocking {
-        val engine = MLCChatEngine(provider())
-        engine.loadModel(MLCModelConfig(modelPath = config!!.model, modelLib = "served")).getOrThrow()
-        val tokens = mutableListOf<String>()
-        val reply = engine.generate("Name a fruit.", systemPrompt = brief) { tokens += it }.getOrThrow()
-        assertTrue(reply.isNotBlank())
-        assertEquals(reply, tokens.joinToString(""))
-        assertEquals(3, engine.getHistory().size)
-    }
-
-    @Test
-    fun `MLC engine rejects a model the server does not serve`(): Unit = runBlocking {
-        val engine = MLCChatEngine(provider())
-        assertTrue(engine.loadModel(MLCModelConfig(modelPath = "not-a-served-model", modelLib = "x")).isFailure)
-    }
-
-    @Test
-    fun `Executorch runtime without native lib generates with the served model`(): Unit = runBlocking {
-        val provide = provider()
-        val runtime = ExecutorchRuntime(provide)
-        runtime.loadModel(LlamaModelConfig(modelPath = "model.pte", tokenizerPath = "tok.bin", systemPrompt = brief)).getOrThrow()
-        val reply = runtime.generate("Name a colour.", maxTokens = 30).getOrThrow()
-        assertTrue(reply.isNotBlank())
     }
 
     @Test

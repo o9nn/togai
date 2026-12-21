@@ -91,6 +91,7 @@ class PlanetaryNeuralNetworkTest {
         assertEquals("SanFrancisco", solution.queryCity)
         assertTrue(solution.contributingCities.isNotEmpty())
         assertTrue(solution.totalCost > 0.0)
+        assertEquals(1.0, solution.attentionWeights.values.sum(), 1e-9)
     }
     
     @Test
@@ -286,10 +287,17 @@ class PlanetaryNeuralNetworkTest {
         network.addCity(city2, "R2", "C2")
         
         val query = UrbanQuery("economy", "Economic strategies")
-        val result = network.executeCrossCityAttention("City1", query, listOf("City2"))
-        
+        // Without a measured outcome nothing is learned or redistributed
+        val noOutcome = network.executeCrossCityAttention("City1", query, listOf("City2"))
+        assertTrue(noOutcome.success)
+        assertEquals(0.0, noOutcome.valueCreated)
+        assertEquals(0, noOutcome.backpropagation.citiesRewarded)
+
+        val result = network.executeCrossCityAttention("City1", query, listOf("City2"), observedValue = 150.0)
         assertTrue(result.success)
-        assertTrue(result.valueCreated > 0.0)
+        assertEquals(150.0, result.valueCreated)
+        assertEquals(1, result.backpropagation.citiesRewarded)
+        assertTrue(result.backpropagation.predictionLossAfter < result.backpropagation.predictionLossBefore)
     }
     
     @Test
@@ -363,5 +371,95 @@ class PlanetaryNeuralNetworkTest {
         assertEquals("Metro system design", knowledge.content)
         assertEquals(0.85, knowledge.successRate)
         assertEquals(5, knowledge.timesUsed)
+    }
+
+    // ==================== Attention mechanism ====================
+
+    private fun city(name: String, features: List<Double>, seed: Long = 1) =
+        CityAttentionHead(name, "spec", capabilityFeatures = features, seed = seed, featureDim = 4)
+
+    private fun oneHot(i: Int) = List(4) { if (it == i) 1.0 else 0.0 }
+
+    @Test
+    fun attentionWeightsAreASoftmaxDistribution() {
+        val head = city("A", oneHot(0))
+        val candidates = listOf(head, city("B", oneHot(1)), city("C", oneHot(2)), city("D", oneHot(3)))
+        val query = UrbanQuery("q", "q", features = oneHot(2))
+        val out = head.attend(query, candidates)
+
+        assertEquals(1.0, out.weights.values.sum(), 1e-12)
+        assertTrue(out.weights.values.all { it > 0.0 })
+        // Weights are the softmax of the scaled dot-product scores
+        val maxScore = out.scores.values.max()
+        val z = out.scores.values.sumOf { kotlin.math.exp(it - maxScore) }
+        out.scores.forEach { (name, score) ->
+            assertEquals(kotlin.math.exp(score - maxScore) / z, out.weights.getValue(name), 1e-12)
+        }
+        // The near-identity initial projections attend to the city whose features match the problem
+        assertEquals("C", out.weights.maxByOrNull { it.value }!!.key)
+    }
+
+    @Test
+    fun attentionIsDeterministicGivenSeed() {
+        val query = UrbanQuery("q", "q", features = oneHot(1))
+        val a = city("A", oneHot(0), seed = 99)
+        val b = city("A", oneHot(0), seed = 99)
+        val candidates = listOf(city("B", oneHot(1)), city("C", oneHot(2)))
+        assertEquals(a.attend(query, candidates), b.attend(query, candidates))
+        assertTrue(a.parameters.flatten().contentEquals(b.parameters.flatten()))
+    }
+
+    @Test
+    fun learningReducesLossOnAToyObjective() {
+        // Target: the outcome is 1 for problems needing capability 0 and -1 for capability 1
+        val head = city("Head", oneHot(3), seed = 5)
+        val candidates = listOf(city("X", oneHot(0)), city("Y", oneHot(1)), city("Z", oneHot(2)))
+        val problems = listOf(
+            UrbanQuery("p0", "p0", features = oneHot(0)) to 1.0,
+            UrbanQuery("p1", "p1", features = oneHot(1)) to -1.0
+        )
+        fun totalLoss() = problems.sumOf { (q, y) -> head.loss(q, candidates, y) }
+        val initial = totalLoss()
+        repeat(300) { problems.forEach { (q, y) -> head.learn(q, candidates, y, learningRate = 0.1) } }
+        val trained = totalLoss()
+        assertTrue(trained < initial / 20, "loss $initial -> $trained")
+    }
+
+    @Test
+    fun learningStepFollowsTheAnalyticGradient() {
+        // A small step changes the loss by about -lr * |grad|^2 (first-order check of backprop)
+        val head = city("Head", oneHot(3), seed = 8)
+        val candidates = listOf(city("X", listOf(0.5, 0.2, 0.1, 0.0)), city("Y", listOf(0.1, 0.7, 0.3, 0.2)))
+        val query = UrbanQuery("p", "p", features = listOf(0.3, 0.6, 0.1, 0.4))
+        val lr = 1e-4
+        val step = head.learn(query, candidates, observedValue = 2.0, learningRate = lr)
+        val predictedDrop = lr * step.gradientNorm * step.gradientNorm
+        assertEquals(predictedDrop, step.lossBefore - step.lossAfter, predictedDrop * 0.01)
+    }
+
+    @Test
+    fun consensusReflectsAttentionAgreement() {
+        val network = PlanetaryTransformer()
+        val cities = (0 until 4).map { city("C$it", oneHot(it), seed = it.toLong()) }
+        cities.forEach { network.addCity(it, "R", "K") }
+        val attention = network.multiHeadAttention(UrbanQuery("q", "q", features = oneHot(0)), cities, cities)
+        assertTrue(attention.consensus in 0.0..1.0)
+        assertEquals(1.0, attention.aggregate.values.sum(), 1e-9)
+        // A single head trivially agrees with itself
+        assertEquals(1.0, network.multiHeadAttention(UrbanQuery("q", "q", features = oneHot(0)), cities.take(1), cities).consensus)
+        val metro = network.processMetropolitanLayer(UrbanQuery("q", "q", features = oneHot(0)), "R")
+        assertEquals(attention.consensus, metro.consensusLevel, 1e-12)
+    }
+
+    @Test
+    fun citiesAreConfigurableData() {
+        val integration = PlanetaryCognitiveIntegration(org.ninecog.cognitive.CognitiveEngine())
+        integration.initializeNetwork(listOf(
+            CitySpec("A", "energy", 500.0, 1.0, "R1", "K1", mapOf("solar" to "Rooftop solar")),
+            CitySpec("B", "water", 600.0, 1.0, "R2", "K1")
+        ))
+        assertEquals(2, integration.getNetworkHealth().totalCities)
+        integration.initializeSampleNetwork()
+        assertEquals(2 + SAMPLE_CITIES.size, integration.getNetworkHealth().totalCities)
     }
 }

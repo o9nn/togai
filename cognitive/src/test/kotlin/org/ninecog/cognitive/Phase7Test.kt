@@ -9,7 +9,10 @@ import org.ninecog.cognitive.hypergraph.Atom
 import org.ninecog.cognitive.hypergraph.AtomType
 import org.ninecog.cognitive.hypergraph.TruthValue
 import org.ninecog.cognitive.ecan.ECANKernel
-import org.ninecog.cognitive.selfhealing.*
+import org.ninecog.cognitive.healing.CognitiveHealthProbe
+import org.ninecog.cognitive.healing.SelfHealingSystem
+import org.ninecog.cognitive.hypergraph.HyperLink
+import org.ninecog.cognitive.hypergraph.LinkType
 import org.ninecog.cognitive.distributed.*
 import org.ninecog.cognitive.neurosymbolic.*
 
@@ -35,105 +38,38 @@ class Phase7Test {
     }
 
     // ==================== Self-Healing System Tests ====================
+    // The canonical implementation is healing.SelfHealingSystem (tested in SelfHealingSystemTest);
+    // CognitiveHealthProbe feeds it measurements of the engine's hypergraph.
 
     @Test
-    fun `test SelfHealingConfig defaults`() {
-        val config = SelfHealingConfig()
+    fun `health probe measures and repairs hypergraph defects`() = runBlocking {
+        hypergraph.addAtom(Atom("a", AtomType.CONCEPT, "a"))
+        hypergraph.addAtom(Atom("b", AtomType.CONCEPT, "b"))
+        hypergraph.addAtom(Atom("c", AtomType.CONCEPT, "c", truthValue = TruthValue(1.5f, 0.5f)))
+        hypergraph.addLink(HyperLink("ab", LinkType.SIMILARITY, listOf("a", "b")))
+        hypergraph.addLink(HyperLink("bc", LinkType.SIMILARITY, listOf("b", "c")))
+        hypergraph.removeAtom("c") // leaves link bc dangling
+        hypergraph.addAtom(Atom("d", AtomType.CONCEPT, "d", truthValue = TruthValue(-1f, 0.5f)))
 
-        assertEquals(5000, config.attentionMonitorIntervalMs)
-        assertEquals(10000, config.tensorMonitorIntervalMs)
-        assertTrue(config.autoRecoveryEnabled)
-        assertEquals(AnomalySeverity.MEDIUM, config.autoRecoveryThreshold)
-    }
+        val healing = SelfHealingSystem(engine = cognitiveEngine)
+        val probe = CognitiveHealthProbe(cognitiveEngine, hypergraph, healing)
+        val report = probe.probe()
 
-    @Test
-    fun `test SelfHealingConfig custom values`() {
-        val config = SelfHealingConfig(
-            attentionMonitorIntervalMs = 1000,
-            autoRecoveryEnabled = false,
-            memoryPressureThreshold = 0.9f
-        )
+        assertEquals(3, report.atomCount)
+        assertEquals(1, report.danglingLinks)
+        assertEquals(1, report.invalidAtoms)
+        assertEquals(0.5f, report.linkHealth, 1e-6f)
+        assertEquals(2f / 3f, report.tensorHealth, 1e-6f)
+        assertTrue(report.repairsApplied >= 2)
+        assertTrue(hypergraph.findDanglingLinks().isEmpty())
+        assertTrue(hypergraph.getAtom("d")!!.truthValue.isValid())
+        assertEquals(0.5f, healing.getComponentHealth(CognitiveHealthProbe.HYPERGRAPH_COMPONENT)!!.healthScore, 1e-6f)
 
-        assertEquals(1000, config.attentionMonitorIntervalMs)
-        assertFalse(config.autoRecoveryEnabled)
-        assertEquals(0.9f, config.memoryPressureThreshold, 0.001f)
-    }
-
-    @Test
-    fun `test AnomalyEvent creation`() {
-        val event = AnomalyEvent(
-            id = "test-anomaly-1",
-            type = AnomalyType.ATTENTION_DRIFT,
-            severity = AnomalySeverity.MEDIUM,
-            timestamp = System.currentTimeMillis(),
-            description = "Test anomaly",
-            affectedComponent = "attention",
-            metrics = mapOf("testMetric" to 0.5f)
-        )
-
-        assertEquals("test-anomaly-1", event.id)
-        assertEquals(AnomalyType.ATTENTION_DRIFT, event.type)
-        assertEquals(AnomalySeverity.MEDIUM, event.severity)
-        assertFalse(event.resolved)
-    }
-
-    @Test
-    fun `test AnomalySeverity ordering`() {
-        assertTrue(AnomalySeverity.CRITICAL > AnomalySeverity.HIGH)
-        assertTrue(AnomalySeverity.HIGH > AnomalySeverity.MEDIUM)
-        assertTrue(AnomalySeverity.MEDIUM > AnomalySeverity.LOW)
-    }
-
-    @Test
-    fun `test HealthState enum values`() {
-        val states = HealthState.values()
-        assertEquals(4, states.size)
-        assertTrue(states.contains(HealthState.HEALTHY))
-        assertTrue(states.contains(HealthState.DEGRADED))
-        assertTrue(states.contains(HealthState.WARNING))
-        assertTrue(states.contains(HealthState.CRITICAL))
-    }
-
-    @Test
-    fun `test RecoveryResult creation`() {
-        val result = RecoveryResult(
-            success = true,
-            message = "Recovery successful",
-            actionTaken = "attention-drift"
-        )
-
-        assertTrue(result.success)
-        assertEquals("Recovery successful", result.message)
-        assertEquals("attention-drift", result.actionTaken)
-    }
-
-    @Test
-    fun `test HealthAlert creation`() {
-        val alert = HealthAlert(
-            severity = AlertSeverity.WARNING,
-            message = "Test warning",
-            timestamp = 1234567890L,
-            recommendedAction = "Monitor closely"
-        )
-
-        assertEquals(AlertSeverity.WARNING, alert.severity)
-        assertEquals("Test warning", alert.message)
-        assertEquals(1234567890L, alert.timestamp)
-    }
-
-    @Test
-    fun `test StatisticalBaseline creation`() {
-        val baseline = StatisticalBaseline(
-            mean = 0.5f,
-            stdDev = 0.1f,
-            min = 0.0f,
-            max = 1.0f,
-            sampleSize = 100
-        )
-
-        assertEquals(0.5f, baseline.mean, 0.001f)
-        assertEquals(0.1f, baseline.stdDev, 0.001f)
-        assertEquals(100, baseline.sampleSize)
+        // After the repair a second probe finds nothing
+        val again = probe.probe()
+        assertEquals(0, again.danglingLinks)
+        assertEquals(0, again.invalidAtoms)
+        assertEquals(0, again.repairsApplied)
     }
 
     // ==================== Distributed Sync Tests ====================
@@ -476,16 +412,6 @@ class Phase7Test {
         assertTrue(statuses.contains(ConnectionStatus.CONNECTED))
         assertTrue(statuses.contains(ConnectionStatus.DISCONNECTED))
         assertTrue(statuses.contains(ConnectionStatus.ERROR))
-    }
-
-    @Test
-    fun `test RecoveryType enum`() {
-        val types = RecoveryType.values()
-
-        assertEquals(5, types.size)
-        assertTrue(types.contains(RecoveryType.ATTENTION_RESET))
-        assertTrue(types.contains(RecoveryType.TENSOR_REPAIR))
-        assertTrue(types.contains(RecoveryType.HYPERGRAPH_CLEANUP))
     }
 
     @Test

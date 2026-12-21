@@ -8,7 +8,7 @@ Phase 7 introduces production-ready advanced features that build upon the founda
 
 ### 1. Self-Healing Cognitive System
 
-**Location:** `cognitive/selfhealing/SelfHealingCognitiveSystem.kt`
+**Location:** `cognitive/src/main/kotlin/org/ninecog/cognitive/healing/SelfHealingSystem.kt`, with the hypergraph integrity checks in `cognitive/src/main/kotlin/org/ninecog/cognitive/healing/CognitiveHealthProbe.kt` (the earlier separate `selfhealing` package was merged into `healing`)
 
 **Purpose:** Provides autonomous detection and recovery from cognitive anomalies to ensure stable system operation.
 

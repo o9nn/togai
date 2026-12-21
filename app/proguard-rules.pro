@@ -31,18 +31,6 @@
 # Keep cognitive engine
 -keep class org.ninecog.cognitive.** { *; }
 
-# React Native
--keep,allowobfuscation @interface com.facebook.proguard.annotations.DoNotStrip
--keep,allowobfuscation @interface com.facebook.proguard.annotations.KeepGettersAndSetters
--keep @com.facebook.proguard.annotations.DoNotStrip class *
--keepclassmembers class * {
-    @com.facebook.proguard.annotations.DoNotStrip *;
-}
-
-# Hermes
--keep class com.facebook.hermes.** { *; }
--keep class com.facebook.jni.** { *; }
-
 # Enhanced ProGuard Rules - Added by optimization
 
 # Keep BuildConfig
@@ -124,23 +112,8 @@
     @org.koin.core.annotation.* <methods>;
 }
 
-# Enhanced React Native
--keep,allowobfuscation @interface com.facebook.common.internal.DoNotStrip
--keep @com.facebook.common.internal.DoNotStrip class *
--keepclassmembers class * {
-    @com.facebook.common.internal.DoNotStrip *;
-}
--keepclassmembers @com.facebook.proguard.annotations.KeepGettersAndSetters class * {
-  void set*(***);
-  *** get*();
-}
--keep class * extends com.facebook.react.bridge.JavaScriptModule { *; }
--keep class * extends com.facebook.react.bridge.NativeModule { *; }
+# JNI entry points
 -keepclassmembers,includedescriptorclasses class * { native <methods>; }
--keepclassmembers class *  { @com.facebook.react.uimanager.annotations.ReactProp <methods>; }
--keepclassmembers class *  { @com.facebook.react.uimanager.annotations.ReactPropGroup <methods>; }
--dontwarn com.facebook.react.**
--keep,includedescriptorclasses class com.facebook.react.bridge.** { *; }
 
 # PDFBox
 -keep class org.apache.pdfbox.** { *; }
@@ -192,3 +165,11 @@
 
 # Keep service classes
 -keep class org.ninelym.togai.service.** { *; }
+
+# Cognitive Mesh API server (Ktor CIO, started from the Engine screen): Ktor loads plugins and the
+# engine reflectively; JVM-only management/logging classes it references are absent on Android.
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
+-dontwarn java.lang.management.**
+-dontwarn org.slf4j.**
+-dontwarn javax.naming.**

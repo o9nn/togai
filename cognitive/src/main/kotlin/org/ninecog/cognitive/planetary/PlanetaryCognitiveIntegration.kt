@@ -3,43 +3,60 @@ package org.ninecog.cognitive.planetary
 import org.ninecog.cognitive.CognitiveEngine
 
 /**
+ * Configuration of one city: its attention head's name, specialization, budget and reputation,
+ * where it sits (region, continent), and the knowledge it starts with (topic → content).
+ * [capabilityFeatures], when given, are the head's numeric capability features.
+ */
+data class CitySpec(
+    val name: String,
+    val specialization: String,
+    val budget: Double,
+    val reputation: Double,
+    val region: String,
+    val continent: String,
+    val knowledge: Map<String, String> = emptyMap(),
+    val capabilityFeatures: List<Double>? = null
+)
+
+/**
+ * Five illustrative cities used by [PlanetaryCognitiveIntegration.initializeSampleNetwork]. They
+ * are sample data for demos and tests (budgets, reputations and knowledge are made up), not a
+ * model of the real cities.
+ */
+val SAMPLE_CITIES: List<CitySpec> = listOf(
+    CitySpec("San Francisco", "technology", 2000.0, 1.5, "California", "North America", mapOf("innovation" to "Silicon Valley tech ecosystem")),
+    CitySpec("New York", "finance", 2500.0, 1.8, "New York Metro", "North America", mapOf("economy" to "Global financial markets")),
+    CitySpec("Tokyo", "transportation", 3000.0, 2.0, "Kanto", "Asia", mapOf("traffic" to "Multi-modal transit systems")),
+    CitySpec("Singapore", "smart city", 2800.0, 1.9, "Singapore Metro", "Asia", mapOf("infrastructure" to "Smart city technologies")),
+    CitySpec("Copenhagen", "sustainability", 1800.0, 1.6, "Copenhagen Metro", "Europe", mapOf("environment" to "Green urban planning"))
+)
+
+/**
  * Integration layer between the Planetary Neural Network and the existing Cognitive Engine.
- * 
- * This class demonstrates how the planetary transformer network can be integrated
- * with the existing cognitive architecture to enable planetary-scale intelligence.
+ *
+ * Builds a [PlanetaryTransformer] from city configurations and exposes its layers.
  */
 class PlanetaryCognitiveIntegration(
     private val cognitiveEngine: CognitiveEngine,
     private val planetaryNetwork: PlanetaryTransformer = PlanetaryTransformer()
 ) {
+
+    /** Add one attention head per entry of [cities] to the network. */
+    fun initializeNetwork(cities: List<CitySpec>) {
+        cities.forEach { spec ->
+            val city = CityAttentionHead(
+                spec.name, spec.specialization, budget = spec.budget, reputation = spec.reputation,
+                capabilityFeatures = spec.capabilityFeatures
+            )
+            spec.knowledge.forEach { (topic, content) -> city.storeKnowledge(topic, CityKnowledge(topic, content)) }
+            planetaryNetwork.addCity(city, spec.region, spec.continent)
+        }
+    }
     
     /**
-     * Initialize a planetary network with sample cities
+     * Initialize the network with the illustrative [SAMPLE_CITIES]
      */
-    fun initializeSampleNetwork() {
-        // North America
-        val sanFrancisco = CityAttentionHead("San Francisco", "technology", budget = 2000.0, reputation = 1.5)
-        sanFrancisco.storeKnowledge("innovation", CityKnowledge("innovation", "Silicon Valley tech ecosystem"))
-        planetaryNetwork.addCity(sanFrancisco, "California", "North America")
-        
-        val newYork = CityAttentionHead("New York", "finance", budget = 2500.0, reputation = 1.8)
-        newYork.storeKnowledge("economy", CityKnowledge("economy", "Global financial markets"))
-        planetaryNetwork.addCity(newYork, "New York Metro", "North America")
-        
-        // Asia
-        val tokyo = CityAttentionHead("Tokyo", "transportation", budget = 3000.0, reputation = 2.0)
-        tokyo.storeKnowledge("traffic", CityKnowledge("traffic", "Multi-modal transit systems"))
-        planetaryNetwork.addCity(tokyo, "Kanto", "Asia")
-        
-        val singapore = CityAttentionHead("Singapore", "smart city", budget = 2800.0, reputation = 1.9)
-        singapore.storeKnowledge("infrastructure", CityKnowledge("infrastructure", "Smart city technologies"))
-        planetaryNetwork.addCity(singapore, "Singapore Metro", "Asia")
-        
-        // Europe
-        val copenhagen = CityAttentionHead("Copenhagen", "sustainability", budget = 1800.0, reputation = 1.6)
-        copenhagen.storeKnowledge("environment", CityKnowledge("environment", "Green urban planning"))
-        planetaryNetwork.addCity(copenhagen, "Copenhagen Metro", "Europe")
-    }
+    fun initializeSampleNetwork() = initializeNetwork(SAMPLE_CITIES)
     
     /**
      * Process a query through the planetary network
@@ -58,16 +75,18 @@ class PlanetaryCognitiveIntegration(
     }
     
     /**
-     * Enable cross-city collaboration
+     * Cross-city attention from [queryCity] to [expertCities]; pass the measured outcome as
+     * [observedValue] to let the network learn from it.
      */
     fun facilitateCrossCityCollaboration(
         queryCity: String,
         topic: String,
         description: String,
-        expertCities: List<String>
+        expertCities: List<String>,
+        observedValue: Double? = null
     ): CrossCityAttentionResult {
         val query = UrbanQuery(topic, description, QueryPriority.HIGH)
-        return planetaryNetwork.executeCrossCityAttention(queryCity, query, expertCities)
+        return planetaryNetwork.executeCrossCityAttention(queryCity, query, expertCities, observedValue)
     }
     
     /**
@@ -110,7 +129,7 @@ fun demonstratePlanetaryIntegration() {
         priority = QueryPriority.URGENT
     )
     
-    println("Consciousness Level: ${planetarySolution.consciousnessLevel}")
+    println("Attention consensus: ${planetarySolution.consciousnessLevel}")
     println("Continents Participating: ${planetarySolution.continentalInsights.size}")
     println("Cities Participating: ${planetarySolution.totalCitiesParticipating}")
     
@@ -125,7 +144,7 @@ fun demonstratePlanetaryIntegration() {
     
     if (collaboration.success) {
         println("Collaboration successful!")
-        println("Value created: ${collaboration.valueCreated}")
+        println("Predicted value: ${collaboration.predictedValue} (no outcome measured, so nothing learned)")
         println("Contributing cities: ${collaboration.solution.contributingCities.joinToString(", ")}")
     }
     
@@ -135,7 +154,7 @@ fun demonstratePlanetaryIntegration() {
     println("Total Cities: ${health.totalCities}")
     println("Total Budget: ${health.totalBudget}")
     println("Average Reputation: ${"%.2f".format(health.averageReputation)}")
-    println("Consciousness Level: ${"%.1f".format(health.consciousnessLevel * 100)}%")
+    println("Attention consensus: ${"%.1f".format(health.consciousnessLevel * 100)}%")
     
     println("\n✅ Integration demonstration complete!")
 }
