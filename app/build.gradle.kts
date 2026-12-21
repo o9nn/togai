@@ -22,6 +22,9 @@ android {
         
         ndk {
             abiFilters += listOf("arm64-v8a")
+            // Extra ABIs for testing on an emulator, e.g. -Ptogai.extraAbis=x86_64 (not shipped)
+            (project.findProperty("togai.extraAbis") as String?)?.split(',')?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }?.let { abiFilters += it }
         }
         
         externalNativeBuild {
@@ -260,6 +263,7 @@ dependencies {
     testImplementation("androidx.room:room-testing:2.6.1")
     
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("androidx.test:runner:1.5.2")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.02.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
