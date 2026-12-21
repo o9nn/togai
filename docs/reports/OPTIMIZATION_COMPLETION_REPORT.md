@@ -257,7 +257,7 @@ This report documents the comprehensive optimization activities performed on the
 3. `app/src/test/kotlin/org/ninelym/togai/TestUtils.kt` - Test utilities (240 lines)
 4. `.github/workflows/android-ci.yml` - CI/CD pipeline (70 lines)
 5. `app/src/main/kotlin/org/ninelym/togai/util/ErrorHandler.kt` - Error handling (200 lines)
-6. `app/src/main/kotlin/org/ninelym/togai/util/PerformanceMonitor.kt` - Performance monitoring (240 lines)
+6. togai/util/PerformanceMonitor.kt - Performance monitoring (240 lines; later removed as a duplicate of `app/src/main/kotlin/org/ninelym/optimization/PerformanceMonitor.kt`)
 
 **Total New Code**: ~1,065 lines of infrastructure and utility code
 
