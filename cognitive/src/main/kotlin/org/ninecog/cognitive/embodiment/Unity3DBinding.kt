@@ -3,12 +3,20 @@ package org.ninecog.cognitive.embodiment
 import org.ninecog.cognitive.CognitiveTensor
 import org.ninecog.cognitive.api.AgentType
 import org.ninecog.cognitive.api.CognitiveMeshAPI
+import org.ninecog.cognitive.api.JsonPlain
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Unity3D Embodiment Binding
- * 
+ *
  * Provides integration layer between cognitive mesh and Unity3D game engines.
  * Supports GameObjects, Transforms, Animations, and Unity-specific operations.
+ *
+ * Transport: a Unity client opens a WebSocket to the mesh server's `/ws/unity` route
+ * ([org.ninecog.cognitive.api.CognitiveMeshServer], started with this binding) and exchanges the
+ * JSON messages described on [handleTransportMessage]; the same calls are available in-process.
  */
 class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     
@@ -60,6 +68,100 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
     /** Agent counts, last activity and last error recorded by this binding's operations. */
     fun status(): EmbodimentBindingStatus =
         activity.snapshot(unityAgents.size, unityAgents.values.count { it.isConnected })
+
+    /** Marks the client [agentId] as disconnected (its transport closed); false for an unknown id. */
+    fun disconnectUnityClient(agentId: String): Boolean {
+        val agent = unityAgents[agentId] ?: return false
+        agent.isConnected = false
+        return true
+    }
+
+    /**
+     * Handles one JSON text message from a Unity client and returns the JSON reply. [session] holds
+     * the agent the connection registered; every message has a `type`:
+     *
+     * - `{"type":"connect","clientName":"...","capabilities":[...],"sceneId":"..."}` runs
+     *   [connectUnityClient] and replies `{"type":"connected","agentId":"...","success":true,"apiEndpoints":{...}}`.
+     *   The following messages act for that agent.
+     * - `{"type":"transform","gameObjectId":"...","name":"...","position":{x,y,z},"rotation":{x,y,z},"scale":{x,y,z}}`
+     *   runs [updateGameObjectTransform] (rotation defaults to zero, scale to one) and replies
+     *   `{"type":"transform-ack","gameObjectId":"...","accepted":true|false}`.
+     * - `{"type":"event","eventType":"COLLISION","data":{...}}` runs [handleUnityEvent] and replies
+     *   `{"type":"event-response","eventType":"...","processed":...,"cognitiveRecommendations":[...],"suggestedActions":[...]}`.
+     * - `{"type":"recommendations"}` runs [getSceneRecommendations] and replies
+     *   `{"type":"recommendations","actions":[{"action":"MoveGameObject","priority":...,"parameters":{...}}]}`.
+     *
+     * Malformed messages, unknown types and messages before `connect` get
+     * `{"type":"error","message":"..."}`.
+     */
+    fun handleTransportMessage(session: UnitySession, message: String): String = try {
+        val obj = JsonPlain.json.parseToJsonElement(message) as? JsonObject
+            ?: throw IllegalArgumentException("message must be a JSON object")
+        handleTransportObject(session, JsonPlain.toMap(obj)).toString()
+    } catch (e: kotlinx.serialization.SerializationException) {
+        transportError("invalid JSON: ${e.message}")
+    } catch (e: IllegalArgumentException) {
+        transportError(e.message ?: "invalid message")
+    }
+
+    private fun handleTransportObject(session: UnitySession, msg: Map<String, Any>): JsonElement {
+        val type = msg["type"] as? String ?: throw IllegalArgumentException("message has no type")
+        if (type == "connect") {
+            val clientName = msg["clientName"] as? String ?: throw IllegalArgumentException("connect needs clientName")
+            val capabilities = (msg["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+            val connection = connectUnityClient(clientName, capabilities, msg["sceneId"] as? String ?: "MainScene")
+            session.agentId = connection.agentId
+            return reply("connected",
+                "agentId" to connection.agentId,
+                "success" to connection.success,
+                "apiEndpoints" to mapOf(
+                    "status" to connection.apiEndpoints.status,
+                    "sensors" to connection.apiEndpoints.sensors,
+                    "effectors" to connection.apiEndpoints.effectors,
+                    "websocket" to connection.apiEndpoints.websocket
+                ))
+        }
+        val agentId = session.agentId ?: throw IllegalArgumentException("send a connect message first")
+        return when (type) {
+            "transform" -> {
+                val objectId = msg["gameObjectId"] as? String ?: throw IllegalArgumentException("transform needs gameObjectId")
+                val transform = UnityTransform(
+                    position = vector3(msg["position"]) ?: throw IllegalArgumentException("transform needs position {x, y, z}"),
+                    rotation = vector3(msg["rotation"]) ?: Vector3(0f, 0f, 0f),
+                    scale = vector3(msg["scale"]) ?: Vector3(1f, 1f, 1f)
+                )
+                val accepted = updateGameObjectTransform(agentId, objectId, transform, msg["name"] as? String)
+                reply("transform-ack", "gameObjectId" to objectId, "accepted" to accepted)
+            }
+            "event" -> {
+                val eventName = msg["eventType"] as? String ?: throw IllegalArgumentException("event needs eventType")
+                val eventType = UnityEventType.values().firstOrNull { it.name.equals(eventName, ignoreCase = true) }
+                    ?: throw IllegalArgumentException("unknown eventType $eventName")
+                @Suppress("UNCHECKED_CAST")
+                val data = msg["data"] as? Map<String, Any> ?: emptyMap()
+                val response = handleUnityEvent(agentId, eventType, data)
+                reply("event-response",
+                    "eventType" to eventType.name,
+                    "processed" to response.processed,
+                    "cognitiveRecommendations" to response.cognitiveRecommendations,
+                    "suggestedActions" to response.suggestedActions)
+            }
+            "recommendations" -> reply("recommendations",
+                "actions" to getSceneRecommendations(agentId).map {
+                    mapOf("action" to it::class.simpleName, "priority" to it.priority, "parameters" to it.parameters)
+                })
+            else -> throw IllegalArgumentException("unknown message type $type")
+        }
+    }
+
+    private fun reply(type: String, vararg fields: Pair<String, Any?>): JsonElement =
+        JsonPlain.fromPlain(mapOf("type" to type) + fields)
+
+    private fun transportError(message: String): String =
+        JsonObject(mapOf("type" to JsonPrimitive("error"), "message" to JsonPrimitive(message))).toString()
+
+    private fun vector3(value: Any?): Vector3? =
+        Payload.vector(value)?.let { Vector3(it[0].toFloat(), it[1].toFloat(), it[2].toFloat()) }
     
     /**
      * Update GameObject transform data from Unity. [name] is the game object's name as reported
@@ -268,9 +370,21 @@ class Unity3DBinding(private val meshAPI: CognitiveMeshAPI) {
 }
 
 /**
+ * One Unity client connection handled by [Unity3DBinding.handleTransportMessage]: [agentId] is
+ * the agent its `connect` message registered, null before that.
+ */
+class UnitySession {
+    /** Agent registered by this connection's `connect` message, or null. */
+    @Volatile
+    var agentId: String? = null
+        internal set
+}
+
+/**
  * Unity3D specific data structures
  */
 
+/** Result of [Unity3DBinding.connectUnityClient]: the registered agent id and its mesh endpoint paths. */
 data class Unity3DConnection(
     val agentId: String,
     val success: Boolean,

@@ -3,6 +3,7 @@
 plugins {
     `java-library`
     kotlin("jvm")
+    kotlin("plugin.serialization")
     jacoco
 }
 
@@ -37,12 +38,21 @@ dependencies {
     api("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
 
+    // Embedded HTTP/WebSocket server of the cognitive mesh (CognitiveMeshServer). The CIO engine is
+    // pure Kotlin/java.nio, so the same server runs on the JVM and on Android.
+    implementation("io.ktor:ktor-server-core-jvm:2.3.12")
+    implementation("io.ktor:ktor-server-cio-jvm:2.3.12")
+    implementation("io.ktor:ktor-server-websockets-jvm:2.3.12")
+    implementation("io.ktor:ktor-server-cors-jvm:2.3.12")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.0")
     testImplementation("io.mockk:mockk:1.13.9")
+    // Stands in for a rosbridge_server in the ROS subscription tests
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 
 // JUnit 5 platform runs both the JUnit 5 and (via vintage) JUnit 4 tests

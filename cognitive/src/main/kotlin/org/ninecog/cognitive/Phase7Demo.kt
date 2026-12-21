@@ -168,9 +168,11 @@ class Phase7Demo {
         nodeA.startSync()
         nodeB.startSync()
 
-        // Node Alpha listens on a real loopback port; Node Beta connects to it with the normal handshake
-        val alphaEndpoint = LoopbackSyncEndpoint()
-        val connection = nodeB.connectPeer("node-alpha", alphaEndpoint.url)
+        // Node Alpha serves /sync on a free loopback port through the mesh server; Node Beta
+        // connects to it with the HTTP handshake (node ids and vector clocks)
+        val alphaMesh = org.ninecog.cognitive.api.CognitiveMeshAPI(cognitiveEngine, port = 0)
+        val alphaPort = alphaMesh.start(sync = nodeA)
+        val connection = nodeB.connectPeer("node-alpha", "http://127.0.0.1:$alphaPort")
         println("   - Node Beta -> Node Alpha: ${connection.message}")
 
         // Add atom on node A
@@ -219,7 +221,7 @@ class Phase7Demo {
 
         nodeA.stopSync()
         nodeB.stopSync()
-        alphaEndpoint.close()
+        alphaMesh.stop()
         println(
             if (mergeResult.success) "\n   [OK] Distributed sync demo completed"
             else "\n   [FAILED] Distributed sync demo: ${mergeResult.message}"
@@ -405,27 +407,3 @@ private fun Hypergraph.addRelation(sourceId: String, targetId: String, relationT
     this.addAtom(relationAtom)
 }
 
-/** A real listening socket on 127.0.0.1 that acknowledges each sync POST with HTTP 200. */
-private class LoopbackSyncEndpoint : AutoCloseable {
-    private val socket = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
-    /** HTTP base URL of the loopback socket, using the port the OS assigned. */
-    val url: String get() = "http://127.0.0.1:${socket.localPort}"
-
-    init {
-        kotlin.concurrent.thread(isDaemon = true) {
-            while (!socket.isClosed) {
-                val client = try { socket.accept() } catch (e: Exception) { break }
-                kotlin.concurrent.thread(isDaemon = true) {
-                    client.use {
-                        it.soTimeout = 2000
-                        val input = it.getInputStream()
-                        runCatching { while (input.available() > 0 || input.read() != -1) { if (input.available() == 0) break } }
-                        it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                    }
-                }
-            }
-        }
-    }
-
-    override fun close() = socket.close()
-}
