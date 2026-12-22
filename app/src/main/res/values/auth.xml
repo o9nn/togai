@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!--
-      OAuth 2.0 web client id Google sign-in requests an ID token for (Firebase console ->
-      Authentication -> Google -> Web SDK configuration). Empty = use default_web_client_id, which
-      the google-services plugin generates from app/google-services.json.
-    -->
-    <string name="google_web_client_id" translatable="false"></string>
-</resources>

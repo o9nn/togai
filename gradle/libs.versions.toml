@@ -25,17 +25,6 @@ compose-compiler = "1.5.4"
 # Material Design
 material = "1.11.0"
 
-# Firebase
-firebase-bom = "32.7.2"
-google-services = "4.4.1"
-firebase-crashlytics = "2.9.9"
-
-# Google Play Services
-play-services-auth = "21.0.0"
-play-services-location = "21.1.0"
-play-services-maps = "18.2.0"
-play-services-billing = "6.1.0"
-
 # Room Database
 room = "2.6.1"
 
@@ -123,20 +112,6 @@ material = { module = "com.google.android.material:material", version.ref = "mat
 # Constraint Layout
 androidx-constraintlayout = { module = "androidx.constraintlayout:constraintlayout", version.ref = "androidx-constraintlayout" }
 
-# Firebase
-firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase-bom" }
-firebase-analytics-ktx = { module = "com.google.firebase:firebase-analytics-ktx" }
-firebase-auth-ktx = { module = "com.google.firebase:firebase-auth-ktx" }
-firebase-firestore-ktx = { module = "com.google.firebase:firebase-firestore-ktx" }
-firebase-storage-ktx = { module = "com.google.firebase:firebase-storage-ktx" }
-firebase-messaging-ktx = { module = "com.google.firebase:firebase-messaging-ktx" }
-
-# Google Play Services
-play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "play-services-auth" }
-play-services-location = { module = "com.google.android.gms:play-services-location", version.ref = "play-services-location" }
-play-services-maps = { module = "com.google.android.gms:play-services-maps", version.ref = "play-services-maps" }
-play-services-billing-ktx = { module = "com.android.billingclient:billing-ktx", version.ref = "play-services-billing" }
-
 # Room Database
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
@@ -211,15 +186,11 @@ android-application = { id = "com.android.application", version.ref = "android-g
 android-library = { id = "com.android.library", version.ref = "android-gradle-plugin" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
-google-services = { id = "com.google.gms.google-services", version.ref = "google-services" }
-firebase-crashlytics = { id = "com.google.firebase.crashlytics", version.ref = "firebase-crashlytics" }
 
 [bundles]
 androidx-core = ["androidx-core-ktx", "androidx-appcompat", "androidx-activity-ktx", "androidx-fragment-ktx"]
 androidx-lifecycle = ["androidx-lifecycle-runtime-ktx", "androidx-lifecycle-viewmodel-ktx", "androidx-lifecycle-livedata-ktx"]
 compose = ["compose-ui", "compose-ui-graphics", "compose-ui-tooling-preview", "compose-material3", "compose-runtime-livedata", "androidx-activity-compose"]
-firebase = ["firebase-analytics-ktx", "firebase-auth-ktx", "firebase-firestore-ktx", "firebase-storage-ktx", "firebase-messaging-ktx"]
-play-services = ["play-services-auth", "play-services-location", "play-services-maps", "play-services-billing-ktx"]
 camerax = ["camerax-core", "camerax-camera2", "camerax-lifecycle", "camerax-view"]
 media3 = ["media3-exoplayer", "media3-ui"]
 networking = ["retrofit", "retrofit-converter-gson", "okhttp", "okhttp-logging-interceptor"]

@@ -99,9 +99,9 @@ class TogaiApplication : Application() {
     }
     
     /**
-     * Sign-in, analytics, privacy and sync: restores the saved session, measures
-     * foreground sessions and chat outcomes into local analytics, restores purchases from Google
-     * Play, and starts the offline sync queue (delivered through cloud sync once it is set up).
+     * Sign-in, analytics, privacy and sync: restores the saved session, measures foreground
+     * sessions and chat outcomes into local analytics, and starts the offline sync queue
+     * (delivered through cloud sync once it is set up).
      */
     private fun startAccountAndDataServices() {
         try {

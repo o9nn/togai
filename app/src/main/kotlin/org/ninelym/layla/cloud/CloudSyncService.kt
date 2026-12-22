@@ -36,9 +36,8 @@ import javax.crypto.spec.SecretKeySpec
  *   salt stored (with a key check value) in the backend, so every device that knows the
  *   passphrase derives the same key. On this device the derived key is cached encrypted with an
  *   Android Keystore key ([crypto]), so the passphrase is asked for once.
- * - **Backends** ([SyncBackend]): Cloud Firestore under the signed-in Firebase user's uid (the
- *   default; needs the project's real `google-services.json`), or a key/value HTTP server when a
- *   server URL is set.
+ * - **Backend** ([HttpSyncBackend]): a key/value HTTP server at the server URL the user sets;
+ *   without one, sync can't connect.
  * - Every payload is encrypted before it leaves the device; backends only see ciphertext.
  *
  * Sync is disabled by default; [setSyncEnabled] and the server URL are persisted in [storageDir].
@@ -53,8 +52,6 @@ class CloudSyncService(
     private val crypto: KeyStoreCrypto = KeyStoreCrypto(InMemoryJcaKeys()),
     /** Where settings, the cached key and local copies are kept; null = memory only. */
     private val storageDir: File? = null,
-    /** Firestore backend factory (fails while Firebase isn't configured); null = not available. */
-    private val firestoreBackend: (() -> Result<SyncBackend>)? = null,
     /** PBKDF2 iterations for the passphrase (lower only in tests). */
     private val kdfIterations: Int = 210_000
 ) : org.ninelym.togai.sync.RecordSink {
@@ -115,7 +112,7 @@ class CloudSyncService(
     /** Whether sync is enabled. */
     val isEnabled: Boolean get() = settings.enabled
 
-    /** The key/value server URL, or null for Firestore. */
+    /** The key/value sync server URL, or null while none is set. */
     val serverUrl: String? get() = settings.serverUrl
 
     /** Name of the backend in use, or null before [initialize]. */
@@ -125,7 +122,7 @@ class CloudSyncService(
     val hasKey: Boolean get() = syncKey != null
 
     /**
-     * Connects [userId]'s sync storage: picks the backend (server URL if set, else Firestore),
+     * Connects [userId]'s sync storage on the sync server (fails while no server URL is set),
      * checks it can be reached, and restores the cached sync key. Without a cached key the state
      * becomes [SyncState.NEEDS_PASSPHRASE]; call [unlock].
      */
@@ -137,8 +134,7 @@ class CloudSyncService(
             }
             _syncState.value = SyncState.CONNECTING
             val chosen = settings.serverUrl?.let { HttpSyncBackend(it, http) }
-                ?: firestoreBackend?.invoke()?.getOrThrow()
-                ?: throw IllegalStateException("No sync backend: configure Firebase (google-services.json) or set a sync server URL")
+                ?: throw IllegalStateException("No sync backend: set a sync server URL")
             chosen.connect(userId)
             if (this.userId != userId) syncKey = null
             backend = chosen
@@ -194,7 +190,7 @@ class CloudSyncService(
         if (!enabled) _syncState.value = SyncState.DISABLED
     }
 
-    /** Uses the key/value server at [url] instead of Firestore (null = Firestore); takes effect at [initialize]. */
+    /** Uses the key/value sync server at [url] (null or blank = none); takes effect at [initialize]. */
     fun setServerUrl(url: String?) {
         settings = settings.copy(serverUrl = url?.trim()?.takeIf { it.isNotEmpty() })
         saveSettings()

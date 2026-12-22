@@ -86,7 +86,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | File | Purpose | Key Features |
 |------|---------|--------------|
 | `AIInferenceService.kt` | Background AI | Foreground service, model inference |
-| `TogaiFirebaseMessagingService.kt` | Push notifications | FCM integration, message handling |
 
 ### 2.3 Accessibility (`app/src/main/kotlin/org/ninelym/togai/accessibility/`)
 
@@ -243,7 +242,7 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `chat/` | `ChatService.kt` | Multi-turn conversations |
 | `text/` | `TextProcessingService.kt` | Remember/Chat with text |
 | `file/` | `FileAccessService.kt` | File system access |
-| `auth/` | `AuthenticationService.kt` | OAuth 2.0/OIDC |
+| `auth/` | `AuthenticationService.kt` | Local accounts, biometric lock |
 | `notification/` | `NotificationService.kt` | Advanced notifications |
 
 ### 5.3 Phase 2: Enhancement Services

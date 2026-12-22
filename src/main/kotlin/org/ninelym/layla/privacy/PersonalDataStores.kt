@@ -120,7 +120,6 @@ class AccountDataStore(private val auth: AuthenticationService) : PersonalDataSt
         auth.currentUser.value?.let { u ->
             put("currentUser", buildJsonObject {
                 put("id", u.id); put("email", u.email); put("name", u.name); put("createdAt", u.createdAt)
-                u.oauthProvider?.let { put("provider", it.firebaseId) }
             })
         }
         put("biometricLock", auth.biometricLockEnabled)

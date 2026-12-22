@@ -68,7 +68,7 @@ object AppDestinations {
     /** Measured state of the app's models and native libraries. */
     val Status = AppDestination("status", "Status", Icons.Filled.Info) { StatusScreen(it) }
 
-    /** Sign-in (local, Google, biometric lock) and cloud-sync setup. */
+    /** Sign-in (local accounts, biometric lock) and cloud-sync setup. */
     val Account = AppDestination("account", "Account", Icons.Filled.AccountCircle) { AccountScreen(it) }
 
 

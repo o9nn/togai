@@ -28,7 +28,7 @@ data class ThirdPartyService(val name: String, val purpose: String)
 data class PrivacyConfig(
     /** Model endpoints in use, by role (chat, media, vision) -> base URL. */
     val modelEndpoints: Map<String, String> = emptyMap(),
-    /** External services in use other than model endpoints (Firebase, sync server...). */
+    /** External services in use other than model endpoints (e.g. the sync server). */
     val externalServices: List<ThirdPartyService> = emptyList(),
     /** Whether cloud sync is enabled. */
     val syncEnabled: Boolean = false,
