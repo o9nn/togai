@@ -99,7 +99,7 @@ class TogaiApplication : Application() {
     }
     
     /**
-     * Sign-in, billing, analytics, privacy and sync: restores the saved session, measures
+     * Sign-in, analytics, privacy and sync: restores the saved session, measures
      * foreground sessions and chat outcomes into local analytics, restores purchases from Google
      * Play, and starts the offline sync queue (delivered through cloud sync once it is set up).
      */
@@ -124,9 +124,6 @@ class TogaiApplication : Application() {
                 layla.cloudSyncService.initialize(user.id).onFailure { Log.w(TAG, "Cloud sync not connected: ${it.message}") }
             }
             runCatching { layla.privacyService.initialize() }.onFailure { Log.e(TAG, "Privacy service unavailable", it) }
-        }
-        applicationScope.launch {
-            layla.billingService.initialize().onFailure { Log.w(TAG, "Google Play Billing unavailable: ${it.message}") }
         }
     }
 

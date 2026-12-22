@@ -107,7 +107,6 @@ private fun AppSection(viewModel: StatusViewModel) {
             Text("Cloud sync: ${sync.name.lowercase().replace('_', ' ')}" +
                 (app.lastSyncTime?.let { ", last ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}" } ?: ""))
         }
-        app.billingState?.let { Text("Google Play Billing: ${it.name.lowercase()}") }
         if (app.engineAtoms != null) {
             val engine = app.engine
             Text("Cognitive engine: ${app.engineAtoms} atoms, ${app.engineLinks} links" +

@@ -1,5 +1,8 @@
 package org.ninelym.togai.ui.memory
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -30,6 +33,17 @@ class MemoriesViewModelTest {
     private lateinit var db: MemoryDatabase
     private lateinit var embedder: ConceptEmbedder
     private lateinit var store: MemoryStore
+    private val viewModels = ViewModelStore()
+    private var created = 0
+
+    /** A view model owned by [viewModels], so tearDown can cancel its coroutines. */
+    private fun newViewModel(): MemoriesViewModel {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = MemoriesViewModel(store) as T
+        }
+        return ViewModelProvider(viewModels, factory)["vm${created++}", MemoriesViewModel::class.java]
+    }
 
     @Before
     fun setUp() {
@@ -41,9 +55,14 @@ class MemoriesViewModelTest {
 
     @After
     fun tearDown() {
+        // Stop the view models' collectors and close the database first: a collector still
+        // resuming on Main from a Room thread while Main is reset fails with
+        // "Dispatchers.Main is used concurrently with setting it"
+        viewModels.clear()
+        db.close()
+        runBlocking { kotlinx.coroutines.withContext(main) { } } // let already-dispatched Main work drain
         Dispatchers.resetMain()
         main.close()
-        db.close()
     }
 
     private fun MemoriesViewModel.awaitState(what: (MemoriesUiState) -> Boolean): MemoriesUiState =
@@ -55,7 +74,7 @@ class MemoriesViewModelTest {
             store.remember("The car is in bay 12")
             store.remember("Feed the puppy at 6")
         }
-        val vm = MemoriesViewModel(store)
+        val vm = newViewModel()
         assertEquals(2, vm.awaitState { !it.loading && it.items.size == 2 }.items.size)
 
         // Added elsewhere (e.g. "Remember this") while the screen is open
@@ -79,7 +98,7 @@ class MemoriesViewModelTest {
     fun `reports keyword fallback when embeddings are unavailable`() {
         embedder.failing = IllegalStateException("endpoint has no embeddings")
         runBlocking { store.remember("Bike lock code 0912") }
-        val vm = MemoriesViewModel(store)
+        val vm = newViewModel()
         vm.onQueryChange("lock code")
         val state = vm.awaitState { it.query == "lock code" && it.ranking == Ranking.LEXICAL }
         assertEquals("Bike lock code 0912", state.items.single().entry.content)
@@ -88,7 +107,7 @@ class MemoriesViewModelTest {
 
     @Test
     fun `failed edit is shown as an error`() {
-        val vm = MemoriesViewModel(store)
+        val vm = newViewModel()
         vm.edit("missing", "text", emptyList())
         assertTrue(vm.awaitState { it.error != null }.error!!.contains("missing"))
     }

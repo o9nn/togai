@@ -75,12 +75,9 @@ with a message saying what is missing.
   service. Each needs the permission you grant on the Device integrations screen. Model-proposed
   shell commands run only after you confirm them.
 
-### Account, purchases and data
+### Account and data
 - **Accounts** — local accounts (PBKDF2), Google sign-in through Firebase Authentication
   (needs your configuration), and a biometric lock backed by an Android Keystore key.
-- **Subscriptions** — Google Play Billing: products, purchases, acknowledgement, restore,
-  upgrades and downgrades (needs products in your Play Console; IDs in
-  `res/values/billing.xml`).
 - **Cloud sync** — end-to-end encrypted sync with a key derived from your passphrase, so other
   devices can decrypt; Firestore or your own HTTP backend (needs your configuration).
 - **Privacy** — a dashboard computed from the real configuration (local vs remote endpoints,
@@ -127,7 +124,7 @@ PYTHONPATH=python python -m unittest discover -s tests -p "test_*.py"
 ```
 
 Firebase features need your `app/google-services.json` (the file in the repository is a
-placeholder); billing needs your Play Console products.
+placeholder). The app has no in-app purchases: it's for development and testing, not for sale.
 
 ## Language Model
 

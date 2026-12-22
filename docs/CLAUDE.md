@@ -55,7 +55,6 @@ togai/
 │       │   │   └── wonderful/      # Advanced AI features (Toga, emotions, memory)
 │       │   └── layla/              # Layla assistant services
 │       │       ├── auth/           # Authentication
-│       │       ├── billing/        # Billing system
 │       │       ├── calendar/       # Calendar integration
 │       │       ├── chat/           # Chat service
 │       │       ├── character/      # Character system
