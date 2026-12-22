@@ -6,8 +6,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.BeforeClass
 import org.junit.Test
+import org.ninelym.animation.CubismBlend
 import org.ninelym.animation.CubismCoreModel
 import org.ninelym.animation.CubismJni
+import org.ninelym.animation.CubismRenderer
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -158,6 +160,52 @@ class CubismCoreHostTest {
         val y = model.vertexPositions[first * 2 + 1]
         assertTrue(model.hitTest(face, x, y))
         assertTrue(!model.hitTest(face, 10f, 10f))
+    }
+
+    @Test
+    fun theTestModelHasNoOffscreenGroupsAndOnlyPlainBlendModes() {
+        // The CC0 test model predates Cubism 5.3: the new getters report "nothing" for it
+        scenario()
+        assertTrue(model.mocVersion < 6)
+        assertEquals(0, model.offscreenCount)
+        val moc = CubismCoreHostTest::class.java.getResource("/live2d/3d8e869a678a1dac.moc3")!!.readBytes()
+        val handle = CubismJni.loadModel(moc)
+        try {
+            assertEquals(0, CubismJni.offscreenCount(handle))
+            assertArrayEquals(IntArray(10) { -1 }, CubismJni.partOffscreenIndices(handle))
+            assertEquals(0, CubismJni.offscreenBlendModes(handle).size)
+            assertEquals(0, CubismJni.offscreenOwnerParts(handle).size)
+            assertEquals(0, CubismJni.offscreenConstantFlags(handle).size)
+            assertEquals(0, CubismJni.offscreenMasks(handle).size)
+            CubismJni.readOffscreens(handle, FloatArray(0), IntArray(0), FloatArray(0), FloatArray(0))
+            assertEquals(29, CubismJni.drawableBlendModes(handle).size)
+        } finally {
+            CubismJni.release(handle)
+        }
+        assertEquals(model.state.partIds.size, model.partOffscreenIndices.size)
+        assertTrue(model.partOffscreenIndices.all { it == -1 })
+        assertEquals(0, model.offscreenBlendModes.size)
+        assertEquals(0, model.offscreenOwnerParts.size)
+        assertEquals(0, model.offscreenConstantFlags.size)
+        assertEquals(0, model.offscreenMasks.size)
+        assertEquals(0, model.offscreenOpacities.size)
+        assertEquals(0, model.offscreenRenderOrders.size)
+        // Plain blend modes: normal or the pre-5.3 compatible modes, alpha over
+        assertTrue(model.blendModes.all { CubismBlend.colorMode(it) in 0..2 && CubismBlend.alphaMode(it) == CubismBlend.ALPHA_OVER })
+        // So nothing changes for it: no group, no shader compositing, drawables by render order
+        assertTrue((0 until model.drawableCount).none {
+            CubismRenderer.blendKind(model.blendModes[it], model.constantFlags[it].toInt()) == CubismRenderer.BlendKind.ADVANCED
+        })
+        val plan = model.renderPlan
+        assertEquals(0, plan.maxDepth)
+        assertTrue(plan.drawableGroups.all { it == -1 })
+        val steps = IntArray(model.drawableCount)
+        assertEquals(model.drawableCount, plan.sequence(model.renderOrders, model.offscreenRenderOrders, steps))
+        assertEquals((0 until model.drawableCount).sortedBy { model.renderOrders[it] }, steps.toList())
+        // Deforming keeps it that way
+        scenario("ParamAngleX" to -30f)
+        assertEquals(0, model.offscreenCount)
+        assertEquals(model.drawableCount, plan.sequence(model.renderOrders, model.offscreenRenderOrders, steps))
     }
 
     @Test(expected = IllegalArgumentException::class)

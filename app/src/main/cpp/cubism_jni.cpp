@@ -403,10 +403,101 @@ CUBISM_JNI(jobjectArray, drawableMasks)(JNIEnv *env, jclass, jlong handle) {
     return array;
 }
 
+// ---- offscreen groups (Cubism 5.3, moc3 version 6) -----------------------------------------
+// A part with an offscreen index draws its contents into a texture of their own, which is then
+// composited with the offscreen's blend mode, opacity, multiply/screen colors and masks. Models
+// older than 5.3 have none: the count is 0 and every part's offscreen index is -1.
+
 CUBISM_JNI(jint, offscreenCount)(JNIEnv *env, jclass, jlong handle) {
     csmModel *model = model_of(env, handle);
     if (model == nullptr) return 0;
     return csmGetOffscreenCount(model);
+}
+
+CUBISM_JNI(jintArray, partOffscreenIndices)(JNIEnv *env, jclass, jlong handle) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return nullptr;
+    const int n = csmGetPartCount(model);
+    const int *indices = csmGetOffscreenCount(model) > 0 ? csmGetPartOffscreenIndices(model) : nullptr;
+    jintArray array = env->NewIntArray(n);
+    if (array == nullptr || n == 0) return array;
+    if (indices != nullptr) {
+        env->SetIntArrayRegion(array, 0, n, indices);
+    } else {
+        for (int i = 0; i < n; i++) {
+            const jint none = -1;
+            env->SetIntArrayRegion(array, i, 1, &none);
+        }
+    }
+    return array;
+}
+
+CUBISM_JNI(jintArray, offscreenBlendModes)(JNIEnv *env, jclass, jlong handle) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return nullptr;
+    const int n = csmGetOffscreenCount(model);
+    return int_array(env, n > 0 ? csmGetOffscreenBlendModes(model) : nullptr, n);
+}
+
+CUBISM_JNI(jintArray, offscreenOwnerParts)(JNIEnv *env, jclass, jlong handle) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return nullptr;
+    const int n = csmGetOffscreenCount(model);
+    return int_array(env, n > 0 ? csmGetOffscreenOwnerIndices(model) : nullptr, n);
+}
+
+CUBISM_JNI(jbyteArray, offscreenConstantFlags)(JNIEnv *env, jclass, jlong handle) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return nullptr;
+    const int n = csmGetOffscreenCount(model);
+    jbyteArray array = env->NewByteArray(n);
+    const csmFlags *flags = n > 0 ? csmGetOffscreenConstantFlags(model) : nullptr;
+    if (array != nullptr && flags != nullptr) env->SetByteArrayRegion(array, 0, n, reinterpret_cast<const jbyte *>(flags));
+    return array;
+}
+
+CUBISM_JNI(jobjectArray, offscreenMasks)(JNIEnv *env, jclass, jlong handle) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return nullptr;
+    const int n = csmGetOffscreenCount(model);
+    const int *mask_counts = n > 0 ? csmGetOffscreenMaskCounts(model) : nullptr;
+    const int **masks = n > 0 ? csmGetOffscreenMasks(model) : nullptr;
+    jclass int_array_class = env->FindClass("[I");
+    if (int_array_class == nullptr) return nullptr;
+    jobjectArray array = env->NewObjectArray(n, int_array_class, nullptr);
+    env->DeleteLocalRef(int_array_class);
+    if (array == nullptr) return nullptr;
+    for (int i = 0; i < n; i++) {
+        const bool has = mask_counts != nullptr && masks != nullptr && masks[i] != nullptr && mask_counts[i] > 0;
+        jintArray m = int_array(env, has ? masks[i] : nullptr, has ? mask_counts[i] : 0);
+        if (m == nullptr) return nullptr;
+        env->SetObjectArrayElement(array, i, m);
+        env->DeleteLocalRef(m);
+    }
+    return array;
+}
+
+CUBISM_JNI(void, readOffscreens)(JNIEnv *env, jclass, jlong handle, jfloatArray opacities, jintArray render_orders,
+                                 jfloatArray multiply_colors, jfloatArray screen_colors) {
+    csmModel *model = model_of(env, handle);
+    if (model == nullptr) return;
+    const int n = csmGetOffscreenCount(model);
+    if (!has_room(env, opacities, n, "offscreen opacity") || !has_room(env, render_orders, n, "offscreen render order") ||
+        !has_room(env, multiply_colors, n * 4, "offscreen multiply color") ||
+        !has_room(env, screen_colors, n * 4, "offscreen screen color")) {
+        return;
+    }
+    if (n <= 0) return;
+    // csmGetRenderOrders holds the drawables' orders followed by the offscreens' orders
+    const int drawables = csmGetDrawableCount(model);
+    const int *orders = csmGetRenderOrders(model);
+    const float *opa = csmGetOffscreenOpacities(model);
+    const csmVector4 *mul = csmGetOffscreenMultiplyColors(model);
+    const csmVector4 *scr = csmGetOffscreenScreenColors(model);
+    if (orders != nullptr) env->SetIntArrayRegion(render_orders, 0, n, orders + drawables);
+    if (opa != nullptr) env->SetFloatArrayRegion(opacities, 0, n, opa);
+    if (mul != nullptr) env->SetFloatArrayRegion(multiply_colors, 0, n * 4, reinterpret_cast<const float *>(mul));
+    if (scr != nullptr) env->SetFloatArrayRegion(screen_colors, 0, n * 4, reinterpret_cast<const float *>(scr));
 }
 
 // ---- drawables: per-frame data ---------------------------------------------------------------

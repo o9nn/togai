@@ -47,8 +47,12 @@ with a message saying what is missing.
   Core, `app/src/main/cpp/third_party/purism-core`) and drawn with OpenGL ES, with idle motions,
   expressions and motions matched to the character's mood, eye blink, lip sync, tap hit areas and
   physics (`.physics3.json`: hair and clothes sway, simulated by Togai's own pendulum-chain code).
-  No Live2D Inc. SDK is needed or included. Cubism 5.3 advanced blend modes and offscreen groups
-  are drawn with normal blending.
+  No Live2D Inc. SDK is needed or included. Cubism 5.3 models are drawn with all their color
+  blend modes (add, add glow, darken, multiply, color/linear burn, lighten, screen, color dodge,
+  overlay, soft/hard/linear light, hue, color) and alpha blend modes (over, atop, out,
+  conjoint/disjoint over), composited in Togai's own shaders from the W3C Compositing and
+  Blending formulas, and with offscreen groups (rendered to textures and composited with their
+  blend mode, opacity, colors and masks).
 - **Sharing** — export a conversation as PDF, text, Markdown, HTML, CSV or JSON and share it
   through the share sheet.
 

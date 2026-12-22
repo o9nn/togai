@@ -74,7 +74,39 @@ ABI), vendored unmodified under `third_party/purism-core` and compiled as a stat
 Live2D Inc. code is used. The JNI layer only copies data: it validates and revives the moc in
 64-byte-aligned memory, initializes the model in 16-byte-aligned memory, and exposes parameters,
 parts, canvas info and per-drawable data (flags, blend modes, texture indices, vertex positions,
-UVs, indices, opacities, draw/render orders, masks, multiply/screen colors) as Java arrays.
-Animation and rendering are Kotlin (`org.ninelym.animation`). The host test
+UVs, indices, opacities, draw/render orders, masks, multiply/screen colors) and the Cubism 5.3
+offscreen groups (each part's group, each group's owner part, blend mode, constant flags, masks and
+per-frame opacity, render order and multiply/screen colors) as Java arrays.
+Animation and rendering are Kotlin (`org.ninelym.animation`).
+
+### Blend modes and offscreen groups
+
+`CubismRenderer` draws normal blending and the pre-5.3 additive/multiplicative modes with
+fixed-function GL blending. Every other Cubism 5.3 color blend mode (`csmColorBlendType_*` 3-17:
+add, add glow, darken, multiply, color burn, linear burn, lighten, screen, color dodge, overlay,
+soft light, hard light, linear light, hue, color) and alpha blend mode (`csmAlphaBlendType_*`:
+over, atop, out, conjoint over, disjoint over) is composited in the fragment shader
+(`CubismBlendShader`) against a copy of the backdrop (`glCopyTexSubImage2D` of the drawable's
+bounding box, taken just before the draw). The math is the W3C *Compositing and Blending Level 1*
+blend functions with Porter-Duff alpha operators (uncorrelated/conjoint/disjoint coverage); it is
+not derived from Live2D Inc.'s shaders. `CubismBlend` is the same math in plain Kotlin, tested on
+the JVM (`CubismBlendTest`) and compared with the GLSL on a device (`Live2DDeviceTest`).
+
+Offscreen groups (`CubismRenderPlan`): the drawables of a part that owns an offscreen (and of its
+child parts, unless a nearer part owns one) are drawn into a transparent texture of their own (one
+per nesting level); the texture is then composited onto the target below with the group's blend
+mode, opacity (which Purism Core already multiplies with the owner part's opacity), multiply and
+screen colors and masks, limited to the contents' bounding box. Models using these features are
+drawn into an RGBA texture first and then copied to the view, so the backdrop can be read whatever
+the window's pixel format.
+
+Interpretations and limits: *add* is linear dodge (B = min(1, Cb + Cs)) under the alpha mode and
+*add (glow)* is W3C `plus-lighter` (premultiplied colors and alphas added, alpha mode ignored);
+*out* is Porter-Duff source-out, so it clears the backdrop wherever the drawable's triangles (or
+the group's bounding box) cover it without source. These follow the published formulas and have not
+been compared pixel for pixel with the Cubism Editor (no 5.3 sample model is bundled). The backdrop
+copy is taken once per drawable, so triangles of the same drawable that overlap each other do not
+see each other under the shader-composited modes. Blend mode values newer than 5.3 are drawn as
+normal and listed in `Live2DAvatar.limitations`. The host test
 `org.ninelym.nativehost.CubismCoreHostTest` compares the deformed vertices of PurismCore's CC0 test
 model with its reference dumps (`app/src/test/resources/live2d`).

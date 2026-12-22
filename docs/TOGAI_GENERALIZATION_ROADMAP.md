@@ -185,8 +185,8 @@ an MIT-licensed reimplementation of the Cubism Core API vendored in
 `app/src/main/cpp/third_party/purism-core`, through `libcubism-jni.so`; motions, expressions, eye
 blink, lip sync, pose, physics (`.physics3.json`, `PhysicsSimulator`), hit testing and the
 OpenGL ES renderer are Togai's own Kotlin code in `org.ninelym.animation` (`Live2DAvatar`,
-`CubismRenderer`). Users import models on the Avatar screen. Not yet implemented: advanced 5.3
-blend modes and offscreen groups (drawn with normal blending). The table below lists the original Layla app's classes.
+`CubismRenderer`). Users import models on the Avatar screen. Cubism 5.3 advanced blend modes and
+offscreen groups are drawn (`CubismBlend`, `CubismBlendShader`, `CubismRenderPlan`). The table below lists the original Layla app's classes.
 
 | Feature | Layla Implementation | Togai Status |
 |---------|---------------------|--------------|

@@ -29,13 +29,17 @@ class Live2DAvatar private constructor(
 ) : Closeable {
 
     /**
-     * What this runtime draws differently from the Cubism Editor for this model (e.g. advanced
-     * blend modes drawn as normal); empty when nothing.
+     * What this runtime draws differently from the Cubism Editor for this model; empty when nothing.
+     * Every Cubism 5.3 color and alpha blend mode and offscreen groups are drawn (see
+     * [CubismRenderer]); only blend mode values newer than this runtime knows are listed (drawn as
+     * normal blending).
      */
     val limitations: List<String> = buildList {
-        val advanced = core.blendModes.map { it and 0xff }.filter { it !in SUPPORTED_BLEND_MODES }.distinct()
-        if (advanced.isNotEmpty()) add("${advanced.size} advanced blend mode(s) are drawn as normal blending")
-        if (core.offscreenCount > 0) add("${core.offscreenCount} offscreen group(s) are drawn without offscreen compositing")
+        val modes = core.blendModes.toList() + core.offscreenBlendModes.toList()
+        val unknown = modes.filter {
+            CubismBlend.colorMode(it) !in SUPPORTED_BLEND_MODES || CubismBlend.alphaMode(it) !in CubismBlend.ALPHA_MODES
+        }.distinct()
+        if (unknown.isNotEmpty()) add("${unknown.size} unknown blend mode(s) are drawn as normal blending")
     }
 
     /** Expressions of the model, by name. */
@@ -148,11 +152,8 @@ class Live2DAvatar private constructor(
     }
 
     companion object {
-        /** Color blend modes the renderer draws exactly: normal, additive and multiplicative. */
-        val SUPPORTED_BLEND_MODES = setOf(
-            CubismCoreModel.BLEND_NORMAL, CubismCoreModel.BLEND_ADD_COMPATIBLE, CubismCoreModel.BLEND_MULTIPLY_COMPATIBLE,
-            CubismCoreModel.BLEND_ADD, CubismCoreModel.BLEND_MULTIPLY
-        )
+        /** Color blend modes the renderer draws: all of Cubism 5.3's ([CubismBlend.COLOR_MODES], 0-17). */
+        val SUPPORTED_BLEND_MODES: Set<Int> = CubismBlend.COLOR_MODES.toSet()
 
         /** Names (matched equal, then contained, ignoring case) of the model expressions and motion groups for each [Expression]. */
         val MOOD_KEYWORDS: Map<Expression, List<String>> = mapOf(

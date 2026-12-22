@@ -114,8 +114,36 @@ object CubismJni {
     /** Mask drawable indices of each drawable. */
     @JvmStatic external fun drawableMasks(handle: Long): Array<IntArray>
 
-    /** Number of offscreen groups (Cubism 5.3 feature). */
+    /** Number of offscreen groups (Cubism 5.3 feature; 0 for older models). */
     @JvmStatic external fun offscreenCount(handle: Long): Int
+
+    /** Offscreen group of each part (-1 for none; all -1 for models without offscreens). */
+    @JvmStatic external fun partOffscreenIndices(handle: Long): IntArray
+
+    /** Blend mode of each offscreen group: color blend in bits 0-7, alpha blend in bits 8-15. */
+    @JvmStatic external fun offscreenBlendModes(handle: Long): IntArray
+
+    /** Part that owns each offscreen group (its contents are that part's drawables and child parts). */
+    @JvmStatic external fun offscreenOwnerParts(handle: Long): IntArray
+
+    /** Constant flags of each offscreen group (inverted mask bit as for drawables). */
+    @JvmStatic external fun offscreenConstantFlags(handle: Long): ByteArray
+
+    /** Mask drawable indices of each offscreen group (empty when unmasked). */
+    @JvmStatic external fun offscreenMasks(handle: Long): Array<IntArray>
+
+    /**
+     * Copies the offscreen groups' per-frame data: opacity (already including the owner part's
+     * opacity), render order (same numbering as the drawables' render orders) and RGBA
+     * multiply/screen colors.
+     */
+    @JvmStatic external fun readOffscreens(
+        handle: Long,
+        opacities: FloatArray,
+        renderOrders: IntArray,
+        multiplyColors: FloatArray,
+        screenColors: FloatArray
+    )
 
     /** Copies the drawables' per-frame data; colors are RGBA quadruples. */
     @JvmStatic external fun readDrawables(

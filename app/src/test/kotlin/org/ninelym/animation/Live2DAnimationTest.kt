@@ -404,12 +404,17 @@ class Live2DAnimationTest {
     fun rendererBlendKinds() {
         assertEquals(CubismRenderer.BlendKind.NORMAL, CubismRenderer.blendKind(CubismCoreModel.BLEND_NORMAL, 0))
         assertEquals(CubismRenderer.BlendKind.ADDITIVE, CubismRenderer.blendKind(CubismCoreModel.BLEND_ADD_COMPATIBLE, 0))
-        assertEquals(CubismRenderer.BlendKind.ADDITIVE, CubismRenderer.blendKind(CubismCoreModel.BLEND_ADD or (2 shl 8), 0))
-        assertEquals(CubismRenderer.BlendKind.MULTIPLICATIVE, CubismRenderer.blendKind(CubismCoreModel.BLEND_MULTIPLY, 0))
+        assertEquals(CubismRenderer.BlendKind.ADVANCED, CubismRenderer.blendKind(CubismCoreModel.BLEND_ADD or (2 shl 8), 0))
+        assertEquals(CubismRenderer.BlendKind.ADVANCED, CubismRenderer.blendKind(CubismCoreModel.BLEND_MULTIPLY, 0))
+        assertEquals(CubismRenderer.BlendKind.MULTIPLICATIVE, CubismRenderer.blendKind(CubismCoreModel.BLEND_MULTIPLY_COMPATIBLE, 0))
+        assertEquals(CubismRenderer.BlendKind.ADVANCED, CubismRenderer.blendKind(CubismCoreModel.BLEND_NORMAL or (1 shl 8), 0))
         assertEquals(CubismRenderer.BlendKind.MULTIPLICATIVE, CubismRenderer.blendKind(0, CubismCoreModel.FLAG_BLEND_MULTIPLICATIVE))
         assertEquals(CubismRenderer.BlendKind.ADDITIVE, CubismRenderer.blendKind(0, CubismCoreModel.FLAG_BLEND_ADDITIVE or CubismCoreModel.FLAG_DOUBLE_SIDED))
-        assertEquals(CubismRenderer.BlendKind.NORMAL, CubismRenderer.blendKind(10 /* screen */, 0))
-        assertFalse(10 in Live2DAvatar.SUPPORTED_BLEND_MODES)
+        assertEquals(CubismRenderer.BlendKind.ADVANCED, CubismRenderer.blendKind(10 /* screen */, 0))
+        assertEquals(CubismRenderer.BlendKind.NORMAL, CubismRenderer.blendKind(99 /* unknown: drawn as normal */, 0))
+        assertTrue(10 in Live2DAvatar.SUPPORTED_BLEND_MODES)
+        assertEquals((0..17).toSet(), Live2DAvatar.SUPPORTED_BLEND_MODES)
+        assertFalse(18 in Live2DAvatar.SUPPORTED_BLEND_MODES)
     }
 
     // ---- the animator -----------------------------------------------------------------------

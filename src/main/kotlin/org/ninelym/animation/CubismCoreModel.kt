@@ -90,8 +90,43 @@ class CubismCoreModel private constructor(private var handle: Long) : Closeable 
     /** Parent part of each drawable. */
     val drawableParentParts: IntArray = CubismJni.drawableParentParts(handle)
 
-    /** Number of offscreen groups (Cubism 5.3); drawn without offscreen compositing by the renderer. */
+    /**
+     * Number of offscreen groups (Cubism 5.3; 0 for older models). The renderer draws each group's
+     * contents into a texture and composites it with the group's blend mode, opacity, colors and
+     * masks.
+     */
     val offscreenCount: Int = CubismJni.offscreenCount(handle)
+
+    /** Offscreen group of each part (-1 for none). */
+    val partOffscreenIndices: IntArray = CubismJni.partOffscreenIndices(handle)
+
+    /** Blend mode of each offscreen group (color blend in bits 0-7, alpha blend in bits 8-15). */
+    val offscreenBlendModes: IntArray = CubismJni.offscreenBlendModes(handle)
+
+    /** Part owning each offscreen group. */
+    val offscreenOwnerParts: IntArray = CubismJni.offscreenOwnerParts(handle)
+
+    /** Constant flags of each offscreen group ([FLAG_INVERTED_MASK]). */
+    val offscreenConstantFlags: ByteArray = CubismJni.offscreenConstantFlags(handle)
+
+    /** Mask drawables of each offscreen group (empty when unmasked). */
+    val offscreenMasks: List<IntArray> = CubismJni.offscreenMasks(handle).toList()
+
+    /** Which drawable goes into which offscreen group, and the per-frame drawing sequence. */
+    val renderPlan: CubismRenderPlan =
+        CubismRenderPlan(partParents, partOffscreenIndices, offscreenOwnerParts, drawableParentParts)
+
+    /** Opacity of each offscreen group after the last [update] (includes its owner part's opacity). */
+    val offscreenOpacities = FloatArray(offscreenCount)
+
+    /** Render order of each offscreen group after the last [update] (same numbering as [renderOrders]). */
+    val offscreenRenderOrders = IntArray(offscreenCount)
+
+    /** Multiply color (RGBA) of each offscreen group after the last [update]. */
+    val offscreenMultiplyColors = FloatArray(offscreenCount * 4)
+
+    /** Screen color (RGBA) of each offscreen group after the last [update]. */
+    val offscreenScreenColors = FloatArray(offscreenCount * 4)
 
     /** Dynamic flags of each drawable after the last [update] ([FLAG_IS_VISIBLE] …). */
     val dynamicFlags = ByteArray(drawableIds.size)
@@ -144,6 +179,9 @@ class CubismCoreModel private constructor(private var handle: Long) : Closeable 
     private fun readFrame() {
         CubismJni.readDrawables(handle, dynamicFlags, opacities, drawOrders, renderOrders, multiplyColors, screenColors)
         CubismJni.readVertexPositions(handle, vertexPositions)
+        if (offscreenCount > 0) {
+            CubismJni.readOffscreens(handle, offscreenOpacities, offscreenRenderOrders, offscreenMultiplyColors, offscreenScreenColors)
+        }
     }
 
     /** True when drawable [index] was visible after the last [update]. */
@@ -183,6 +221,7 @@ class CubismCoreModel private constructor(private var handle: Long) : Closeable 
         const val BLEND_ADD = 3
         /** Color blend: multiply. */
         const val BLEND_MULTIPLY = 6
+        // The other color and alpha blend modes are listed in CubismBlend.
 
         /**
          * Loads a model from the bytes of a `.moc3` file.
