@@ -20,7 +20,6 @@ import org.ninelym.layla.calendar.CalendarService
 import org.ninelym.layla.taskmgr.EnhancedTaskManagerService
 // Phase 3 imports
 import org.ninelym.layla.document.DocumentProcessingService
-import org.ninelym.layla.billing.BillingService
 import org.ninelym.layla.sharing.SharingService
 import org.ninelym.layla.tasker.AdvancedTaskerWorkflowService
 import org.ninelym.layla.cloud.CloudSyncService
@@ -53,7 +52,6 @@ import kotlinx.coroutines.*
  * 
  * Phase 3 Integration:
  * - Document Processing (PDF, annotation, summarization)
- * - Billing System (Google Play Billing)
  * - Advanced Sharing (Rich content, cloud storage)
  * - Advanced Tasker Workflows (AI decision trees)
  * - Cloud Sync (Optional, privacy-preserving)
@@ -190,13 +188,6 @@ class LaylaAssistant(
     /** The sharing feature's database (share history, templates); null without an Android context. */
     val sharingDatabase: org.ninelym.layla.sharing.SharingDatabase? =
         context?.let { org.ninelym.layla.sharing.SharingDatabase.create(it) }
-    /** Google Play Billing for the products in res/values/billing.xml. */
-    val billingService = BillingService(
-        gateway = context?.let { org.ninelym.layla.billing.PlayBillingGateway(it) },
-        catalog = context?.let { org.ninelym.layla.billing.BillingCatalog.fromResources(it) }
-            ?: org.ninelym.layla.billing.BillingCatalog(emptyList(), emptyList()),
-        packageName = context?.packageName ?: "org.ninelym.togai"
-    )
     val sharingService = SharingService(
         conversations = { chatService.getConversation(it) },
         context = context,
@@ -338,10 +329,6 @@ class LaylaAssistant(
             if (firebaseReady) {
                 add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Cloud Messaging", "Registers this device for push notifications"))
             }
-            if (billingService.billingState.value == org.ninelym.layla.billing.BillingState.CONNECTED ||
-                billingService.billingState.value == org.ninelym.layla.billing.BillingState.PURCHASING) {
-                add(org.ninelym.layla.privacy.ThirdPartyService("Google Play Billing", "Purchases and subscriptions"))
-            }
         }
         return org.ninelym.layla.privacy.PrivacyConfig(
             modelEndpoints = endpoints,
@@ -472,13 +459,6 @@ class LaylaAssistant(
             // Initialize Document Processing service
             println("  → Initializing document processing service...")
             // Document service doesn't need initialization, it's ready to use
-            
-            // Initialize Billing service
-            println("  → Initializing billing service...")
-            // Billing is optional: report whether Google Play Billing is actually available
-            billingService.initialize()
-                .onSuccess { println("    billing connected") }
-                .onFailure { println("    billing unavailable: ${it.message}") }
             
             // Initialize Sharing service
             println("  → Initializing sharing service...")
@@ -642,7 +622,6 @@ class LaylaAssistant(
         characterService.shutdown()
         
         // Shutdown Phase 3 services
-        billingService.shutdown()
         documentService.shutdown()
         sharingService.shutdown()
         cloudSyncService.disconnect()
@@ -698,7 +677,6 @@ suspend fun main() {
     println("║                                                                ║")
     println("║  Phase 3 Integration:                                         ║")
     println("║  • Document processing (PDF, summarization)                   ║")
-    println("║  • Billing & monetization                                     ║")
     println("║  • Advanced sharing features                                  ║")
     println("║  • AI-powered workflow automation                             ║")
     println("║  • Cloud sync (optional)                                      ║")
@@ -981,24 +959,6 @@ suspend fun main() {
                 println("  ✅ Answer: ${answer.answer}")
             }
         }
-        println()
-        
-        // Phase 14: Billing Demo
-        println("📋 Phase 14: Billing & Monetization Demo")
-        println("─".repeat(60))
-        
-        val billing = layla.billingService
-        
-        println("  Loading available products...")
-        val products = billing.products.value
-        println("  ✅ Found ${products.size} products")
-        products.forEach { product ->
-            println("     • ${product.title}: ${product.price}")
-        }
-        
-        println("  Checking premium subscription...")
-        val hasPremium = billing.hasPremiumSubscription()
-        println("  Premium status: ${if (hasPremium) "Active" else "Inactive"}")
         println()
         
         // Phase 15: Sharing Demo

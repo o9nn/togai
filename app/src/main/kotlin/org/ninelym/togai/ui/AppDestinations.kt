@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.ninelym.togai.ui.account.AccountScreen
 import org.ninelym.togai.ui.avatar.AvatarScreen
-import org.ninelym.togai.ui.billing.BillingScreen
 import org.ninelym.togai.ui.chat.ChatScreen
 import org.ninelym.togai.ui.documents.DocumentsScreen
 import org.ninelym.togai.ui.image.ImageScreen
@@ -72,8 +71,6 @@ object AppDestinations {
     /** Sign-in (local, Google, biometric lock) and cloud-sync setup. */
     val Account = AppDestination("account", "Account", Icons.Filled.AccountCircle) { AccountScreen(it) }
 
-    /** Google Play subscriptions and purchases. */
-    val Billing = AppDestination("billing", "Subscription", Icons.Filled.ShoppingCart) { BillingScreen(it) }
 
     /** Privacy dashboard: data flows, stored data, export/delete, analytics and battery. */
     val Privacy = AppDestination("privacy", "Privacy", Icons.Filled.Lock) { PrivacyScreen(it) }
@@ -105,7 +102,7 @@ object AppDestinations {
     /** Every destination, in drawer order. */
     val all: List<AppDestination> = listOf(
         Chat, Avatar, Memories, Documents, Images, Calendar, Tasks, Workflows, Engine,
-        Models, Account, Billing, Privacy, DeviceIntegrations, Status
+        Models, Account, Privacy, DeviceIntegrations, Status
     )
 
     /** The screen the app opens on. */

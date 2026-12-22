@@ -6,7 +6,6 @@ import org.junit.After
 import kotlinx.coroutines.runBlocking
 import org.ninelym.layla.document.DocumentProcessingService
 import org.ninelym.layla.document.AnalysisType
-import org.ninelym.layla.billing.BillingService
 import org.ninelym.layla.sharing.SharingService
 import org.ninelym.layla.sharing.ShareFormat
 import org.ninelym.layla.sharing.ExportFormat
@@ -33,7 +32,6 @@ import org.ninelym.testing.KeyValueHttpServer
 class Phase3IntegrationTest {
     
     private lateinit var documentService: DocumentProcessingService
-    private lateinit var billingService: BillingService
     private lateinit var sharingService: SharingService
     private lateinit var workflowService: AdvancedTaskerWorkflowService
     private lateinit var cloudSyncService: CloudSyncService
@@ -48,7 +46,6 @@ class Phase3IntegrationTest {
         syncServer = KeyValueHttpServer()
         notifications = NotificationService()
         documentService = DocumentProcessingService()
-        billingService = BillingService(gateway = null, catalog = org.ninelym.layla.billing.BillingCatalog(listOf("premium_monthly"), emptyList()))
         sharingService = SharingService()
         workflowService = AdvancedTaskerWorkflowService(
             notifier = { message -> notifications.showSimpleNotification("Workflow", message) }
@@ -58,7 +55,6 @@ class Phase3IntegrationTest {
     
     @After
     fun teardown() {
-        billingService.disconnect()
         cloudSyncService.disconnect()
         syncServer.close()
     }
@@ -176,19 +172,6 @@ class Phase3IntegrationTest {
         assert(category.tags.isNotEmpty() || category.subcategories.isNotEmpty()) { "The model should tag the document" }
         
         testFile.delete()
-    }
-    
-    // ===== Billing Service Tests =====
-    
-    @Test
-    fun testBillingNeverFakesPurchases(): Unit = runBlocking {
-        // Without Google Play (no Android context) nothing may report a purchase, license or product;
-        // the Play-backed behaviour is covered by BillingServiceTest with a fake gateway
-        assert(billingService.initialize().isFailure) { "Billing must not connect without Play Billing" }
-        assert(billingService.products.value.isEmpty()) { "No invented products" }
-        assert(billingService.verifyLicense().isFailure) { "No unverified license reported as valid" }
-        assert(billingService.applyPromoCode("SAVE20").getOrThrow().startsWith("https://play.google.com/redeem")) { "Promo codes are redeemed by Play" }
-        assert(!billingService.hasPremiumSubscription()) { "No subscription exists" }
     }
     
     // ===== Sharing Service Tests =====
@@ -394,27 +377,6 @@ class Phase3IntegrationTest {
         assert(exported.isSuccess) { "Exporting the summary should succeed" }
         exported.getOrNull()?.delete()
         testFile.delete()
-    }
-    
-    @Test
-    fun testWorkflowWithBilling(): Unit = runBlocking {
-        // Create workflow that checks premium status
-        val workflow = workflowService.createWorkflow(
-            name = "Premium Feature Workflow",
-            description = "Workflow that requires premium",
-            steps = listOf(
-                WorkflowStep(
-                    id = "check_premium",
-                    name = "Check Premium",
-                    action = WorkflowAction.Custom { context ->
-                        billingService.hasPremiumSubscription()
-                    }
-                )
-            )
-        )
-        
-        val result = workflowService.executeWorkflow(workflow.id)
-        assert(result.isSuccess) { "Workflow execution should succeed" }
     }
     
     @Test

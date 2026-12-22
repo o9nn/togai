@@ -263,7 +263,6 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | Directory | File | Purpose |
 |-----------|------|---------|
 | `document/` | `DocumentProcessingService.kt` | PDF processing, Q&A |
-| `billing/` | `BillingService.kt` | Google Play Billing |
 | `sharing/` | `SharingService.kt` | Multi-format export |
 | `tasker/` | `AdvancedTaskerWorkflowService.kt` | AI decision trees |
 | `cloud/` | `CloudSyncService.kt` | Privacy-preserving sync |

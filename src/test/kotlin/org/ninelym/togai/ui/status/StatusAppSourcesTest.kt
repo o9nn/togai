@@ -14,13 +14,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import org.ninelym.layla.billing.BillingState
 import org.ninelym.layla.cloud.SyncState
 import org.ninelym.layla.cognition.CognitionService
 import org.ninelym.layla.memory.MemoryEntry
 import org.robolectric.RobolectricTestRunner
 
-/** The Status screen reports the app's live memory count, sync, billing, engine and notification state. */
+/** The Status screen reports the app's live memory count, sync, engine and notification state. */
 @RunWith(RobolectricTestRunner::class)
 class StatusAppSourcesTest {
 
@@ -39,11 +38,10 @@ class StatusAppSourcesTest {
     fun `app numbers follow their sources`() {
         val memories = MutableStateFlow(listOf(memory("a")))
         val sync = MutableStateFlow(SyncState.DISABLED)
-        val billing = MutableStateFlow(BillingState.DISCONNECTED)
         val cognition = CognitionService(folder.root.resolve("engine.json"))
         var allowed = false
         val vm = StatusViewModel(null, AppStatusSources(
-            memories = memories, syncState = sync, lastSyncTime = MutableStateFlow(null), billingState = billing,
+            memories = memories, syncState = sync, lastSyncTime = MutableStateFlow(null),
             cognition = cognition, notificationsAllowed = { allowed }
         ))
         fun <T> await(select: (AppStatus) -> T?): T = runBlocking {
@@ -56,10 +54,8 @@ class StatusAppSourcesTest {
 
         memories.value = listOf(memory("a"), memory("b"))
         sync.value = SyncState.CONNECTED
-        billing.value = BillingState.CONNECTED
         assertEquals(2, await { it.memories })
         assertEquals(SyncState.CONNECTED, vm.app.value.syncState)
-        assertEquals(BillingState.CONNECTED, vm.app.value.billingState)
 
         // Engine counts are re-measured when the engine changes
         runBlocking { cognition.syncMemories(memories.value) }

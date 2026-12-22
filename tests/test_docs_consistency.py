@@ -58,6 +58,10 @@ def signature(text):
     return tuple(part.strip() for part in text.split(","))
 
 
+# Multi-part extensions named in prose (`.model3.json`, `.tar.gz`); dotfiles like `.gitignore` still count as files
+FILE_TYPE = re.compile(r"^\.[A-Za-z0-9]+(\.[A-Za-z0-9]+)+$")
+
+
 class DocsConsistencyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -91,6 +95,9 @@ class DocsConsistencyTest(unittest.TestCase):
         for doc in self.docs:
             for ref in CODE_REF.findall(read(doc)):
                 if (doc, ref) in HISTORICAL_MENTIONS:
+                    continue
+                if FILE_TYPE.match(ref):
+                    # A file type such as `.model3.json`, not a file name
                     continue
                 rooted = ref.lstrip("./") if ref.startswith(("./", "/")) else ref
                 found = (

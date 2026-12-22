@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.ninelym.layla.billing.BillingState
 import org.ninelym.layla.cloud.SyncState
 import org.ninelym.layla.cognition.CognitionService
 import org.ninelym.layla.cognition.CognitionStatus
@@ -70,8 +69,6 @@ class AppStatusSources(
     val syncState: StateFlow<SyncState>? = null,
     /** When cloud sync last completed. */
     val lastSyncTime: StateFlow<Long?>? = null,
-    /** Google Play Billing connection. */
-    val billingState: StateFlow<BillingState>? = null,
     /** The cognitive engine. */
     val cognition: CognitionService? = null,
     /** Whether the app may post notifications right now. */
@@ -88,8 +85,6 @@ data class AppStatus(
     val syncState: SyncState? = null,
     /** When cloud sync last completed. */
     val lastSyncTime: Long? = null,
-    /** Google Play Billing connection. */
-    val billingState: BillingState? = null,
     /** Atoms in the cognitive engine. */
     val engineAtoms: Int? = null,
     /** Links in the cognitive engine. */
@@ -108,7 +103,7 @@ data class AppStatus(
 class StatusViewModel(
     /** Live memory readings, when available. */
     val memory: StateFlow<MemoryStatistics>?,
-    /** The app's own state to report (memories, sync, billing, engine, notifications). */
+    /** The app's own state to report (memories, sync, engine, notifications). */
     private val sources: AppStatusSources = AppStatusSources()
 ) : ViewModel() {
 
@@ -131,7 +126,6 @@ class StatusViewModel(
             ?.launchIn(viewModelScope)
         sources.syncState?.onEach { s -> _app.update { it.copy(syncState = s) } }?.launchIn(viewModelScope)
         sources.lastSyncTime?.onEach { t -> _app.update { it.copy(lastSyncTime = t) } }?.launchIn(viewModelScope)
-        sources.billingState?.onEach { b -> _app.update { it.copy(billingState = b) } }?.launchIn(viewModelScope)
         sources.cognition?.status?.onEach { c ->
             _app.update { it.copy(engine = c) }
             measureEngine()
@@ -201,7 +195,6 @@ class StatusViewModel(
                         memories = runCatching { layla.memoryStore.observeAll() }.getOrNull(),
                         syncState = layla.cloudSyncService.syncState,
                         lastSyncTime = layla.cloudSyncService.lastSyncTime,
-                        billingState = layla.billingService.billingState,
                         cognition = layla.cognition,
                         notificationsAllowed = { NotificationService.hasPostPermission(app) }
                     )
