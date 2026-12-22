@@ -58,7 +58,6 @@ check_file "app/src/main/kotlin/org/ninelym/togai/TogaiApplication.kt"
 check_file "app/src/main/kotlin/org/ninelym/togai/MainActivity.kt"
 check_file "app/src/main/kotlin/org/ninelym/togai/BuildConfig.kt"
 check_file "app/src/main/kotlin/org/ninelym/togai/service/AIInferenceService.kt"
-check_file "app/src/main/kotlin/org/ninelym/togai/service/TogaiFirebaseMessagingService.kt"
 echo ""
 
 echo "=== Core Systems ==="

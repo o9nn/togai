@@ -66,8 +66,8 @@ with a message saying what is missing.
   (`every:`, `daily:`, `once:`) with WorkManager.
 - **Tasker plugin** — a Locale/Tasker action plugin and event plugin (edit activities,
   fire/query receivers, `%layla_result` variables).
-- **Notifications** — channels, action buttons with real handlers, scheduled notifications on
-  WorkManager, and Firebase Cloud Messaging routing (needs your configuration).
+- **Notifications** — channels, action buttons with real handlers, and scheduled notifications
+  on WorkManager. There are no push notifications.
 - **Device integrations** — Termux commands with their output and exit code (Termux's
   `allow-external-apps` setting and the RUN_COMMAND permission are required), Total Commander
   hand-off through FileProvider plus in-app copy/zip/sync, Now Playing through a notification
@@ -76,16 +76,17 @@ with a message saying what is missing.
   shell commands run only after you confirm them.
 
 ### Account and data
-- **Accounts** — local accounts (PBKDF2), Google sign-in through Firebase Authentication
-  (needs your configuration), and a biometric lock backed by an Android Keystore key.
+- **Accounts** — local accounts (PBKDF2) on the device and a biometric lock backed by an
+  Android Keystore key. There is no Google or other external sign-in.
 - **Cloud sync** — end-to-end encrypted sync with a key derived from your passphrase, so other
-  devices can decrypt; Firestore or your own HTTP backend (needs your configuration).
+  devices can decrypt, through your own key/value HTTP server (set its URL on the Account
+  screen).
 - **Privacy** — a dashboard computed from the real configuration (local vs remote endpoints,
   third-party services in use), export and deletion of the data actually stored, an encrypted
   audit log, and differential-privacy noise. Account, sync and audit data are encrypted with
   Keystore keys; the chat and analytics databases are plain SQLite, and the dashboard says so.
-- **Analytics** — local-only usage statistics (sessions, events, errors); Firebase Analytics
-  only if you opt in.
+- **Analytics** — usage statistics (sessions, events, errors) recorded and kept on the device;
+  nothing is sent to an analytics service.
 
 ### Cognitive engine (`:cognitive`)
 - **Hypergraph and attention** — atoms and links with truth and attention values, ECAN
@@ -123,8 +124,8 @@ with a message saying what is missing.
 PYTHONPATH=python python -m unittest discover -s tests -p "test_*.py"
 ```
 
-Firebase features need your `app/google-services.json` (the file in the repository is a
-placeholder). The app has no in-app purchases: it's for development and testing, not for sale.
+The app uses no Firebase or Google Play services (no google-services.json is needed) and has
+no in-app purchases: it's for development and testing, not for sale.
 
 ## Language Model
 

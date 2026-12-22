@@ -1,7 +1,5 @@
 package org.ninelym.layla.auth
 
-import android.app.Activity
-import android.content.Intent
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -21,10 +19,7 @@ import javax.crypto.spec.PBEKeySpec
  * Authentication Service
  *
  * - **Local accounts**: on-device accounts whose passwords are stored as salted PBKDF2 hashes.
- * - **Google sign-in** (and other Firebase OAuth providers) through [identity]: Google's account
- *   picker returns an ID token that is exchanged for a Firebase session; the session's access
- *   token is the Firebase ID token, refreshed through Firebase. This needs the project's real
- *   `google-services.json` and web client id; without them sign-in fails with a message saying so.
+ *   There is no external (Google / OAuth) sign-in.
  * - **Biometric lock**: the saved session is re-encrypted with an Android Keystore key created
  *   with `setUserAuthenticationRequired(true)`, so after a restart it can only be read after a
  *   `BiometricPrompt` unlocks that key ([authenticateWithBiometrics]).
@@ -36,8 +31,6 @@ class AuthenticationService(
     private val storageDir: File,
     /** Encrypts the account and session files. */
     private val crypto: KeyStoreCrypto,
-    /** External sign-in (Firebase); null where there is no Android context. */
-    private val identity: FederatedIdentity? = null,
     private val clock: () -> Long = System::currentTimeMillis
 ) {
 
@@ -76,19 +69,15 @@ class AuthenticationService(
         val email: String,
         val name: String,
         val createdAt: Long,
+        /** Set only by sessions of the Google sign-in that older builds had; such sessions are dropped. */
         val provider: String? = null,
-        val photoUrl: String? = null,
         val accessToken: String,
-        /** Local sessions only: exchanged for a new access token until [refreshExpiresAt]. */
+        /** Exchanged for a new access token until [refreshExpiresAt]. */
         val refreshToken: String? = null,
         val expiresAt: Long,
         val refreshExpiresAt: Long = 0
     ) {
-        val federated: Boolean get() = provider != null
-        fun toUser() = User(
-            id = userId, email = email, name = name, createdAt = createdAt, profileImageUrl = photoUrl,
-            oauthProvider = provider?.let { OAuthProvider.fromFirebaseId(it) }
-        )
+        fun toUser() = User(id = userId, email = email, name = name, createdAt = createdAt)
     }
 
     /** Whether the saved session is biometric-locked. */
@@ -96,7 +85,8 @@ class AuthenticationService(
 
     /**
      * Restores the saved session: a biometric-locked one puts the service in [AuthState.Locked];
-     * an expired one is refreshed (local refresh token, or a new Firebase ID token).
+     * an expired one is refreshed with its refresh token. A session saved by the Google sign-in of
+     * older builds can't be refreshed any more and is deleted, leaving the user signed out.
      */
     suspend fun initialize(): Result<Unit> = withContext(Dispatchers.IO) {
         lock.withLock {
@@ -108,6 +98,10 @@ class AuthenticationService(
                 }
                 val saved = crypto.readEncryptedFile(sessionFile, STORE_ALIAS)
                     ?.let { json.decodeFromString<StoredSession>(String(it)) } ?: return@runCatching
+                if (saved.provider != null) {
+                    sessionFile.delete()
+                    return@runCatching
+                }
                 activate(saved)
                 if (saved.expiresAt <= clock()) refreshLocked()
             }
@@ -155,64 +149,12 @@ class AuthenticationService(
         }
     }
 
-    /** Why external sign-in can't be used in this build, or null if it can. */
-    fun federatedSignInProblem(): String? =
-        identity?.configurationProblem() ?: if (identity == null) "External sign-in needs the Android app" else null
-
-    /**
-     * The Intent that opens Google's account picker. Launch it from an Activity and pass the
-     * result to [completeGoogleSignIn]. Fails while Firebase / the web client id isn't configured.
-     */
-    fun googleSignInIntent(): Result<Intent> = runCatching {
-        val id = identity ?: throw IllegalStateException("Google sign-in needs the Android app")
-        id.configurationProblem()?.let { throw IllegalStateException(it) }
-        id.googleSignInIntent()
-    }
-
-    /** Completes Google sign-in with the account picker's result Intent: Firebase `signInWithCredential`. */
-    suspend fun completeGoogleSignIn(data: Intent?): Result<User> = federated { it.completeGoogleSignIn(data) }
-
-    /**
-     * Sign in with an OAuth provider through Firebase. [OAuthProvider.GOOGLE] uses the account
-     * picker ([googleSignInIntent]) instead; the others open the provider's page from [activity]
-     * and must be enabled in the Firebase console.
-     */
-    suspend fun signInWithOAuth(provider: OAuthProvider, activity: Activity? = null): Result<User> {
-        if (provider == OAuthProvider.GOOGLE) {
-            return fail(IllegalStateException("Google sign-in starts from the account picker: launch googleSignInIntent() and pass its result to completeGoogleSignIn()"))
-        }
-        if (activity == null) return fail(IllegalStateException("Sign-in with ${provider.name} must be started from an Activity"))
-        return federated { it.signInWithProvider(activity, provider.firebaseId) }
-    }
-
-    private suspend fun federated(signIn: suspend (FederatedIdentity) -> FederatedUser): Result<User> = withContext(Dispatchers.IO) {
-        lock.withLock {
-            try {
-                val id = identity ?: throw IllegalStateException("External sign-in needs the Android app")
-                id.configurationProblem()?.let { throw IllegalStateException(it) }
-                _authState.value = AuthState.Authenticating
-                val user = signIn(id)
-                val token = id.idToken(forceRefresh = false)
-                val stored = StoredSession(
-                    userId = user.uid, email = user.email ?: "", name = user.displayName ?: user.email ?: user.uid,
-                    createdAt = clock(), provider = user.providerId, photoUrl = user.photoUrl,
-                    accessToken = token.token, expiresAt = token.expiresAt
-                )
-                persistSession(stored)
-                Result.success(activate(stored))
-            } catch (e: Exception) {
-                fail(e)
-            }
-        }
-    }
-
-    /** Sign out: clears the session (and Firebase's) from memory and storage. */
+    /** Sign out: clears the session from memory and storage. */
     suspend fun signOut(): Result<Unit> = withContext(Dispatchers.IO) {
         lock.withLock { runCatching { signOutLocked() } }
     }
 
     private fun signOutLocked() {
-        if (session?.federated == true) runCatching { identity?.signOut() }
         session = null
         sessionFile.delete()
         biometricSessionFile.delete()
@@ -221,7 +163,7 @@ class AuthenticationService(
         _authState.value = AuthState.Unauthenticated
     }
 
-    /** The current access token (local session token or Firebase ID token), or null. */
+    /** The current session's access token, or null. */
     fun getAccessToken(): String? = session?.accessToken
 
     /** An access token valid for at least five more minutes, refreshing it first if needed. */
@@ -236,9 +178,8 @@ class AuthenticationService(
     }
 
     /**
-     * Refreshes the session: a Firebase session gets a new ID token from Firebase; a local
-     * session exchanges its refresh token for a new access token. Fails (and signs out) when the
-     * refresh token has expired or Firebase no longer has the user.
+     * Refreshes the session: exchanges its refresh token for a new access token. Fails (and signs
+     * out) when the refresh token has expired.
      */
     suspend fun refreshSession(): Result<Unit> = withContext(Dispatchers.IO) {
         lock.withLock { runCatching { refreshLocked() } }
@@ -246,22 +187,11 @@ class AuthenticationService(
 
     private suspend fun refreshLocked() {
         val current = session ?: throw SecurityException("Not signed in")
-        val refreshed = if (current.federated) {
-            val id = identity ?: throw IllegalStateException("External sign-in needs the Android app")
-            val user = id.currentUser()
-            if (user == null || user.uid != current.userId) {
-                signOutLocked()
-                throw SecurityException("The Google session ended; sign in again")
-            }
-            val token = id.idToken(forceRefresh = true)
-            current.copy(accessToken = token.token, expiresAt = token.expiresAt)
-        } else {
-            if (current.refreshToken == null || current.refreshExpiresAt <= clock()) {
-                signOutLocked()
-                throw SecurityException("The session expired; sign in again")
-            }
-            current.copy(accessToken = generateToken(), expiresAt = clock() + ACCESS_TTL_MS)
+        if (current.refreshToken == null || current.refreshExpiresAt <= clock()) {
+            signOutLocked()
+            throw SecurityException("The session expired; sign in again")
         }
+        val refreshed = current.copy(accessToken = generateToken(), expiresAt = clock() + ACCESS_TTL_MS)
         persistSession(refreshed)
         activate(refreshed)
     }
@@ -457,10 +387,7 @@ data class User(
     val id: String,
     val email: String,
     val name: String,
-    val createdAt: Long,
-    val profileImageUrl: String? = null,
-    /** Provider of an external sign-in; null for a local account. */
-    val oauthProvider: OAuthProvider? = null
+    val createdAt: Long
 )
 
 /**
@@ -472,21 +399,3 @@ data class Session(
     val refreshToken: String,
     val expiresAt: Long
 )
-
-/**
- * OAuth providers, with their Firebase provider ids.
- */
-enum class OAuthProvider(
-    /** Firebase Authentication provider id. */
-    val firebaseId: String
-) {
-    GOOGLE("google.com"),
-    GITHUB("github.com"),
-    APPLE("apple.com"),
-    MICROSOFT("microsoft.com");
-
-    companion object {
-        /** The provider with Firebase id [id], or null for one this app doesn't list. */
-        fun fromFirebaseId(id: String): OAuthProvider? = values().firstOrNull { it.firebaseId == id }
-    }
-}

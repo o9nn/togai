@@ -1,7 +1,5 @@
 package org.ninelym.togai.ui.account
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,8 +38,8 @@ import org.ninelym.togai.ui.findActivity
 import org.ninelym.togai.ui.layla
 
 /**
- * The account destination: local accounts, Google sign-in (Firebase), the biometric lock, and
- * cloud-sync setup (enable, server, passphrase, sync now).
+ * The account destination: local accounts, the biometric lock, and cloud-sync setup (enable,
+ * server, passphrase, sync now).
  */
 @Composable
 fun AccountScreen(screen: ScreenContext) {
@@ -65,9 +63,6 @@ fun AccountScreen(screen: ScreenContext) {
         }
     }
 
-    val googleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        act { auth.completeGoogleSignIn(result.data) }
-    }
     val activity = context.findActivity() as? FragmentActivity
 
     Scaffold(topBar = { ScreenTopBar("Account", screen) }) { padding ->
@@ -79,7 +74,7 @@ fun AccountScreen(screen: ScreenContext) {
             when (val s = state) {
                 is AuthState.Authenticated -> SectionCard("Signed in") {
                     Text("${s.user.name} (${s.user.email.ifBlank { "no email" }})")
-                    Text(s.user.oauthProvider?.let { "Signed in with ${it.firebaseId}" } ?: "Local account on this device")
+                    Text("Local account on this device")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(enabled = !busy, onClick = { act { auth.refreshSession() } }) { Text("Refresh session") }
                         Button(enabled = !busy, onClick = { act { auth.signOut() } }) { Text("Sign out") }
@@ -102,12 +97,8 @@ fun AccountScreen(screen: ScreenContext) {
                 }
                 else -> SignInSection(
                     busy = busy,
-                    googleProblem = auth.federatedSignInProblem(),
                     onLocal = { email, password, name, create ->
                         act { if (create) auth.signUp(email, password, name) else auth.signIn(email, password) }
-                    },
-                    onGoogle = {
-                        auth.googleSignInIntent().fold(onSuccess = { googleLauncher.launch(it) }, onFailure = { message = it.message })
                     }
                 )
             }
@@ -119,9 +110,7 @@ fun AccountScreen(screen: ScreenContext) {
 @Composable
 private fun SignInSection(
     busy: Boolean,
-    googleProblem: String?,
-    onLocal: (email: String, password: String, name: String, create: Boolean) -> Unit,
-    onGoogle: () -> Unit
+    onLocal: (email: String, password: String, name: String, create: Boolean) -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -135,10 +124,6 @@ private fun SignInSection(
             Button(enabled = !busy, onClick = { onLocal(email.trim(), password, name, false) }) { Text("Sign in") }
             OutlinedButton(enabled = !busy && name.isNotBlank(), onClick = { onLocal(email.trim(), password, name.trim(), true) }) { Text("Create account") }
         }
-    }
-    SectionCard("Google") {
-        Button(enabled = !busy && googleProblem == null, onClick = onGoogle) { Text("Sign in with Google") }
-        ErrorText(googleProblem)
     }
 }
 
@@ -158,7 +143,7 @@ private fun SyncSection(layla: org.ninelym.layla.LaylaAssistant, busy: Boolean, 
             Text("Sync enabled", Modifier.weight(1f))
             Switch(checked = enabled, onCheckedChange = { enabled = it; sync.setSyncEnabled(it) })
         }
-        OutlinedTextField(server, { server = it }, label = { Text("Sync server URL (empty = Firebase Firestore)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(server, { server = it }, label = { Text("Sync server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         OutlinedButton(enabled = !busy && enabled && user != null, onClick = {
             sync.setServerUrl(server)
             onRun { sync.initialize(user!!.id) }

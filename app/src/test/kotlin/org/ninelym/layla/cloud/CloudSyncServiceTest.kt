@@ -87,15 +87,12 @@ class CloudSyncServiceTest {
     }
 
     @Test
-    fun `without a backend sync fails clearly, Firestore requires the matching Firebase user`(): Unit = runBlocking {
+    fun `without a sync server URL sync fails clearly`(): Unit = runBlocking {
         val none = Device().service(null)
         none.setSyncEnabled(true)
         assertTrue(none.initialize("u").exceptionOrNull()!!.message!!.contains("No sync backend"))
-
-        val firestore = FirestoreSyncBackend(firestore = { error("not used") }, currentUid = { null })
-        assertTrue(runCatching { firestore.connect("u") }.exceptionOrNull()!!.message!!.contains("Sign in"))
-        val other = FirestoreSyncBackend(firestore = { error("not used") }, currentUid = { "v" })
-        assertTrue(runCatching { other.connect("u") }.isFailure)
-        FirestoreSyncBackend(firestore = { error("not used") }, currentUid = { "u" }).connect("u")
+        none.setServerUrl("   ")
+        assertEquals(null, none.serverUrl)
+        assertTrue(none.initialize("u").isFailure)
     }
 }

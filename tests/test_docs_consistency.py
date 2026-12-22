@@ -22,6 +22,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 EXCLUDED_PREFIXES = (".github/agents/", "archive/", "ref/", "src/smali", "node_modules/")
 
+FIREBASE_REMOVED = "a past report of the Firebase setup, which was later removed from the app"
+
 # Files named on purpose although they no longer exist, mapped to why the mention stays.
 HISTORICAL_MENTIONS = {
     (
@@ -32,6 +34,14 @@ HISTORICAL_MENTIONS = {
         "app/src/main/cpp/PHASE3_IMPLEMENTATION_REPORT.md",
         "KERNEL_FUNCTION_MANIFEST.md",
     ): "refers to the manifest in the external Echo.Kern project",
+    ("docs/reports/ANALYSIS_REPORT.md", "app/google-services.json"): FIREBASE_REMOVED,
+    ("docs/reports/FINAL_SUMMARY_REPORT.md", "google-services.json"): FIREBASE_REMOVED,
+    ("docs/reports/REPAIR_COMPLETION_REPORT.md", "google-services.json"): FIREBASE_REMOVED,
+    ("docs/reports/REPAIR_COMPLETION_REPORT.md", "app/google-services.json"): FIREBASE_REMOVED,
+    (
+        "docs/reports/REPAIR_COMPLETION_REPORT.md",
+        "TogaiFirebaseMessagingService.kt",
+    ): FIREBASE_REMOVED,
 }
 
 PHASE6_DOC = "docs/PHASE6_RIGOROUS_TESTING_DOCUMENTATION.md"

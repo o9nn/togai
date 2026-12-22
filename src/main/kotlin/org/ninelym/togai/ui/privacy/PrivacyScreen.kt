@@ -66,7 +66,6 @@ fun PrivacyScreen(screen: ScreenContext) {
     var confirmDelete by remember { mutableStateOf(false) }
     var refreshes by remember { mutableIntStateOf(0) }
     var localAnalytics by remember { mutableStateOf(analytics.localAnalyticsEnabled) }
-    var cloudAnalytics by remember { mutableStateOf(analytics.cloudAnalyticsEnabled) }
 
     LaunchedEffect(refreshes) {
         dashboard = withContext(Dispatchers.IO) { privacy.getPrivacyDashboard() }
@@ -141,14 +140,6 @@ fun PrivacyScreen(screen: ScreenContext) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Record usage on this device", Modifier.weight(1f))
                     Switch(checked = localAnalytics, onCheckedChange = { localAnalytics = it; analytics.setLocalAnalyticsEnabled(it); refreshes++ })
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Share usage with Firebase Analytics", Modifier.weight(1f))
-                    Switch(checked = cloudAnalytics, onCheckedChange = { on ->
-                        analytics.setCloudAnalyticsEnabled(on)
-                            .onSuccess { cloudAnalytics = on; refreshes++ }
-                            .onFailure { message = it.message }
-                    })
                 }
                 usage?.let { u ->
                     Text("Last 7 days: ${u.totalSessions} sessions" +

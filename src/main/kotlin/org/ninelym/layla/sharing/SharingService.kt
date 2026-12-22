@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -24,20 +23,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.util.UUID
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
  * Sharing Service
  *
  * Shares text, images and files through Android's share sheet or a specific app, exports
- * conversations and data (JSON, CSV, text, Markdown, HTML and PDF), and uploads files to the
- * signed-in user's Firebase Storage.
+ * conversations and data (JSON, CSV, text, Markdown, HTML and PDF).
  *
  * - JSON is written with kotlinx.serialization; HTML and CSV output is escaped.
  * - PDF is written with PDFBox in the device's system fonts ([PdfWriter]).
- * - Cloud upload needs a real Firebase project (`app/google-services.json`) and a signed-in
- *   Firebase user; until both exist it fails and says which is missing.
  * - The share history and templates are stored in [dao] when there is one.
  */
 class SharingService(
@@ -47,9 +41,7 @@ class SharingService(
     private val conversations: ((String) -> org.ninelym.layla.chat.Conversation?)? = null,
     private val exportDir: File = File(System.getProperty("java.io.tmpdir"), "exports"),
     /** Persistent history and templates; null keeps them in memory only. */
-    private val dao: SharingDao? = null,
-    /** Uploads a file for [shareToCloud]; defaults to Firebase Storage under the signed-in user. */
-    private val cloudUploader: CloudUploader = FirebaseStorageUploader(context)
+    private val dao: SharingDao? = null
 ) {
 
     // State flows for reactive updates
@@ -265,43 +257,6 @@ class SharingService(
 
             val result = shareToPlatform(shareData, platform)
             recordShare(shareData, result)
-
-            _sharingState.value = SharingState.IDLE
-            Result.success(result)
-        } catch (e: Exception) {
-            _sharingState.value = SharingState.ERROR
-            Result.failure(e)
-        }
-    }
-
-    /**
-     * Uploads a file to the cloud and returns its download URL in [ShareResult.url]. With the
-     * default uploader the file goes to Firebase Storage at `users/<uid>/shared/<name>`, which
-     * needs a configured Firebase project and a signed-in user.
-     */
-    suspend fun shareToCloud(
-        filePath: String,
-        cloudProvider: CloudProvider = CloudProvider.FIREBASE_STORAGE,
-        destinationPath: String? = null
-    ): Result<ShareResult> {
-        return try {
-            _sharingState.value = SharingState.UPLOADING
-
-            val file = File(filePath)
-            if (!file.exists()) {
-                _sharingState.value = SharingState.ERROR
-                return Result.failure(Exception("File not found: $filePath"))
-            }
-
-            val url = cloudUploader.upload(file, destinationPath ?: file.name)
-            val result = ShareResult(
-                success = true,
-                sharedTo = cloudProvider.name,
-                timestamp = System.currentTimeMillis(),
-                message = "Uploaded ${file.name}",
-                url = url
-            )
-            recordShare(ShareData(content = filePath, type = ShareType.FILE, format = ShareFormat.MIXED), result)
 
             _sharingState.value = SharingState.IDLE
             Result.success(result)
@@ -561,67 +516,10 @@ class SharingService(
             platform = shareData.platform,
             success = result.success,
             timestamp = result.timestamp,
-            sharedTo = result.url ?: result.sharedTo
+            sharedTo = result.sharedTo
         )
         _shareHistory.update { listOf(record) + it }
         persist { insertRecord(record.toEntity()) }
-    }
-}
-
-/** Uploads a file to cloud storage and returns its download URL. */
-fun interface CloudUploader {
-    /** Uploads [file] as [name] and returns a URL the file can be downloaded from. */
-    suspend fun upload(file: File, name: String): String
-}
-
-/**
- * Uploads to Firebase Storage at `users/<uid>/shared/<name>` for the signed-in Firebase user.
- *
- * Needs a real Firebase project: the repository's `app/google-services.json` is a template with a
- * placeholder API key, and while it is in place every upload fails saying so. Replace it with the
- * project's own file (Firebase console, project settings), enable Storage, and sign the user in
- * with Firebase Authentication.
- */
-class FirebaseStorageUploader(private val context: android.content.Context?) : CloudUploader {
-
-    override suspend fun upload(file: File, name: String): String {
-        val ctx = context ?: throw IllegalStateException("Cloud upload needs an Android Context")
-        val app = com.google.firebase.FirebaseApp.getApps(ctx).firstOrNull()
-            ?: com.google.firebase.FirebaseApp.initializeApp(ctx)
-            ?: throw IllegalStateException("Firebase is not configured: add the project's google-services.json to app/")
-        val options = app.options
-        if (isPlaceholder(options.apiKey, options.projectId)) {
-            throw IllegalStateException(
-                "Firebase is not configured: app/google-services.json is the template (placeholder API key). " +
-                    "Replace it with your Firebase project's file to enable cloud upload."
-            )
-        }
-        if (options.storageBucket.isNullOrBlank()) throw IllegalStateException("The Firebase project has no Storage bucket")
-        val user = com.google.firebase.auth.FirebaseAuth.getInstance(app).currentUser
-            ?: throw IllegalStateException("Sign in to upload to the cloud: no Firebase user is signed in")
-        val ref = com.google.firebase.storage.FirebaseStorage.getInstance(app).reference
-            .child("users/${user.uid}/shared/${name.trimStart('/')}")
-        ref.putFile(android.net.Uri.fromFile(file)).awaitTask()
-        return ref.downloadUrl.awaitTask().toString()
-    }
-
-    companion object {
-        /** True for the template google-services.json shipped in the repository. */
-        fun isPlaceholder(apiKey: String?, projectId: String?): Boolean =
-            apiKey.isNullOrBlank() || apiKey.contains("Dummy", ignoreCase = true) ||
-                apiKey.contains("ReplaceMe", ignoreCase = true) || projectId == "togai-project"
-    }
-}
-
-/** Awaits a Play services [com.google.android.gms.tasks.Task]. */
-private suspend fun <T> com.google.android.gms.tasks.Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
-    addOnCompleteListener { task ->
-        val error = task.exception
-        when {
-            error != null -> cont.resumeWithException(error)
-            task.isCanceled -> cont.cancel()
-            else -> cont.resume(task.result)
-        }
     }
 }
 
@@ -811,9 +709,7 @@ data class ShareResult(
     /** When, epoch milliseconds. */
     val timestamp: Long,
     /** Human-readable outcome. */
-    val message: String,
-    /** Download URL of a cloud upload. */
-    val url: String? = null
+    val message: String
 )
 
 /** An entry of the share history. */
@@ -926,12 +822,6 @@ enum class SocialPlatform(
     EMAIL(null)
 }
 
-/** Cloud storage [SharingService.shareToCloud] uploads to. */
-enum class CloudProvider {
-    /** Firebase Storage of the app's Firebase project, under the signed-in user. */
-    FIREBASE_STORAGE
-}
-
 /** What [SharingService] is doing. */
 enum class SharingState {
     /** Nothing. */
@@ -940,8 +830,6 @@ enum class SharingState {
     PREPARING,
     /** Handing off to an app. */
     SHARING,
-    /** Uploading. */
-    UPLOADING,
     /** Writing an export. */
     EXPORTING,
     /** The last operation failed. */

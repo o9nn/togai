@@ -8,7 +8,6 @@ import org.ninelym.layla.text.TextProcessingService
 import org.ninelym.layla.file.FileAccessService
 import org.ninelym.layla.file.Permission
 import org.ninelym.layla.auth.AuthenticationService
-import org.ninelym.layla.auth.OAuthProvider
 import org.ninelym.layla.notification.NotificationService
 // Phase 2 imports
 import org.ninelym.layla.sd.StableDiffusionService
@@ -118,11 +117,10 @@ class LaylaAssistant(
     /** Android Keystore-backed AES-GCM encryption for the account, sync, privacy and queue stores. */
     val crypto: org.ninelym.togai.security.KeyStoreCrypto = org.ninelym.togai.security.KeyStoreCrypto.default()
 
-    /** Local accounts, Google (Firebase) sign-in and the biometric lock; stored encrypted in dataDir/auth. */
+    /** Local accounts and the biometric lock; stored encrypted in dataDir/auth. */
     val authService = AuthenticationService(
         storageDir = java.io.File(dataDir, "auth"),
-        crypto = crypto,
-        identity = context?.let { org.ninelym.layla.auth.FirebaseIdentity(it) }
+        crypto = crypto
     )
     val notificationService = NotificationService(context = context)
 
@@ -223,18 +221,11 @@ class LaylaAssistant(
     val httpClient: okhttp3.OkHttpClient =
         performanceService.configureHttpClient(okhttp3.OkHttpClient.Builder(), cacheDir).build()
 
-    /** End-to-end encrypted sync (Firestore under the Firebase uid, or a key/value server). */
+    /** End-to-end encrypted sync through the user's key/value sync server. */
     val cloudSyncService = CloudSyncService(
         http = httpClient,
         crypto = crypto,
-        storageDir = java.io.File(dataDir, "sync"),
-        firestoreBackend = context?.let { ctx ->
-            {
-                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)
-                    ?.let { Result.failure<org.ninelym.layla.cloud.SyncBackend>(IllegalStateException(it)) }
-                    ?: Result.success(org.ninelym.layla.cloud.FirestoreSyncBackend())
-            }
-        }
+        storageDir = java.io.File(dataDir, "sync")
     )
 
     /** Offline queue of records delivered through [cloudSyncService]; null without a context. */
@@ -247,29 +238,10 @@ class LaylaAssistant(
         context?.let { org.ninelym.layla.analytics.AnalyticsDatabase.create(it) }
     private val analyticsSettingsFile = java.io.File(dataDir, "analytics_settings.json")
 
-    /** Local-only usage analytics (Room); Firebase Analytics only after the user opts in. */
+    /** Usage analytics recorded on the device only (Room). */
     val analyticsService = AnalyticsMonitoringService(
         dao = analyticsDatabase?.analyticsDao(),
-        settingsFile = analyticsSettingsFile,
-        cloudCollection = context?.let { ctx ->
-            { on: Boolean ->
-                org.ninelym.layla.auth.FirebaseConfiguration.problem(ctx)?.let { if (on) throw IllegalStateException(it) }
-                    ?: run {
-                        // The measurement components exist (enabled) only while the user has opted in
-                        if (on) org.ninelym.layla.analytics.FirebaseMeasurementComponents.setEnabled(ctx, true)
-                        com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).setAnalyticsCollectionEnabled(on)
-                        if (!on) org.ninelym.layla.analytics.FirebaseMeasurementComponents.setEnabled(ctx, false)
-                    }
-            }
-        },
-        cloudLogger = context?.let { ctx ->
-            { name: String, props: Map<String, String> ->
-                val bundle = android.os.Bundle().apply {
-                    props.entries.take(25).forEach { (k, v) -> putString(firebaseName(k), v.take(100)) }
-                }
-                com.google.firebase.analytics.FirebaseAnalytics.getInstance(ctx).logEvent(firebaseName(name), bundle)
-            }
-        }
+        settingsFile = analyticsSettingsFile
     )
 
     /** Privacy dashboard over the app's real configuration and data stores. */
@@ -312,22 +284,10 @@ class LaylaAssistant(
             org.ninelym.llm.LanguageModels.currentMediaEndpoint().getOrNull()?.let { put("speech and image", it.config.baseUrl) }
             org.ninelym.llm.LanguageModels.currentVisionEndpoint().getOrNull()?.let { put("vision", it.config.baseUrl) }
         }
-        val firebaseReady = context != null && org.ninelym.layla.auth.FirebaseConfiguration.problem(context) == null
         val services = buildList {
-            if (authService.currentUser.value?.oauthProvider != null) {
-                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Authentication", "Google account sign-in"))
-            }
-            if (cloudSyncService.isEnabled) {
-                add(org.ninelym.layla.privacy.ThirdPartyService(
-                    cloudSyncService.serverUrl?.let { "Sync server $it" } ?: "Firebase Firestore",
-                    "Stores your synced data, end-to-end encrypted"
-                ))
-            }
-            if (analyticsService.cloudAnalyticsEnabled) {
-                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Analytics", "Usage events (you opted in)"))
-            }
-            if (firebaseReady) {
-                add(org.ninelym.layla.privacy.ThirdPartyService("Firebase Cloud Messaging", "Registers this device for push notifications"))
+            val syncServer = cloudSyncService.serverUrl
+            if (cloudSyncService.isEnabled && syncServer != null) {
+                add(org.ninelym.layla.privacy.ThirdPartyService("Sync server $syncServer", "Stores your synced data, end-to-end encrypted"))
             }
         }
         return org.ninelym.layla.privacy.PrivacyConfig(
@@ -337,10 +297,6 @@ class LaylaAssistant(
             localAnalyticsEnabled = analyticsService.localAnalyticsEnabled
         )
     }
-
-    /** A Firebase Analytics event/parameter name: letters, digits and underscores, at most 40 characters. */
-    private fun firebaseName(name: String): String =
-        name.replace(Regex("[^A-Za-z0-9_]"), "_").let { if (it.firstOrNull()?.isLetter() == true) it else "e_$it" }.take(40)
 
     
     private var phase1Initialized = false

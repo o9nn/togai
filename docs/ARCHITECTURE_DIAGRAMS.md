@@ -97,13 +97,11 @@ C4Context
         System(python_backend, "Python Personality", "Toga character system")
     }
 
-    System_Ext(firebase, "Firebase", "Auth, Firestore, Storage, Analytics")
-    System_Ext(google_play, "Google Play", "Billing, Distribution")
+    System_Ext(sync_server, "Sync server", "User's own key/value HTTP server (optional, end-to-end encrypted)")
     System_Ext(native_ml, "Native ML", "LLaMA, SD, Kaldi, Piper")
 
     Rel(user, android_app, "Interacts via UI/Voice")
-    Rel(android_app, firebase, "Cloud services")
-    Rel(android_app, google_play, "Billing/Updates")
+    Rel(android_app, sync_server, "Encrypted cloud sync")
     Rel(android_app, native_ml, "AI Inference")
     Rel(android_app, python_backend, "Personality integration")
 ```
@@ -1285,13 +1283,11 @@ graph TB
     end
 
     subgraph "External Services"
-        FB[Firebase<br/>Auth, Firestore, Analytics]
-        GP[Google Play<br/>Billing, Distribution]
+        SYNC[Sync server<br/>User's own, optional]
     end
 
     KC --> NL
-    KC --> FB
-    KC --> GP
+    KC --> SYNC
 ```
 
 ### 14.2 Docker Deployment

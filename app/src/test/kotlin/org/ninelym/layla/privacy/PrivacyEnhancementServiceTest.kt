@@ -62,13 +62,13 @@ class PrivacyEnhancementServiceTest {
         privacy.registerStore(MemoryStore("Plain", false, 2))
         config = config.copy(
             modelEndpoints = mapOf("chat" to "https://api.example.com/v1", "vision" to "https://api.example.com/v1"),
-            externalServices = listOf(ThirdPartyService("Firebase Firestore", "sync"))
+            externalServices = listOf(ThirdPartyService("Sync server https://sync.example", "sync"))
         )
         val remote = privacy.refreshStatus()
         assertFalse(remote.localProcessingOnly)
         assertFalse(remote.dataEncryptionEnabled)
         assertEquals(listOf("Plain"), remote.unencryptedStores)
-        assertEquals(2, remote.thirdPartyServicesCount) // one host, plus Firestore
+        assertEquals(2, remote.thirdPartyServicesCount) // one host, plus the sync server
         assertEquals(5, remote.totalDataPoints)
     }
 

@@ -32,9 +32,8 @@ class AnalyticsMonitoringServiceTest {
     private var now = 10_000_000L
     private val services = mutableListOf<AnalyticsMonitoringService>()
 
-    private fun service(cloud: ((Boolean) -> Unit)? = null, logger: ((String, Map<String, String>) -> Unit)? = null) =
-        AnalyticsMonitoringService(db.analyticsDao(), settingsFile = Files.createTempFile("a", ".json").toFile().also { it.delete() },
-            cloudCollection = cloud, cloudLogger = logger, clock = { now }).also { services += it }
+    private fun service(settingsFile: java.io.File = Files.createTempFile("a", ".json").toFile().also { it.delete() }) =
+        AnalyticsMonitoringService(db.analyticsDao(), settingsFile = settingsFile, clock = { now }).also { services += it }
 
     @After
     fun tearDown() {
@@ -109,22 +108,18 @@ class AnalyticsMonitoringServiceTest {
     }
 
     @Test
-    fun `local analytics can be turned off and cloud only receives events after opt-in`(): Unit = runBlocking {
-        val sent = mutableListOf<String>()
-        var collecting = false
-        val analytics = service(cloud = { collecting = it }, logger = { name, _ -> sent += name })
-        analytics.trackEvent("before_opt_in")
-        assertTrue(sent.isEmpty())
-        analytics.setCloudAnalyticsEnabled(true).getOrThrow()
-        assertTrue(collecting)
-        analytics.trackEvent("after_opt_in", mapOf("email" to "x@y.z", "screen" to "chat"))
-        assertEquals(listOf("after_opt_in"), sent)
+    fun `local analytics can be turned off and the choice is persisted`(): Unit = runBlocking {
+        val settings = Files.createTempFile("a", ".json").toFile().also { it.delete() }
+        val analytics = service(settings)
+        analytics.awaitLoaded()
+        analytics.trackEvent("recorded", mapOf("screen" to "chat"))
+        val before = analytics.getUsageReport().totalEvents
+        assertTrue(before >= 1)
 
         analytics.setLocalAnalyticsEnabled(false)
-        val before = analytics.getUsageReport().totalEvents
         analytics.trackEvent("ignored")
         assertEquals(before, analytics.getUsageReport().totalEvents)
-        assertTrue(service().setCloudAnalyticsEnabled(true).isFailure) // nothing wired
+        assertFalse(service(settings).localAnalyticsEnabled)
     }
 
     @Test

@@ -46,8 +46,8 @@ class SharingServiceTest {
         )
     )
 
-    private fun service(uploader: CloudUploader = FirebaseStorageUploader(context)) =
-        SharingService(context, { id -> conversation.takeIf { it.id == id } }, dir, db.sharingDao(), uploader)
+    private fun service() =
+        SharingService(context, { id -> conversation.takeIf { it.id == id } }, dir, db.sharingDao())
 
     @After
     fun tearDown() {
@@ -111,25 +111,5 @@ class SharingServiceTest {
         assertEquals(listOf(template), second.templates.value)
         assertEquals(1, second.getShareHistory().size)
         assertEquals("system share sheet", second.getShareHistory().single().sharedTo)
-    }
-
-    @Test
-    fun `cloud upload fails clearly while Firebase is the template config`(): Unit = runBlocking {
-        val file = File(dir, "a.txt").apply { writeText("x") }
-        val result = service().shareToCloud(file.absolutePath)
-        assertTrue(result.isFailure)
-        val message = result.exceptionOrNull()!!.message!!
-        assertTrue(message, message.contains("Firebase is not configured"))
-    }
-
-    @Test
-    fun `cloud upload returns the uploader's download URL and records it`(): Unit = runBlocking {
-        val uploaded = mutableListOf<String>()
-        val sharing = service { f, name -> uploaded += "${f.name}->$name"; "https://storage.example/$name" }
-        val file = File(dir, "photo.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        val result = sharing.shareToCloud(file.absolutePath, destinationPath = "pics/photo.png").getOrThrow()
-        assertEquals("https://storage.example/pics/photo.png", result.url)
-        assertEquals(listOf("photo.png->pics/photo.png"), uploaded)
-        assertEquals("https://storage.example/pics/photo.png", sharing.getShareHistory().first().sharedTo)
     }
 }

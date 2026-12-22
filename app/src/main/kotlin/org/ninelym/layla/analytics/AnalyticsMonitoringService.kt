@@ -21,19 +21,12 @@ import java.util.Collections
  * Analytics and Monitoring Service: usage events, errors, performance metrics and foreground
  * sessions, measured on the device and stored in [AnalyticsDatabase] (when a [dao] is given).
  *
- * Everything stays local. Firebase Analytics is bundled but its collection is disabled in the
- * manifest; it only receives events if the user opts in with [setCloudAnalyticsEnabled], which
- * calls [cloudCollection] (the app wires it to `FirebaseAnalytics.setAnalyticsCollectionEnabled`)
- * and forwards events to [cloudLogger].
+ * Everything stays on the device: there is no third-party analytics service.
  */
 class AnalyticsMonitoringService(
     private val dao: AnalyticsDao? = null,
     /** Persists the user's analytics choices; null = memory only. */
     private val settingsFile: File? = null,
-    /** Turns third-party (Firebase) analytics collection on or off; null = not available. */
-    private val cloudCollection: ((Boolean) -> Unit)? = null,
-    /** Sends an event to the third-party service while opted in. */
-    private val cloudLogger: ((String, Map<String, String>) -> Unit)? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     /** How long stored analytics are kept. */
     private val retentionMs: Long = 30L * 24 * 60 * 60 * 1000
@@ -58,7 +51,7 @@ class AnalyticsMonitoringService(
     private val sessionLog: MutableList<SessionRecord> = Collections.synchronizedList(mutableListOf())
 
     @Serializable
-    private data class Settings(val localEnabled: Boolean = true, val cloudOptIn: Boolean = false)
+    private data class Settings(val localEnabled: Boolean = true)
 
     private var settings: Settings = settingsFile?.takeIf { it.isFile }
         ?.let { runCatching { json.decodeFromString<Settings>(it.readText()) }.getOrNull() } ?: Settings()
@@ -92,7 +85,6 @@ class AnalyticsMonitoringService(
                 }
             }
         }
-        if (settings.cloudOptIn) runCatching { cloudCollection?.invoke(true) }
     }
 
     /** Suspends until stored analytics have been loaded. */
@@ -134,23 +126,9 @@ class AnalyticsMonitoringService(
     /** Whether local analytics collection is on (default on; it never leaves the device). */
     val localAnalyticsEnabled: Boolean get() = settings.localEnabled
 
-    /** Whether the user opted in to third-party (Firebase) analytics. */
-    val cloudAnalyticsEnabled: Boolean get() = settings.cloudOptIn
-
     /** Turns local analytics collection on or off (persisted). Turning it off stops recording. */
     fun setLocalAnalyticsEnabled(enabled: Boolean) {
         settings = settings.copy(localEnabled = enabled)
-        saveSettings()
-    }
-
-    /**
-     * Opts in to (or out of) third-party analytics: enables Firebase Analytics collection through
-     * [cloudCollection] and forwards subsequent events. Fails if no third-party service is wired.
-     */
-    fun setCloudAnalyticsEnabled(enabled: Boolean): Result<Unit> = runCatching {
-        val toggle = cloudCollection ?: throw IllegalStateException("No third-party analytics service is available")
-        toggle(enabled)
-        settings = settings.copy(cloudOptIn = enabled)
         saveSettings()
     }
 
@@ -517,7 +495,6 @@ class AnalyticsMonitoringService(
         trim(eventLog, MAX_EVENTS)
         writes.trySend { insertEvent(EventEntity(timestamp = stamped.timestamp, type = stamped.eventType.name,
             name = stamped.eventName, properties = json.encodeToString(stamped.properties))) }
-        if (settings.cloudOptIn) runCatching { cloudLogger?.invoke(stamped.eventName, sanitizeProperties(stamped.properties)) }
     }
 
     private fun <T> trim(list: MutableList<T>, max: Int) = synchronized(list) { while (list.size > max) list.removeAt(0) }

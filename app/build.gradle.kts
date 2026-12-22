@@ -178,19 +178,6 @@ dependencies {
     // Constraint Layout
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     
-    // Firebase
-    implementation(platform("com.google.firebase:firebase-bom:32.7.2"))
-    implementation("com.google.firebase:firebase-analytics-ktx")
-    implementation("com.google.firebase:firebase-auth-ktx")
-    implementation("com.google.firebase:firebase-firestore-ktx")
-    implementation("com.google.firebase:firebase-storage-ktx")
-    implementation("com.google.firebase:firebase-messaging-ktx")
-    
-    // Google Play Services
-    implementation("com.google.android.gms:play-services-auth:21.0.0")
-    implementation("com.google.android.gms:play-services-location:21.1.0")
-    implementation("com.google.android.gms:play-services-maps:18.2.0")
-    
     // Room Database
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
@@ -302,6 +289,3 @@ val buildHostNative by tasks.registering(Exec::class) {
     (project.findProperty("togai.llamaCppSourceDir") as String?)?.let { environment("LLAMA_CPP_SOURCE_DIR", it) }
 }
 tasks.withType<Test>().configureEach { mustRunAfter(buildHostNative) }
-
-// Apply Google Services plugin
-apply(plugin = "com.google.gms.google-services")
