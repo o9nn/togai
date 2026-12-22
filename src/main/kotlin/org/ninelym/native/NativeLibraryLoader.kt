@@ -34,8 +34,9 @@ object NativeLibraryLoader {
     private val storageLibraries = listOf("mmkv")
 
     /**
-     * Live2D Cubism: proprietary, not shipped. Present only if you build and package
-     * `libcubism-jni.so` yourself (see org.ninelym.animation.CubismEngine).
+     * Live2D models: `libcubism-jni.so`, built from app/src/main/cpp with Purism Core (the
+     * MIT-licensed Cubism Core reimplementation) and shipped in the APK. Used through
+     * [requireLibrary] by org.ninelym.animation.CubismJni.
      */
     private val animationLibraries = listOf("cubism-jni")
 
@@ -57,7 +58,7 @@ object NativeLibraryLoader {
         loadLibraries(storageLibraries)
     }
 
-    /** Load the Live2D library if one was packaged. */
+    /** Load the Live2D library (libcubism-jni.so). */
     fun loadAnimationLibraries() {
         Log.i(TAG, "Loading animation libraries...")
         loadLibraries(animationLibraries)

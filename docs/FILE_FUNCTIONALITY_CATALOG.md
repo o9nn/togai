@@ -369,7 +369,11 @@ is Jetpack Compose (no React Native). On-device llama.cpp lives behind `jni/Llam
 
 | File | Purpose | Library |
 |------|---------|---------|
-| `CubismEngine.kt` | Character animation | Live2D Cubism SDK |
+| `CubismJni.kt`, `CubismCoreModel.kt` | Live2D `.moc3` models through `libcubism-jni.so` | Purism Core (MIT Cubism Core reimplementation, vendored) |
+| `Model3Settings.kt`, `Motion3.kt`, `Exp3.kt`, `Pose3.kt` | `.model3.json` / `.motion3.json` / `.exp3.json` / `.pose3.json` parsing | kotlinx-serialization |
+| `MotionPlayer.kt`, `CubismEffects.kt`, `CubismAnimator.kt` | Motions (fades, priorities), expressions, eye blink, breath, lip sync, hit testing | — |
+| `Live2DAvatar.kt`, `CubismRenderer.kt` | Model + animation driven by the avatar state; OpenGL ES 2 renderer (masks, blend modes) | OpenGL ES 2.0 |
+| `Live2DModelLibrary.kt` | Importing models (folder or .zip), validation, assignment to characters | — |
 
 ---
 

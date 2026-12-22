@@ -177,10 +177,8 @@ class LaylaLegacyRoutesTest {
  * Shut down a test's LaylaAssistant once its background loads and queued writes are done, so
  * closing the Room databases cannot race a write still in flight.
  */
-internal fun closeAssistant(layla: LaylaAssistant) = runBlocking {
-    layla.chatService.awaitLoaded(); layla.chatService.flush()
-    layla.analyticsService.awaitLoaded(); layla.analyticsService.flush()
-    layla.documentService.awaitLoaded()
-    runCatching { layla.memoryDatabase.close() }
+internal fun closeAssistant(layla: LaylaAssistant) {
+    // shutdown() itself waits for queued writes before closing its databases
     layla.shutdown()
+    runCatching { layla.memoryDatabase.close() }
 }

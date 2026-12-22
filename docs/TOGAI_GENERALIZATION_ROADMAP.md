@@ -26,7 +26,7 @@ The Layla implementation relies on several native libraries that need Togai equi
 | LLaMA.cpp JNI | `com.layla.jni.LlamaCppJni` | ❌ Missing | **P0** |
 | Stable Diffusion JNI | `com.layla.jni.SDJni` | ❌ Missing | **P0** |
 | CTranslate2 JNI | `com.layla.jni.CTranslate2Jni` | ❌ Missing | **P1** |
-| Cubism JNI | `com.layla.cubism.JniBridgeJava` | ❌ Missing | **P2** |
+| Cubism JNI | `com.layla.cubism.JniBridgeJava` | ✅ `libcubism-jni.so` on Purism Core (`org.ninelym.animation.CubismJni`) | **P2** |
 | LVDB JNI | `lvdb-jni` native lib | ❌ Missing | **P1** |
 
 ### Required Implementations
@@ -178,9 +178,15 @@ interface MLCChatEngine {
 
 ## 4. Live2D Cubism Animation
 
-### Status: ❌ Missing
+### Status: ✅ Implemented on Purism Core
 
-Character animation system using Live2D Cubism SDK.
+Togai does not use the proprietary Live2D Cubism SDK. `.moc3` models are loaded by Purism Core,
+an MIT-licensed reimplementation of the Cubism Core API vendored in
+`app/src/main/cpp/third_party/purism-core`, through `libcubism-jni.so`; motions, expressions, eye
+blink, lip sync, pose, physics (`.physics3.json`, `PhysicsSimulator`), hit testing and the
+OpenGL ES renderer are Togai's own Kotlin code in `org.ninelym.animation` (`Live2DAvatar`,
+`CubismRenderer`). Users import models on the Avatar screen. Cubism 5.3 advanced blend modes and
+offscreen groups are drawn (`CubismBlend`, `CubismBlendShader`, `CubismRenderPlan`). The table below lists the original Layla app's classes.
 
 | Feature | Layla Implementation | Togai Status |
 |---------|---------------------|--------------|

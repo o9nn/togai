@@ -41,8 +41,18 @@ with a message saying what is missing.
   the model). Toga's ethical constraints (no actual harm, respect boundaries ≥ 0.95,
   constructive expression ≥ 0.90) are in her prompt and every reply is checked by the model
   before it is shown. Avatars are drawn in Compose with 7 expressions, blinking and lip sync
-  that follows the audio. Live2D Cubism is supported only if you build and package its
-  proprietary SDK (see `animation/CubismEngine.kt`); the app does not include it.
+  that follows the audio. Characters can instead use a **Live2D model** you import on the Avatar
+  screen (a folder or `.zip` with a `.model3.json`, `.moc3`, textures, motions and expressions):
+  it is loaded by the bundled Purism Core (an MIT-licensed reimplementation of the Live2D Cubism
+  Core, `app/src/main/cpp/third_party/purism-core`) and drawn with OpenGL ES, with idle motions,
+  expressions and motions matched to the character's mood, eye blink, lip sync, tap hit areas and
+  physics (`.physics3.json`: hair and clothes sway, simulated by Togai's own pendulum-chain code).
+  No Live2D Inc. SDK is needed or included. Cubism 5.3 models are drawn with all their color
+  blend modes (add, add glow, darken, multiply, color/linear burn, lighten, screen, color dodge,
+  overlay, soft/hard/linear light, hue, color) and alpha blend modes (over, atop, out,
+  conjoint/disjoint over), composited in Togai's own shaders from the W3C Compositing and
+  Blending formulas, and with offscreen groups (rendered to textures and composited with their
+  blend mode, opacity, colors and masks).
 - **Sharing** — export a conversation as PDF, text, Markdown, HTML, CSV or JSON and share it
   through the share sheet.
 

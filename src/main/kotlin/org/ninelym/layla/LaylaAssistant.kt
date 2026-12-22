@@ -152,9 +152,18 @@ class LaylaAssistant(
     val characterDatabase: org.ninelym.layla.character.CharacterDatabase? =
         context?.let { org.ninelym.layla.character.CharacterDatabase.create(it) }
 
+    /**
+     * The user's imported Live2D models (folders or .zip files with a .model3.json) and their
+     * assignment to characters; each import's .moc3 file is checked by the Live2D core (Purism Core).
+     */
+    val live2dModels = org.ninelym.animation.Live2DModelLibrary(
+        java.io.File(dataDir, "live2d"),
+        mocValidator = { org.ninelym.animation.CubismCoreModel.validate(it) }
+    )
+
     /** Characters, their personality engines and avatars. */
     val characterService = EnhancedCharacterService(
-        characterAssetsRoot = java.io.File(dataDir, "characters"),
+        live2dModels = live2dModels,
         animationSink = avatarAnimator,
         stateDao = characterDatabase?.stateDao()
     )
@@ -606,7 +615,19 @@ class LaylaAssistant(
      */
     fun shutdown() {
         println("🛑 Shutting down Layla AI Assistant...")
-        
+
+        // Let queued Room writes finish before the services stop and their databases close:
+        // closing a database under an in-flight write can hang, and closing a write queue drops what's in it.
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeoutOrNull(SHUTDOWN_FLUSH_TIMEOUT_MS) {
+                runCatching { chatService.awaitLoaded(); chatService.flush() }
+                runCatching { analyticsService.awaitLoaded(); analyticsService.flush() }
+                runCatching { sharingService.awaitLoaded(); sharingService.flush() }
+                runCatching { characterService.flush() }
+                runCatching { documentService.awaitLoaded() }
+            } ?: println("⚠️ Pending writes did not finish within ${SHUTDOWN_FLUSH_TIMEOUT_MS} ms; shutting down anyway")
+        }
+
         // Shutdown Phase 1 services
         inferenceService.shutdown()
         chatService.shutdown()
@@ -645,7 +666,11 @@ class LaylaAssistant(
     fun getStableDiffusionService(): StableDiffusionService = sdService
     
     // ===== Phase 3 Service Accessors =====
-    
+
+    private companion object {
+        /** How long [shutdown] waits for queued database writes before closing anyway. */
+        const val SHUTDOWN_FLUSH_TIMEOUT_MS = 5_000L
+    }
 }
 
 /**
