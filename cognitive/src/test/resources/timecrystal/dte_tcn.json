@@ -1,0 +1,946 @@
+{
+  "context": "deep tree echo agent",
+  "structure": [
+    3,
+    4,
+    3,
+    3
+  ],
+  "domains": [
+    {
+      "name": "dendrite",
+      "layers": [
+        {
+          "name": "layer_1",
+          "components": [
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Pr-Ch(3)",
+              "abbreviation": "Pr-Ch(3)",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Pr-Ch(3)"
+            },
+            {
+              "name": "Io-Ch",
+              "abbreviation": "Io-Ch",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Io-Ch"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            }
+          ]
+        },
+        {
+          "name": "layer_2",
+          "components": [
+            {
+              "name": "Io-Ch",
+              "abbreviation": "Io-Ch",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Io-Ch"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "AIS[3]",
+              "abbreviation": "AIS[3]",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_AIS[3]"
+            },
+            {
+              "name": "An-n",
+              "abbreviation": "An-n",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_An-n"
+            },
+            {
+              "name": "En-re-Mi",
+              "abbreviation": "En-re-Mi",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_En-re-Mi"
+            }
+          ]
+        },
+        {
+          "name": "layer_3",
+          "components": [
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "AIS[3]",
+              "abbreviation": "AIS[3]",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_AIS[3]"
+            },
+            {
+              "name": "An-n",
+              "abbreviation": "An-n",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_An-n"
+            },
+            {
+              "name": "En-re-Mi",
+              "abbreviation": "En-re-Mi",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_En-re-Mi"
+            },
+            {
+              "name": "Ch-Co",
+              "abbreviation": "Ch-Co",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Ch-Co"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Se-n",
+              "abbreviation": "Se-n",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Se-n"
+            }
+          ]
+        },
+        {
+          "name": "layer_4",
+          "components": [
+            {
+              "name": "AIS[3]",
+              "abbreviation": "AIS[3]",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_AIS[3]"
+            },
+            {
+              "name": "An-n",
+              "abbreviation": "An-n",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_An-n"
+            },
+            {
+              "name": "En-re-Mi",
+              "abbreviation": "En-re-Mi",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_En-re-Mi"
+            },
+            {
+              "name": "Ch-Co",
+              "abbreviation": "Ch-Co",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Ch-Co"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Se-n",
+              "abbreviation": "Se-n",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Se-n"
+            },
+            {
+              "name": "Ca",
+              "abbreviation": "Ca",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ca"
+            },
+            {
+              "name": "Mu-p",
+              "abbreviation": "Mu-p",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Mu-p"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "soma",
+      "layers": [
+        {
+          "name": "layer_1",
+          "components": [
+            {
+              "name": "Ch-Co",
+              "abbreviation": "Ch-Co",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Ch-Co"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Se-n",
+              "abbreviation": "Se-n",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Se-n"
+            },
+            {
+              "name": "Ca",
+              "abbreviation": "Ca",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ca"
+            },
+            {
+              "name": "Mu-p",
+              "abbreviation": "Mu-p",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Mu-p"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            },
+            {
+              "name": "Rh",
+              "abbreviation": "Rh",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Rh"
+            },
+            {
+              "name": "Ep",
+              "abbreviation": "Ep",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Ep"
+            },
+            {
+              "name": "Io",
+              "abbreviation": "Io",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Io"
+            }
+          ]
+        },
+        {
+          "name": "layer_2",
+          "components": [
+            {
+              "name": "Ca",
+              "abbreviation": "Ca",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ca"
+            },
+            {
+              "name": "Mu-p",
+              "abbreviation": "Mu-p",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Mu-p"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slow",
+              "period": 0.25,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            },
+            {
+              "name": "Rh",
+              "abbreviation": "Rh",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Rh"
+            },
+            {
+              "name": "Ep",
+              "abbreviation": "Ep",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Ep"
+            },
+            {
+              "name": "Io",
+              "abbreviation": "Io",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Io"
+            },
+            {
+              "name": "Bu",
+              "abbreviation": "Bu",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Bu"
+            },
+            {
+              "name": "Au",
+              "abbreviation": "Au",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Au"
+            },
+            {
+              "name": "Gl-S",
+              "abbreviation": "Gl-S",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "other",
+              "context_mapping": "deep tree echo agent_Gl-S"
+            }
+          ]
+        },
+        {
+          "name": "layer_3",
+          "components": [
+            {
+              "name": "Rh",
+              "abbreviation": "Rh",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Rh"
+            },
+            {
+              "name": "Ep",
+              "abbreviation": "Ep",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Ep"
+            },
+            {
+              "name": "Io",
+              "abbreviation": "Io",
+              "temporal_scale": "very_slow",
+              "period": 0.33,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Io"
+            },
+            {
+              "name": "Bu",
+              "abbreviation": "Bu",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Bu"
+            },
+            {
+              "name": "Au",
+              "abbreviation": "Au",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Au"
+            },
+            {
+              "name": "Gl-S",
+              "abbreviation": "Gl-S",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "other",
+              "context_mapping": "deep tree echo agent_Gl-S"
+            },
+            {
+              "name": "Me-Rh",
+              "abbreviation": "Me-Rh",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Me-Rh"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            },
+            {
+              "name": "Ui-p",
+              "abbreviation": "Ui-p",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ui-p"
+            }
+          ]
+        },
+        {
+          "name": "layer_4",
+          "components": [
+            {
+              "name": "Bu",
+              "abbreviation": "Bu",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Bu"
+            },
+            {
+              "name": "Au",
+              "abbreviation": "Au",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Au"
+            },
+            {
+              "name": "Gl-S",
+              "abbreviation": "Gl-S",
+              "temporal_scale": "ultra_slow",
+              "period": 0.5,
+              "category": "other",
+              "context_mapping": "deep tree echo agent_Gl-S"
+            },
+            {
+              "name": "Me-Rh",
+              "abbreviation": "Me-Rh",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Me-Rh"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            },
+            {
+              "name": "Ui-p",
+              "abbreviation": "Ui-p",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ui-p"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Pr-Ch(3)",
+              "abbreviation": "Pr-Ch(3)",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Pr-Ch(3)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "axon",
+      "layers": [
+        {
+          "name": "layer_1",
+          "components": [
+            {
+              "name": "Me-Rh",
+              "abbreviation": "Me-Rh",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "rhythm",
+              "context_mapping": "deep tree echo agent_Me-Rh"
+            },
+            {
+              "name": "Fi-lo",
+              "abbreviation": "Fi-lo",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "feedback",
+              "context_mapping": "deep tree echo agent_Fi-lo"
+            },
+            {
+              "name": "Ui-p",
+              "abbreviation": "Ui-p",
+              "temporal_scale": "slowest",
+              "period": 1.0,
+              "category": "morphological",
+              "context_mapping": "deep tree echo agent_Ui-p"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Pr-Ch(3)",
+              "abbreviation": "Pr-Ch(3)",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Pr-Ch(3)"
+            },
+            {
+              "name": "Io-Ch",
+              "abbreviation": "Io-Ch",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Io-Ch"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            }
+          ]
+        },
+        {
+          "name": "layer_2",
+          "components": [
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Pr-Ch(3)",
+              "abbreviation": "Pr-Ch(3)",
+              "temporal_scale": "ultra_fast",
+              "period": 0.008,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Pr-Ch(3)"
+            },
+            {
+              "name": "Io-Ch",
+              "abbreviation": "Io-Ch",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Io-Ch"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            }
+          ]
+        },
+        {
+          "name": "layer_3",
+          "components": [
+            {
+              "name": "Io-Ch",
+              "abbreviation": "Io-Ch",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Io-Ch"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "Ax",
+              "abbreviation": "Ax",
+              "temporal_scale": "fast",
+              "period": 0.026,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ax"
+            },
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "AIS[3]",
+              "abbreviation": "AIS[3]",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_AIS[3]"
+            },
+            {
+              "name": "An-n",
+              "abbreviation": "An-n",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_An-n"
+            },
+            {
+              "name": "En-re-Mi",
+              "abbreviation": "En-re-Mi",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_En-re-Mi"
+            }
+          ]
+        },
+        {
+          "name": "layer_4",
+          "components": [
+            {
+              "name": "Me",
+              "abbreviation": "Me",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Me"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Li",
+              "abbreviation": "Li",
+              "temporal_scale": "medium_fast",
+              "period": 0.052,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Li"
+            },
+            {
+              "name": "AIS[3]",
+              "abbreviation": "AIS[3]",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_AIS[3]"
+            },
+            {
+              "name": "An-n",
+              "abbreviation": "An-n",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_An-n"
+            },
+            {
+              "name": "En-re-Mi",
+              "abbreviation": "En-re-Mi",
+              "temporal_scale": "medium",
+              "period": 0.11,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_En-re-Mi"
+            },
+            {
+              "name": "Ch-Co",
+              "abbreviation": "Ch-Co",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "mechanical",
+              "context_mapping": "deep tree echo agent_Ch-Co"
+            },
+            {
+              "name": "Ac",
+              "abbreviation": "Ac",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Ac"
+            },
+            {
+              "name": "Se-n",
+              "abbreviation": "Se-n",
+              "temporal_scale": "medium_slow",
+              "period": 0.16,
+              "category": "anatomic",
+              "context_mapping": "deep tree echo agent_Se-n"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "cycle_length": 1716.0,
+  "universal_sets": [
+    "Bu",
+    "Au",
+    "Gl-S",
+    "Me-Rh",
+    "Fi-lo",
+    "Ui-p"
+  ],
+  "particular_sets": [
+    "Ax",
+    "Pr-Ch(3)",
+    "Io-Ch",
+    "Li",
+    "Me",
+    "Ac",
+    "AIS[3]",
+    "An-n",
+    "En-re-Mi",
+    "Ch-Co",
+    "Se-n",
+    "Ca",
+    "Mu-p",
+    "Fi-lo",
+    "Rh",
+    "Ep",
+    "Io"
+  ]
+}
