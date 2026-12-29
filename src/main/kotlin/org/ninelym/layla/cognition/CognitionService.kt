@@ -26,6 +26,7 @@ import org.ninecog.cognitive.hypergraph.Atom
 import org.ninecog.cognitive.hypergraph.AtomType
 import org.ninecog.cognitive.hypergraph.LinkType
 import org.ninecog.cognitive.metacognition.IntrospectionResult
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 import org.ninelym.layla.chat.Conversation
 import org.ninelym.layla.memory.MemoryEntry
 import java.io.File
@@ -44,6 +45,10 @@ import java.net.NetworkInterface
  *   chat and memory flows. Deleted messages and memories are removed from the engine as well.
  * - **Attention**: [start] runs the ECAN attention cycle every [attentionIntervalMs] and saves the
  *   state every [saveIntervalMs] when it changed.
+ * - **Time crystal**: the engine's time crystal neuron (`Neuron [3,4,3,3]`, deep tree echo agent)
+ *   paces attention: with [timeCrystalModulation] (on by default) each cycle scales attention
+ *   spreading by `0.5 + universal rhythm` ([CognitiveEngine.currentAttentionGain]). [timeCrystal]
+ *   reads its state, advanced to now.
  * - **Mesh API**: [startMesh] serves the engine over HTTP/WebSocket ([CognitiveMeshAPI]).
  *
  * The engine is not thread-safe, so every access from the app goes through [withEngine], which runs
@@ -57,8 +62,14 @@ class CognitionService(
     /** How often the ECAN attention cycle runs once [start]ed. */
     private val attentionIntervalMs: Long = DEFAULT_ATTENTION_INTERVAL_MS,
     /** How often a changed state is saved once [start]ed. */
-    private val saveIntervalMs: Long = DEFAULT_SAVE_INTERVAL_MS
+    private val saveIntervalMs: Long = DEFAULT_SAVE_INTERVAL_MS,
+    /** Whether the engine's attention spreading follows its time crystal rhythm. */
+    timeCrystalModulation: Boolean = true
 ) {
+    init {
+        engine.timeCrystalModulation = timeCrystalModulation
+    }
+
     private val lock = Mutex()
     private val mapping = ChatCognitionMapping()
     private val json = Json { allowSpecialFloatingPointValues = true; ignoreUnknownKeys = true }
@@ -171,14 +182,24 @@ class CognitionService(
     /**
      * Run one ECAN attention allocation cycle now.
      */
-    suspend fun runAttentionCycle(): AttentionAllocationResult = withEngine { it.runAttentionCycle() }.also { result ->
+    suspend fun runAttentionCycle(): AttentionAllocationResult {
+        val (result, gain) = withEngine { it.runAttentionCycle() to it.currentAttentionGain() }
         dirty = true
         _status.value = _status.value.copy(
             lastCycleAt = clock(),
             cyclesRun = _status.value.cyclesRun + 1,
-            lastCycleFocus = result.focusAtoms.size
+            lastCycleFocus = result.focusAtoms.size,
+            lastCycleGain = gain.toFloat()
         )
+        return result
     }
+
+    /**
+     * The engine's time crystal neuron, advanced to now: context and structure, cycle length,
+     * per-scale phase/amplitude/order parameter, universal rhythm, active components and the
+     * attention gain it sets.
+     */
+    suspend fun timeCrystal(): TimeCrystalSnapshot = withEngine { it.timeCrystalSnapshot() }
 
     /**
      * Keep the engine fed and maintained in [scope] (the application scope): follow [conversations]
@@ -379,6 +400,8 @@ data class CognitionStatus(
     val lastCycleAt: Long? = null,
     /** Atoms in the attentional focus after the last cycle. */
     val lastCycleFocus: Int = 0,
+    /** Attention spreading gain the time crystal rhythm set for the last cycle (1 without modulation). */
+    val lastCycleGain: Float = 1f,
     /** URLs of the running Mesh API server; empty when it is stopped. */
     val meshUrls: List<String> = emptyList(),
     /** Whether the running Mesh API server accepts connections from the network. */

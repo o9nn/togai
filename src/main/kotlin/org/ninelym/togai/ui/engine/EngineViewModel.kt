@@ -6,14 +6,18 @@ import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.AP
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.ninecog.cognitive.metacognition.IntrospectionResult
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 import org.ninelym.layla.cognition.AtomView
 import org.ninelym.layla.cognition.CognitionService
 import org.ninelym.layla.cognition.CognitionStatus
@@ -40,6 +44,8 @@ data class EngineUiState(
     val introspection: IntrospectionResult? = null,
     /** The last measured Phase 6 signature. */
     val phase6: Phase6Values? = null,
+    /** The engine's time crystal neuron, or null until read. */
+    val timeCrystal: TimeCrystalSnapshot? = null,
     /** True while something is being computed. */
     val busy: Boolean = false,
     /** The last failure. */
@@ -63,7 +69,30 @@ class EngineViewModel(private val cognition: CognitionService) : ViewModel() {
     fun refresh() = work {
         val stats = cognition.statistics()
         val results = cognition.searchAtoms(_state.value.query)
-        _state.update { it.copy(statistics = stats, results = results) }
+        val tc = cognition.timeCrystal()
+        _state.update { it.copy(statistics = stats, results = results, timeCrystal = tc) }
+    }
+
+    /** Read the time crystal neuron's state (advanced to now). */
+    fun refreshTimeCrystal() {
+        viewModelScope.launch { readTimeCrystal() }
+    }
+
+    /**
+     * Keep [EngineUiState.timeCrystal] current, reading it every [intervalMs] until the calling
+     * coroutine is cancelled: the Engine screen runs this while it is shown.
+     */
+    suspend fun followTimeCrystal(intervalMs: Long = TIME_CRYSTAL_REFRESH_MS) {
+        while (currentCoroutineContext().isActive) {
+            readTimeCrystal()
+            delay(intervalMs)
+        }
+    }
+
+    private suspend fun readTimeCrystal() {
+        runCatching { cognition.timeCrystal() }
+            .onSuccess { tc -> _state.update { it.copy(timeCrystal = tc) } }
+            .onFailure { e -> _state.update { it.copy(error = e.message ?: e.toString()) } }
     }
 
     /** Search the hypergraph for [query]. */
@@ -119,6 +148,9 @@ class EngineViewModel(private val cognition: CognitionService) : ViewModel() {
 
     /** Factory. */
     companion object {
+        /** How often the shown time crystal state is re-read. */
+        const val TIME_CRYSTAL_REFRESH_MS = 250L
+
         /** Creates the ViewModel with the app's cognitive engine. */
         val Factory: ViewModelProvider.Factory = viewModelFactory {
             initializer { EngineViewModel((this[APPLICATION_KEY] as TogaiApplication).layla.cognition) }

@@ -41,6 +41,32 @@ class CognitionServiceTest {
     )
 
     @Test
+    fun `the engine's time crystal paces attention and is exposed`(): Unit = runBlocking {
+        val cognition = service()
+        cognition.syncConversations(listOf(trip))
+        val before = cognition.timeCrystal()
+        assertEquals("deep tree echo agent", before.context)
+        assertEquals(listOf(3, 4, 3, 3), before.structure)
+        assertEquals(1_716_000L, before.cycleLengthMs)
+        // The app turns the rhythm modulation on
+        assertTrue(before.attentionModulation)
+        assertTrue(before.attentionGain in 0.5..1.5)
+        assertEquals(6, before.universal.size)
+
+        Thread.sleep(10)
+        cognition.runAttentionCycle()
+        val gain = cognition.status.value.lastCycleGain
+        assertTrue(gain in 0.5f..1.5f)
+        val after = cognition.timeCrystal()
+        assertTrue(after.timeSeconds > before.timeSeconds)
+
+        val plain = CognitionService(folder.root.resolve("plain.json"), timeCrystalModulation = false)
+        assertFalse(plain.timeCrystal().attentionModulation)
+        plain.runAttentionCycle()
+        assertEquals(1f, plain.status.value.lastCycleGain, 0f)
+    }
+
+    @Test
     fun `an exchange becomes message, conversation and concept atoms with links`(): Unit = runBlocking {
         val cognition = service()
         val report = cognition.syncConversations(listOf(trip))
