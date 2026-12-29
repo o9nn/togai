@@ -26,9 +26,12 @@ class ECANKernel(
     private val attentionSpreadingHistory = mutableMapOf<String, AttentionSpreadingRecord>()
     
     /**
-     * Allocate attention based on economic principles
+     * Allocate attention based on economic principles: collect rent, fund the attentional focus,
+     * then spread attention along links. Every spread amount is multiplied by [spreadingGain]
+     * (1 = the plain ECAN amounts; the cognitive engine passes its time crystal rhythm gain here).
      */
-    fun allocateAttention(): AttentionAllocationResult {
+    fun allocateAttention(spreadingGain: Float = 1.0f): AttentionAllocationResult {
+        require(spreadingGain >= 0f && spreadingGain.isFinite()) { "spreadingGain must be a finite value >= 0" }
         val allAtoms = hypergraph.getAllAtoms()
         val activeFocusAtoms = selectAttentionalFocus(allAtoms)
         
@@ -40,7 +43,7 @@ class ECANKernel(
         val fundsDistributed = distributeFunds(activeFocusAtoms)
         
         // Spread attention between connected atoms
-        val spreadingResults = spreadAttention(activeFocusAtoms)
+        val spreadingResults = spreadAttention(activeFocusAtoms, spreadingGain)
         
         return AttentionAllocationResult(
             focusAtoms = activeFocusAtoms,
@@ -125,14 +128,14 @@ class ECANKernel(
     /**
      * Spread attention between connected atoms
      */
-    private fun spreadAttention(focusAtoms: List<Atom>): List<AttentionSpreadingResult> {
+    private fun spreadAttention(focusAtoms: List<Atom>, gain: Float): List<AttentionSpreadingResult> {
         val results = mutableListOf<AttentionSpreadingResult>()
         
         focusAtoms.forEach { sourceAtom ->
             val connectedAtoms = hypergraph.getConnectedAtoms(sourceAtom.id)
             
             connectedAtoms.forEach { targetAtom ->
-                val spreadAmount = calculateSpreadAmount(sourceAtom, targetAtom)
+                val spreadAmount = calculateSpreadAmount(sourceAtom, targetAtom) * gain
                 if (spreadAmount > 0.0f) {
                     performAttentionSpread(sourceAtom, targetAtom, spreadAmount)
                     
@@ -207,10 +210,11 @@ class ECANKernel(
     
     /**
      * Run a full attention allocation cycle
-     * Combines allocation, spreading, and resource management
+     * Combines allocation, spreading, and resource management; [spreadingGain] scales the
+     * spreading as in [allocateAttention].
      */
-    fun runAttentionCycle(): AttentionAllocationResult {
-        return allocateAttention()
+    fun runAttentionCycle(spreadingGain: Float = 1.0f): AttentionAllocationResult {
+        return allocateAttention(spreadingGain)
     }
     
     /**
