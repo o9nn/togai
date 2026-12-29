@@ -45,6 +45,7 @@ import org.ninecog.cognitive.embodiment.UnitySession
 import org.ninecog.cognitive.embodiment.UserBehaviorData
 import org.ninecog.cognitive.embodiment.WebAgentBinding
 import org.ninecog.cognitive.embodiment.WebMediaType
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 
 /**
  * Embedded HTTP/WebSocket server of the cognitive mesh (Ktor with the CIO engine, which runs on the
@@ -54,6 +55,8 @@ import org.ninecog.cognitive.embodiment.WebMediaType
  * Core routes, always served:
  * - `GET  /api/v1/health`: server and mesh liveness, which optional routes are served
  * - `GET  /api/v1/mesh/status`: [CognitiveMeshAPI.getMeshStatus]
+ * - `GET  /api/v1/timecrystal`: [CognitiveMeshAPI.getTimeCrystalState], a
+ *   [org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot]
  * - `POST /api/v1/agents/register`: [AgentRegistrationRequest] → [AgentRegistrationResponse]
  * - `GET  /api/v1/agents/{agentId}/status`: [AgentCognitiveState] (404 for an unknown agent)
  * - `POST /api/v1/agents/{agentId}/sensors`: a sensor reading (`sensorType`, `data` (any JSON),
@@ -170,6 +173,9 @@ class CognitiveMeshServer(
         }
         get("/api/v1/mesh/status") {
             call.respondJson(HttpStatusCode.OK, meshStatusJson(api.getMeshStatus()))
+        }
+        get("/api/v1/timecrystal") {
+            call.respondJson(HttpStatusCode.OK, TimeCrystalSnapshot.serializer(), api.getTimeCrystalState())
         }
         post("/api/v1/agents/register") {
             val request = call.decode(AgentRegistrationRequest.serializer()) ?: return@post

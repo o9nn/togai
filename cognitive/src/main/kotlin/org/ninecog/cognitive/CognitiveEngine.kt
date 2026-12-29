@@ -24,6 +24,8 @@ import org.ninecog.cognitive.metacognition.RecursiveVerificationSystem
 import org.ninecog.cognitive.unification.*
 import org.ninecog.cognitive.hypergraph.HypergraphPersistence
 import org.ninecog.cognitive.tensor.TensorFragment
+import org.ninecog.cognitive.timecrystal.TimeCrystalNeuron
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.InputStream
@@ -39,10 +41,32 @@ private const val ACTIVE_TENSOR_THRESHOLD = 0.1f
  * hypergraph encoding, ECAN attention allocation system, recursive
  * meta-cognition with evolutionary optimization, and comprehensive
  * testing with cognitive unification.
+ *
+ * **Time crystal rhythm.** The engine owns a [TimeCrystalNeuron] ([timeCrystal], by default
+ * `Neuron [3,4,3,3]` for the deep tree echo agent). Each attention cycle first advances it by the
+ * time elapsed since it was last advanced (wall time from [nanoClock], at most
+ * [MAX_CRYSTAL_ADVANCE_SECONDS] per step so a long pause cannot stall a cycle), or by an explicit
+ * interval ([runAttentionCycle] with `elapsedSeconds`). When [timeCrystalModulation] is on, the
+ * cycle's attention spreading is scaled by [attentionGain] of the neuron's universal rhythm:
+ * `0.5 + rhythm`, i.e. 1.5× at the peak of the slow (0.5 s / 1 s) oscillators and 0.5× at their
+ * trough, so activation spreads in waves paced by the slow rhythm. Modulation is off by default
+ * (the plain ECAN amounts, deterministic for tests); the app turns it on.
  */
 class CognitiveEngine(
-    private val hypergraph: Hypergraph = Hypergraph()
+    private val hypergraph: Hypergraph = Hypergraph(),
+    /** The time crystal neuron that paces attention (see the class description). */
+    val timeCrystal: TimeCrystalNeuron = TimeCrystalNeuron.default(),
+    timeCrystalModulation: Boolean = false,
+    /** Monotonic clock in nanoseconds that advances [timeCrystal] in [runAttentionCycle]. */
+    private val nanoClock: () -> Long = System::nanoTime
 ) {
+
+    /** Whether attention spreading is scaled by the time crystal rhythm ([attentionGain]). */
+    @Volatile
+    var timeCrystalModulation: Boolean = timeCrystalModulation
+
+    private val crystalLock = Any()
+    private var lastCrystalAdvanceNanos: Long = nanoClock()
     
     private val schemeGrammar = SchemeCognitiveGrammar()
     private val engineJson = Json { allowSpecialFloatingPointValues = true }
@@ -155,9 +179,54 @@ class CognitiveEngine(
         }
     }
 
-    /** Runs one ECAN attention allocation cycle (rent collection, fund distribution and attention spreading) via the engine's [ECANKernel]. */
+    /**
+     * Runs one ECAN attention allocation cycle (rent collection, fund distribution and attention
+     * spreading) via the engine's [ECANKernel], after advancing [timeCrystal] to now
+     * ([advanceTimeCrystal]); spreading is scaled by [currentAttentionGain].
+     */
     fun runAttentionCycle(): org.ninecog.cognitive.ecan.AttentionAllocationResult {
-        return ecanKernel.runAttentionCycle()
+        advanceTimeCrystal()
+        return ecanKernel.runAttentionCycle(currentAttentionGain().toFloat())
+    }
+
+    /**
+     * Like [runAttentionCycle], but advances [timeCrystal] by exactly [elapsedSeconds] instead of
+     * the wall time (which is then counted from now), for reproducible runs.
+     */
+    fun runAttentionCycle(elapsedSeconds: Double): org.ninecog.cognitive.ecan.AttentionAllocationResult {
+        synchronized(crystalLock) {
+            timeCrystal.advance(elapsedSeconds)
+            lastCrystalAdvanceNanos = nanoClock()
+        }
+        return ecanKernel.runAttentionCycle(currentAttentionGain().toFloat())
+    }
+
+    /**
+     * Advance [timeCrystal] by the wall time since it was last advanced (at most
+     * [MAX_CRYSTAL_ADVANCE_SECONDS]); returns the seconds it advanced.
+     */
+    fun advanceTimeCrystal(): Double = synchronized(crystalLock) {
+        val now = nanoClock()
+        val elapsed = ((now - lastCrystalAdvanceNanos) / 1e9).coerceIn(0.0, MAX_CRYSTAL_ADVANCE_SECONDS)
+        lastCrystalAdvanceNanos = now
+        timeCrystal.advance(elapsed)
+        elapsed
+    }
+
+    /** Gain the next attention cycle applies to spreading: [attentionGain] of the rhythm when modulating, else 1. */
+    fun currentAttentionGain(): Double =
+        if (timeCrystalModulation) attentionGain(timeCrystal.universalRhythm()) else 1.0
+
+    /**
+     * Model summary and current state of [timeCrystal], with the engine's modulation setting and
+     * current gain; advanced to now first unless [advanceToNow] is false.
+     */
+    fun timeCrystalSnapshot(advanceToNow: Boolean = true): TimeCrystalSnapshot {
+        if (advanceToNow) advanceTimeCrystal()
+        return timeCrystal.snapshot().copy(
+            attentionModulation = timeCrystalModulation,
+            attentionGain = currentAttentionGain()
+        )
     }
 
     // ---- Self-healing operations ----
@@ -695,6 +764,15 @@ class CognitiveEngine(
         val verificationHealth = verification.systemHealth
         
         return (introspectionHealth + evolutionHealth + verificationHealth) / 3.0f
+    }
+
+    /** Time crystal modulation constants. */
+    companion object {
+        /** Longest interval [advanceTimeCrystal] integrates in one call (10 minutes). */
+        const val MAX_CRYSTAL_ADVANCE_SECONDS: Double = 600.0
+
+        /** Attention spreading gain for a universal [rhythm] (0..1): `0.5 + rhythm`, 0.5..1.5. */
+        fun attentionGain(rhythm: Double): Double = 0.5 + rhythm.coerceIn(0.0, 1.0)
     }
 }
 

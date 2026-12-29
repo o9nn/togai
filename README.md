@@ -92,6 +92,15 @@ with a message saying what is missing.
 - **Hypergraph and attention** — atoms and links with truth and attention values, ECAN
   attention allocation, caching, and save/restore to JSON. In the app the engine is fed by
   your conversations and memories and has its own screen.
+- **Time crystal neuron** — `org.ninecog.cognitive.timecrystal`: the multi-scale "time
+  crystal" neuron of Nanobrain Fig 6.14, built for the deep tree echo agent as
+  `Neuron [3,4,3,3]` with the selection of the `time-crystal-neuron` skill (3 domains × 4 layers,
+  26 oscillators at 9 scales from 8 ms to 1 s, exact cycle 1716 s) and its JSON format. Each
+  component (abbreviation *and* scale, so `Fi-lo` at 0.25 s and at 1 s are two oscillators) is a
+  phase oscillator; oscillators of a scale are Kuramoto-coupled and each slower scale's phase
+  sets the amplitude of the next faster one. The slow (≥ 0.5 s) oscillators give a universal
+  rhythm that paces attention: in the app every ECAN cycle spreads attention ×(0.5 + rhythm).
+  Its state is on the Engine screen and at `GET /api/v1/timecrystal`.
 - **Causal reasoning** — PC-algorithm discovery with partial-correlation (Fisher z) tests and
   Meek orientation rules, linear-Gaussian structural models, interventions and deterministic
   counterfactuals. Assumes linear relations, Gaussian noise, no hidden confounders.

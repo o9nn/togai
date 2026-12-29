@@ -31,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,8 @@ import org.ninelym.togai.ui.ErrorText
 import org.ninelym.togai.ui.ScreenContext
 import org.ninelym.togai.ui.ScreenTopBar
 import org.ninelym.togai.ui.SectionCard
+import org.ninecog.cognitive.timecrystal.OscillatorState
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -54,6 +57,8 @@ import java.util.Locale
 @Composable
 fun EngineScreen(screen: ScreenContext, viewModel: EngineViewModel = viewModel(factory = EngineViewModel.Factory)) {
     val state by viewModel.state.collectAsState()
+    // The time crystal moves continuously: follow it while this screen is shown
+    LaunchedEffect(viewModel) { viewModel.followTimeCrystal() }
     Scaffold(topBar = {
         ScreenTopBar("Cognitive engine", screen) {
             IconButton(onClick = viewModel::refresh) { Icon(Icons.Filled.Refresh, contentDescription = "Measure again") }
@@ -66,6 +71,7 @@ fun EngineScreen(screen: ScreenContext, viewModel: EngineViewModel = viewModel(f
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             ErrorText(state.error)
             StatisticsCard(state, viewModel)
+            TimeCrystalCard(state.timeCrystal)
             BrowserCard(state, viewModel)
             IntrospectionCard(state, viewModel)
             MeshCard(state, viewModel)
@@ -75,6 +81,9 @@ fun EngineScreen(screen: ScreenContext, viewModel: EngineViewModel = viewModel(f
 }
 
 private fun f(value: Float) = String.format(Locale.ROOT, "%.2f", value)
+private fun f(value: Double) = String.format(Locale.ROOT, "%.2f", value)
+private fun period(seconds: Double) =
+    if (seconds < 1.0) "${Math.round(seconds * 1000)} ms" else String.format(Locale.ROOT, "%.0f s", seconds)
 private fun time(millis: Long?) = millis?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(Date(it)) } ?: "never"
 
 @Composable
@@ -104,7 +113,7 @@ private fun StatisticsCard(state: EngineUiState, viewModel: EngineViewModel) {
         }
         HorizontalDivider()
         Text(
-            "Attention cycles this session: ${s.cyclesRun} (last ${time(s.lastCycleAt)}, ${s.lastCycleFocus} atoms in focus)\n" +
+            "Attention cycles this session: ${s.cyclesRun} (last ${time(s.lastCycleAt)}, ${s.lastCycleFocus} atoms in focus, spreading ×${f(s.lastCycleGain)})\n" +
                 "Last fed by chat/memories: ${time(s.lastIngestAt)}\nSaved: ${time(s.savedAt)}; restored: ${time(s.restoredAt)}",
             style = MaterialTheme.typography.bodySmall
         )
@@ -116,6 +125,54 @@ private fun StatisticsCard(state: EngineUiState, viewModel: EngineViewModel) {
         }
     }
 }
+
+@Composable
+private fun TimeCrystalCard(tc: TimeCrystalSnapshot?) {
+    SectionCard("Time crystal") {
+        if (tc == null) Text("Reading…") else TimeCrystalDetails(tc)
+    }
+}
+
+@Composable
+private fun TimeCrystalDetails(tc: TimeCrystalSnapshot) {
+    Text("Neuron [${tc.structure.joinToString(",")}] · ${tc.context}")
+    Text(
+        "${tc.componentCount} oscillators at ${tc.scales.size} temporal scales; the pattern repeats every " +
+            "${String.format(Locale.ROOT, "%.0f", tc.cycleLengthSeconds)} s (LCM of the periods), " +
+            "now ${(tc.cyclePosition * 100).toInt()}% through it",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Universal rhythm ${f(tc.universalRhythm)}", Modifier.width(160.dp))
+        Box(Modifier.weight(1f).height(12.dp)) {
+            Box(Modifier.fillMaxWidth(tc.universalRhythm.toFloat().coerceIn(0f, 1f)).fillMaxHeight()
+                .background(MaterialTheme.colorScheme.primary))
+        }
+    }
+    Text(
+        if (tc.attentionModulation) "Attention spreading ×${f(tc.attentionGain)} (0.5 + rhythm)"
+        else "Attention modulation off",
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text("Scales: period, phase, order parameter r", style = MaterialTheme.typography.labelLarge)
+    tc.scales.forEach { scale ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(period(scale.periodSeconds), Modifier.width(56.dp), style = MaterialTheme.typography.bodySmall)
+            Box(Modifier.weight(1f).height(10.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                Box(
+                    Modifier.fillMaxWidth((scale.phase / (2 * Math.PI)).toFloat().coerceIn(0f, 1f)).fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = scale.amplitude.toFloat().coerceIn(0.2f, 1f)))
+                )
+            }
+            Text(" r ${f(scale.orderParameter)}", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    Text("Active universal (slow): ${activeList(tc.universal)}", style = MaterialTheme.typography.bodySmall)
+    Text("Active particular (fast): ${activeList(tc.particular)}", style = MaterialTheme.typography.bodySmall)
+}
+
+private fun activeList(oscillators: List<OscillatorState>): String =
+    oscillators.filter { it.active }.joinToString { "${it.abbreviation} ${period(it.periodSeconds)}" }.ifEmpty { "none" }
 
 @Composable
 private fun AtomLine(atom: AtomView, onClick: () -> Unit) {

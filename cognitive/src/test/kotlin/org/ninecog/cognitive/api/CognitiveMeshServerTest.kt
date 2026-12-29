@@ -54,6 +54,30 @@ class CognitiveMeshServerTest {
     }
 
     @Test
+    fun `time crystal endpoint serves the engine's neuron, model and state`() {
+        val (code, body) = client.get("/api/v1/timecrystal")
+        assertEquals(body, 200, code)
+        val snapshot = Json.decodeFromString(org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot.serializer(), body)
+        assertEquals("deep tree echo agent", snapshot.context)
+        assertEquals(listOf(3, 4, 3, 3), snapshot.structure)
+        assertEquals(1_716_000L, snapshot.cycleLengthMs)
+        assertEquals(9, snapshot.scales.size)
+        assertEquals(listOf(0.008, 0.026, 0.052, 0.11, 0.16, 0.25, 0.33, 0.5, 1.0), snapshot.scales.map { it.periodSeconds })
+        assertTrue(snapshot.scales.all { it.orderParameter in 0.0..1.0 && it.amplitude in 0.0..1.0 })
+        assertEquals(6, snapshot.universal.size)
+        assertEquals(20, snapshot.particular.size)
+        assertEquals(snapshot.universal.filter { it.active }.map { "${it.abbreviation}@${it.scale}" }, snapshot.activeUniversal)
+        assertTrue(snapshot.universalRhythm in 0.0..1.0)
+        assertFalse(snapshot.attentionModulation)
+        assertEquals(1.0, snapshot.attentionGain, 0.0)
+        // Each request advances the neuron to now
+        Thread.sleep(20)
+        val later = api.getTimeCrystalState()
+        assertTrue(later.timeSeconds > snapshot.timeSeconds)
+        assertTrue(Json.parseToJsonElement(body).jsonObject.containsKey("activeParticular"))
+    }
+
+    @Test
     fun `register, submit a reading and query state over REST`() {
         val id = register()
 

@@ -17,6 +17,7 @@ import kotlinx.serialization.Serializable
 import org.ninecog.cognitive.distributed.DistributedCognitiveSynchronization
 import org.ninecog.cognitive.embodiment.Unity3DBinding
 import org.ninecog.cognitive.embodiment.WebAgentBinding
+import org.ninecog.cognitive.timecrystal.TimeCrystalSnapshot
 
 /**
  * Phase 4: Distributed Cognitive Mesh API
@@ -122,6 +123,14 @@ class CognitiveMeshAPI(
         )
     }
     
+    /**
+     * REST API: the engine's time crystal neuron, advanced to now: model summary (context,
+     * structure, cycle length) and state (per-scale phase, amplitude and order parameter, universal
+     * rhythm, active universal/particular components, attention modulation).
+     * GET /api/v1/timecrystal
+     */
+    fun getTimeCrystalState(): TimeCrystalSnapshot = cognitiveEngine.timeCrystalSnapshot()
+
     /**
      * REST API: Register a new agent
      * POST /api/v1/agents/register

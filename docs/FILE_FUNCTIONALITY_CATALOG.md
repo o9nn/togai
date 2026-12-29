@@ -128,6 +128,25 @@ This document provides a comprehensive catalog of every file in the Togai reposi
 | `ECANKernel.kt` | Attention kernel | Economic attention allocation |
 | `ECANScheduler.kt` | Task scheduler | Priority-based task scheduling |
 
+### 3.3a Time Crystal Neuron (`cognitive/timecrystal/`)
+
+Package `org.ninecog.cognitive.timecrystal`: a working time crystal neuron (Nanobrain Fig 6.14,
+after the `time-crystal-neuron` skill) that paces the engine's attention.
+
+| File | Purpose | Key Functions |
+|------|---------|---------------|
+| `TemporalScale.kt` | The 9 temporal scales (8 ms … 1 s) and the component catalog (components per scale, categories, full names, context mappings) | `TemporalScale.fromKey()`, `ComponentCatalog.category()`, `ComponentCatalog.info()` |
+| `TimeCrystalNeuronModel.kt` | `Neuron [a,b,c,d]` model: domains, layers, components identified by (abbreviation, scale), exact LCM cycle length, sys-n universal/particular sets; the skill's JSON format | `TimeCrystalNeuronModel.build()`, `toJson()`, `fromJson()` |
+| `TimeCrystalNeuron.kt` | Dynamics: one phase oscillator per component, Kuramoto coupling within a scale, phase–amplitude coupling across scales, RK4 sub-steps; per-scale phase/amplitude/order parameter, universal rhythm, sys-n state | `advance()`, `scaleStates()`, `universalRhythm()`, `sysNState()`, `snapshot()` |
+
+The skill's generator keys the universal/particular sets by abbreviation only, which puts `Fi-lo`
+(0.25 s and 1 s) in both; here a component is the pair (abbreviation, scale), so the sets are
+disjoint (6 universal, 20 particular for `[3,4,3,3]`) while layer membership and the 1716 s cycle
+match the skill's output (test data: `cognitive/src/test/resources/timecrystal/dte_tcn.json`).
+`CognitiveEngine` owns a neuron, advances it every attention cycle and, with
+`timeCrystalModulation` (on in the app's `CognitionService`), scales ECAN spreading by
+`0.5 + universal rhythm`. The mesh API serves its state at `GET /api/v1/timecrystal`.
+
 ### 3.4 Meta-Cognition (`cognitive/metacognition/`)
 
 | File | Purpose | Capability |

@@ -92,6 +92,7 @@ The `CognitiveMeshAPI` class provides the core API server functionality:
 | Endpoint | Method | Description |
 |----------|---------|-------------|
 | `/api/v1/mesh/status` | GET | Get current mesh status and health |
+| `/api/v1/timecrystal` | GET | The engine's time crystal neuron: model summary and current state (per-scale phase, amplitude, order parameter; universal rhythm; active components; attention gain) |
 | `/api/v1/agents/register` | POST | Register a new embodied agent |
 | `/api/v1/agents/{id}/sensors` | POST | Submit sensor data from agent |
 | `/api/v1/agents/{id}/effectors` | GET | Get available actions for agent |

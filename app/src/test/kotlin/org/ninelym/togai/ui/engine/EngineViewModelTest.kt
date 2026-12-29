@@ -2,6 +2,7 @@ package org.ninelym.togai.ui.engine
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -79,6 +80,26 @@ class EngineViewModelTest {
         vm.save()
         await(vm) { s -> s.status.savedAt }
         assertTrue(cognition.stateFile.isFile)
+    }
+
+    @Test
+    fun `time crystal state comes from the engine's neuron and keeps moving`() {
+        val vm = EngineViewModel(cognition)
+        val first = await(vm) { it.timeCrystal }
+        assertEquals("deep tree echo agent", first.context)
+        assertEquals(listOf(3, 4, 3, 3), first.structure)
+        assertEquals(1716.0, first.cycleLengthSeconds, 0.0)
+        assertEquals(9, first.scales.size)
+        assertTrue(first.attentionModulation)
+        assertEquals(0.5 + first.universalRhythm, first.attentionGain, 1e-9)
+
+        // While the screen follows it, the neuron is read again and again, later each time
+        val follower = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch { vm.followTimeCrystal(intervalMs = 20) }
+        try {
+            await(vm) { s -> s.timeCrystal?.takeIf { it.timeSeconds > first.timeSeconds } }
+        } finally {
+            follower.cancel()
+        }
     }
 
     @Test
