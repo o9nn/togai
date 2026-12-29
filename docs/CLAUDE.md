@@ -46,6 +46,7 @@ togai/
 │   │   ├── hypergraph/             # Hypergraph data structures
 │   │   ├── metacognition/          # Meta-cognitive systems
 │   │   ├── planetary/              # Planetary neural network
+│   │   ├── timecrystal/            # Time crystal neuron (multi-scale oscillators pacing attention)
 │   │   └── unification/            # Cognitive unification
 │   └── src/test/kotlin/org/ninecog/cognitive/   # Engine tests (./gradlew :cognitive:test)
 ├── app/                            # Android app: Gradle module :app, depends on :cognitive
